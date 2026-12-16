@@ -193,7 +193,8 @@ button { font: inherit; color: inherit; }
 
 .terminal-box { height: var(--term-h); display: flex; flex-direction: column; background: #272727; }
 .terminal-box .pane-header { background: #272727; color: #a1acb0; }
-.terminal { flex: 1; min-height: 0; padding: 4px 0 0 10px; }
+.term-host { flex: 1; min-height: 0; padding: 4px 0 0 10px; }
+.term-host .xterm-viewport { background-color: #272727 !important; }
 
 .pane-header {
   display: flex; align-items: center; gap: 10px; padding: 0 12px; height: 34px; flex: none;

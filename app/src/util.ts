@@ -8,7 +8,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     if (v == null || v === false) continue;
     if (k === 'class') el.className = v;
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
-    else if (k in el && typeof v !== 'string') (el as any)[k] = v;
+    else if (k === 'innerHTML' || k === 'textContent' || (k in el && typeof v !== 'string')) (el as any)[k] = v;
     else el.setAttribute(k, String(v));
   }
   for (const c of children) if (c != null && c !== false) el.append(c);

@@ -37,7 +37,7 @@ async function main() {
   const editorEl = h('div', { class: 'editor' });
   const diffEl = h('div', { class: 'editor' });
   const editorBox = h('div', { class: 'editor-box' }, editorEl, diffEl);
-  const termEl = h('div', { class: 'terminal' });
+  const termEl = h('div', { class: 'term-host' });
   const termBox = h('div', { class: 'terminal-box' }, h('div', { class: 'pane-header' }, h('span', { class: 'pane-title' }, 'Terminal')), termEl);
   const hSplit = h('div', { class: 'split-h' });
   const center = h('main', { class: 'center' }, tabsEl, editorBox, hSplit, termBox);

@@ -7,3 +7,4 @@ daemon/raylithd
 daemon/raylithd.exe
 daemon/dist/
 .DS_Store
+.claude/
