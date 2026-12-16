@@ -1,0 +1,74 @@
+# Raylith Editor
+
+An agent-first code editor: **Claude Code + a file tree + Monaco + a terminal**, running on any machine you can SSH to. It's a small native app (Tauri) plus a single-binary daemon (Go) that runs next to your code.
+
+> Work in progress. See "Status" below.
+
+## How it works
+
+```
+Raylith Editor (Tauri, macOS / Windows / Linux)
+  └─ ssh -L 127.0.0.1:LOCAL:127.0.0.1:REMOTE host raylithd ...   (system ssh, key auth)
+       └─ raylithd (Go, one static binary)
+            ├─ files: list / read / write, fsnotify watch → live reload in the editor
+            ├─ terminals: real PTYs (openpty on mac/linux, ConPTY on Windows)
+            ├─ git: changed files + HEAD contents → Monaco diff review
+            └─ claude -p --input-format stream-json --output-format stream-json
+                       --permission-prompt-tool stdio   (the official Claude Code CLI)
+```
+
+- **Uses your Claude subscription, not the API.** raylithd runs the real `claude` CLI, so it uses whatever account that CLI is logged in with (Pro/Max). It removes `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` from the agent's environment so a stray key can't silently switch you to API billing (`-allow-api-key` turns that off). Raylith never reads or stores credentials.
+- **Permission prompts show in the UI.** Claude's "can I run this?" requests arrive as Allow/Deny cards.
+- **One ssh process per session.** It forwards the port and runs the daemon. Closing it stops the daemon, and nothing stays listening.
+- The daemon listens on `127.0.0.1` only and requires a random token per run.
+
+## Requirements
+
+- On the machine with the code: `raylithd`, `git`, and Claude Code (`claude`), logged in once (run `claude` interactively and sign in).
+- On your computer: `ssh` (built into macOS, Linux and Windows 10+) with **key-based auth** to the host. Raylith runs ssh with `BatchMode=yes`, so password prompts fail instead of hanging.
+- To build: Go 1.22+, Node 20+, Rust (stable) and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
+
+## Build and run
+
+```bash
+cd app
+npm install
+npm run daemon          # builds raylithd for this machine into src-tauri/binaries/
+npm run tauri dev       # run the app
+npm run tauri build     # make an installer (.dmg / .msi / .deb / .AppImage)
+```
+
+Install the daemon on a remote host:
+
+```bash
+cd daemon
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o raylithd .
+scp raylithd devbox:~/.local/bin/raylithd
+```
+
+(`GOARCH=arm64` for ARM servers, `GOOS=windows` for a Windows host.) Then open the app, choose **SSH host**, and enter the host, the project folder and the daemon path (default `~/.local/bin/raylithd`).
+
+### Browser dev mode (no Tauri)
+
+```bash
+cd daemon && go run . -root ~/code/myproject -listen 127.0.0.1:7777
+# prints {"addr":"127.0.0.1:7777","token":"…"}
+cd app && npm run dev
+# open http://localhost:5173/?ws=ws://127.0.0.1:7777/ws&token=<token>
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code bridge) |
+| `app/src/` | UI: `agent.ts` (Claude pane), `editor.ts` (Monaco + diff), `tree.ts`, `changes.ts`, `terminal.ts`, `connect.ts`, `styles.css` (Azule theme) |
+| `app/src-tauri/` | Native shell: `lib.rs` spawns ssh/raylithd and returns the URL + token |
+
+Keys: `Ctrl/Cmd+S` save · `Ctrl/Cmd+L` focus Claude · `` Ctrl+` `` toggle terminal · Enter send, Shift+Enter newline.
+
+## Status
+
+Working in this scaffold: connect, file tree, Monaco tabs with live reload and conflict marking, git changes list with diff and revert, terminal, Claude streaming with tool cards, permission prompts, stop, and session resume.
+
+Not done yet: search (ripgrep), LSP, multiple terminals, earlier messages when resuming a session, a remote daemon auto-installer, reconnecting without a reload, settings UI, and code signing for releases.

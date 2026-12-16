@@ -1,0 +1,9 @@
+node_modules/
+dist/
+app/src-tauri/target/
+app/src-tauri/gen/
+app/src-tauri/binaries/
+daemon/raylithd
+daemon/raylithd.exe
+daemon/dist/
+.DS_Store
