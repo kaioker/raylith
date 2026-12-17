@@ -18,7 +18,19 @@ Raylith Editor (Tauri, macOS / Windows / Linux)
 ```
 
 - **Uses your Claude subscription, not the API.** raylithd runs the real `claude` CLI, so it uses whatever account that CLI is logged in with (Pro/Max). It removes `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` from the agent's environment so a stray key can't silently switch you to API billing (`-allow-api-key` turns that off). Raylith never reads or stores credentials.
-- **Permission prompts show in the UI.** Claude's "can I run this?" requests arrive as Allow/Deny cards.
+- **Permission prompts show in the UI.** Claude's "can I run this?" requests arrive as Allow/Deny cards; "Tell Claude instead…" denies with your own words.
+
+### The Claude tab
+
+Claude is the first tab in the editor area and the one you start on; files open in tabs after it.
+
+- **Several conversations at once.** Each is its own `claude` process on the host. The title button lists the open ones (a dot shows working or waiting for you, and `+N` counts the others) plus **past conversations** in this folder, read from Claude Code's own session files, which reopen with their messages. **New** starts another without stopping the rest.
+- **Editor context.** The file you last looked at, and your selection in it, go along with your message (the chip above the box; click it to stop sharing). `@` completes files and folders in the project, `/` completes Claude Code's commands, and you can paste or drop images. `Ctrl/Cmd+L` brings the tree's selected files (as `@` mentions) or selected terminal output along.
+- **Edits open as a diff** in "Ask before edits" mode: change the proposed side or undo parts with the arrows, then **Accept** (your version is what gets written) or **Reject**.
+- **Plans and questions.** In Plan mode, Claude's plan arrives as a card: approve and switch to editing automatically or with prompts, or keep planning with feedback. Claude's multiple-choice questions show as buttons.
+- **Rewind.** Hover one of your messages and choose Rewind to restore the code (Claude Code's file checkpoints) and/or the conversation (it forks the session at that point) to before it; the message comes back to the input box.
+- **Thinking.** Claude's thinking streams in while it thinks, then folds to "Thought for Ns" with a one-line preview; click it to read it all. (raylithd asks Claude Code for summarized thinking; without that it arrives empty.)
+- **Mode, model and context.** Pickers under the box change the permission mode and model live; the meter in the header shows how full the context is.
 - **One ssh process per session.** It forwards the port and runs the daemon. Closing it stops the daemon, and nothing stays listening.
 - The daemon listens on `127.0.0.1` only and requires a random token per run.
 
@@ -61,14 +73,14 @@ cd app && npm run dev
 
 | Path | What |
 |---|---|
-| `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code bridge) |
-| `app/src/` | UI: `agent.ts` (Claude pane), `editor.ts` (Monaco + diff), `tree.ts`, `changes.ts`, `terminal.ts`, `connect.ts`, `styles.css` (Azule theme) |
+| `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `find.go` (@ file search), `inspect.go` (Inspect, rename, new, trash), `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code sessions), `sessions.go` (rewind, past conversations) |
+| `app/src/` | UI: `agent.ts` (Claude tab), `composer.ts` (message box), `editor.ts` (tabs, Monaco, diffs, edit review), `tree.ts` (explorer and its menu), `icons.ts`, `inspect.ts`, `changes.ts`, `terminal.ts`, `connect.ts`, `styles.css` (Azule theme) |
 | `app/src-tauri/` | Native shell: `lib.rs` spawns ssh/raylithd and returns the URL + token |
 
-Keys: `Ctrl/Cmd+S` save · `Ctrl/Cmd+L` focus Claude · `` Ctrl+` `` toggle terminal · Enter send, Shift+Enter newline.
+Keys: `Ctrl/Cmd+S` save · `Ctrl/Cmd+L` show Claude (with the tree or terminal selection) · `` Ctrl+` `` toggle terminal · Enter send, Shift+Enter newline. In the tree, a click selects, Shift extends, Cmd/Ctrl adds or removes one, and double-click or Enter opens. Right-click a file or folder for **Inspect** (size, lines, encoding, dates, permissions, symlink target, git status and last commit), Open, Add to Claude, Copy Path, Rename (F2), New File/Folder and Delete (Cmd+Backspace). Delete moves things to `.raylith/trash/<time>/` rather than removing them.
 
 ## Status
 
-Working in this scaffold: connect, file tree, Monaco tabs with live reload and conflict marking, git changes list with diff and revert, terminal, Claude streaming with tool cards, permission prompts, stop, and session resume.
+Working in this scaffold: connect, file tree, Monaco tabs with live reload and conflict marking, git changes list with diff and revert, terminal, and the Claude tab described above.
 
-Not done yet: search (ripgrep), LSP, multiple terminals, earlier messages when resuming a session, Windows hosts for the auto-installer, reconnecting without a reload, settings UI, and code signing for releases.
+Not done yet: search (ripgrep), LSP, multiple terminals, Windows hosts for the auto-installer, reconnecting without a reload, settings UI, and code signing for releases.

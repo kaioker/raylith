@@ -1,0 +1,364 @@
+import type { Rpc } from './rpc';
+import type { EditorContext, SessionInfo } from './agent';
+import { MODELS, MODES } from './agent';
+import { basename, debounce, dirname, h } from './util';
+
+// The message box under the Claude pane, with what the VS Code extension
+// gives you around it:
+//  - the file you're looking at (and your selection) goes along as context;
+//    click its chip to stop sharing it
+//  - @ completes files and folders in the project, / completes commands
+//  - paste or drop images
+//  - snippets added with Cmd/Ctrl+L (e.g. selected terminal output)
+//  - permission mode and model for the conversation
+
+export interface Outgoing {
+  text: string;
+  prelude?: string; // context, sent before your text
+  context?: string[]; // its labels, shown on your message
+  images?: { mediaType: string; data: string }[];
+}
+
+interface Opts {
+  root: string;
+  editorContext: () => EditorContext | null;
+  onEditorContext: (cb: () => void) => void;
+  send: (out: Outgoing) => Promise<boolean>;
+  setMode: (mode: string) => void;
+  setModel: (model: string) => void;
+}
+
+interface Snippet {
+  label: string;
+  text: string;
+}
+
+interface MenuItem {
+  label: string;
+  detail?: string;
+  insert: string;
+}
+
+const MAX_IMAGE_SIDE = 1568; // larger images are scaled down by the API anyway
+
+export class Composer {
+  el: HTMLElement;
+  private input: HTMLTextAreaElement;
+  private chips: HTMLElement;
+  private menuEl: HTMLElement;
+  private modeSel: HTMLSelectElement;
+  private modelSel: HTMLSelectElement;
+  private sendBtn: HTMLButtonElement;
+  private snippets: Snippet[] = [];
+  private images: { mediaType: string; data: string }[] = [];
+  private commands: string[] = [];
+  private shareEditor = localStorage.getItem('raylith.shareEditor') !== 'off';
+  private menu: { items: MenuItem[]; index: number; start: number } | null = null;
+  private findSeq = 0;
+
+  constructor(private rpc: Rpc, private opts: Opts) {
+    this.input = h('textarea', {
+      class: 'agent-input',
+      rows: 3,
+      placeholder: 'Ask Claude…  @ for files, / for commands, paste images',
+    });
+    this.chips = h('div', { class: 'compose-chips' });
+    this.menuEl = h('div', { class: 'ac-menu compose-menu', hidden: true });
+    this.modeSel = h('select', { class: 'compose-select', title: 'Permission mode: what Claude may do without asking' },
+      ...MODES.map(([v, l]) => h('option', { value: v }, l)));
+    this.modelSel = h('select', { class: 'compose-select', title: 'Model' }, ...MODELS.map(([v, l]) => h('option', { value: v }, l)));
+    this.modeSel.value = localStorage.getItem('raylith.mode') ?? 'default';
+    this.modelSel.value = localStorage.getItem('raylith.model') ?? '';
+    this.modeSel.onchange = () => {
+      localStorage.setItem('raylith.mode', this.modeSel.value);
+      this.opts.setMode(this.modeSel.value);
+    };
+    this.modelSel.onchange = () => {
+      localStorage.setItem('raylith.model', this.modelSel.value);
+      this.opts.setModel(this.modelSel.value);
+    };
+    this.sendBtn = h('button', { class: 'btn primary small', onclick: () => this.send() }, 'Send');
+    this.el = h('div', { class: 'agent-compose' },
+      this.chips,
+      h('div', { class: 'compose-box' }, this.menuEl, this.input),
+      h('div', { class: 'compose-bar' }, this.modeSel, this.modelSel, h('span', { class: 'spacer' }), h('span', { class: 'compose-hint' }, 'Enter to send'), this.sendBtn));
+
+    this.input.addEventListener('keydown', (e) => this.onKey(e));
+    this.input.addEventListener('input', () => this.updateMenu());
+    this.input.addEventListener('click', () => this.updateMenu());
+    this.input.addEventListener('blur', () => setTimeout(() => this.closeMenu(), 150));
+    this.input.addEventListener('paste', (e) => {
+      const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+      if (files.length) {
+        e.preventDefault();
+        files.forEach((f) => this.addImage(f));
+      }
+    });
+    this.el.addEventListener('dragover', (e) => {
+      if ([...(e.dataTransfer?.items ?? [])].some((i) => i.type.startsWith('image/'))) e.preventDefault();
+    });
+    this.el.addEventListener('drop', (e) => {
+      const files = [...(e.dataTransfer?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+      if (files.length) {
+        e.preventDefault();
+        files.forEach((f) => this.addImage(f));
+      }
+    });
+    this.opts.onEditorContext(debounce(() => this.renderChips(), 100));
+    this.renderChips();
+  }
+
+  get mode() {
+    return this.modeSel.value;
+  }
+  get model() {
+    return this.modelSel.value;
+  }
+
+  focus() {
+    this.input.focus();
+  }
+
+  setText(text: string) {
+    this.input.value = text;
+    this.input.setSelectionRange(text.length, text.length);
+  }
+
+  /** Show the conversation's own mode and model (a new one uses your last choice). */
+  setSession(s: SessionInfo | null) {
+    const pick = (sel: HTMLSelectElement, value: string, labels: [string, string][]) => {
+      if (![...sel.options].some((o) => o.value === value)) sel.append(h('option', { value }, labels.find(([v]) => v === value)?.[1] ?? value));
+      sel.value = value;
+    };
+    if (s) {
+      pick(this.modeSel, s.mode || 'default', MODES);
+      pick(this.modelSel, s.model || '', MODELS);
+    } else {
+      this.modeSel.value = localStorage.getItem('raylith.mode') ?? 'default';
+      this.modelSel.value = localStorage.getItem('raylith.model') ?? '';
+    }
+  }
+
+  setCommands(cmds: string[]) {
+    this.commands = cmds.map((c) => c.replace(/^\//, '')).sort();
+  }
+
+  /** Adds @mentions for files (e.g. the tree's selection). */
+  mention(paths: string[]) {
+    const v = this.input.value;
+    const add = paths.map((p) => `@${p}`).join(' ');
+    this.input.value = v && !/\s$/.test(v) ? `${v} ${add} ` : `${v}${add} `;
+    this.focus();
+    this.input.setSelectionRange(this.input.value.length, this.input.value.length);
+  }
+
+  addSnippet(label: string, text: string) {
+    this.snippets.push({ label, text });
+    this.renderChips();
+    this.focus();
+  }
+
+  // ---- context chips -----------------------------------------------------
+
+  private editorLabel(c: EditorContext) {
+    if (!c.selection) return c.path;
+    return c.selection.start === c.selection.end ? `${c.path}:${c.selection.start}` : `${c.path}:${c.selection.start}-${c.selection.end}`;
+  }
+
+  private renderChips() {
+    const c = this.opts.editorContext();
+    const chips: HTMLElement[] = [];
+    if (c) {
+      chips.push(h('button', {
+        class: `cchip from-editor${this.shareEditor ? '' : ' off'}`,
+        title: this.shareEditor
+          ? `Claude sees ${c.selection ? 'your selection in' : 'that you have open'} ${c.path}. Click to stop sharing it.`
+          : 'Not shared with Claude. Click to share the file you have open (and your selection).',
+        onclick: () => {
+          this.shareEditor = !this.shareEditor;
+          localStorage.setItem('raylith.shareEditor', this.shareEditor ? 'on' : 'off');
+          this.renderChips();
+        },
+      }, h('span', { class: 'cchip-kind' }, c.selection ? 'selection' : 'file'), this.editorLabel(c)));
+    }
+    this.snippets.forEach((s, i) => chips.push(h('span', { class: 'cchip', title: s.text.slice(0, 500) },
+      h('span', { class: 'cchip-kind' }, 'snippet'), s.label,
+      h('button', { class: 'cchip-x', title: 'Remove', onclick: () => { this.snippets.splice(i, 1); this.renderChips(); } }, '×'))));
+    this.images.forEach((im, i) => chips.push(h('span', { class: 'cchip image' },
+      h('img', { src: `data:${im.mediaType};base64,${im.data}`, alt: 'image' }),
+      h('button', { class: 'cchip-x', title: 'Remove', onclick: () => { this.images.splice(i, 1); this.renderChips(); } }, '×'))));
+    this.chips.replaceChildren(...chips);
+    this.chips.hidden = !chips.length;
+  }
+
+  private async addImage(file: File) {
+    try {
+      this.images.push(await loadImage(file));
+      this.renderChips();
+    } catch (e) {
+      alert(`Couldn't read that image: ${(e as Error).message}`);
+    }
+  }
+
+  // ---- sending -----------------------------------------------------------
+
+  private async send() {
+    const text = this.input.value.trim();
+    if (!text && !this.images.length) return;
+    const parts: string[] = [];
+    const labels: string[] = [];
+    const c = this.shareEditor ? this.opts.editorContext() : null;
+    if (c) {
+      const abs = `${this.opts.root.replace(/\/$/, '')}/${c.path}`;
+      if (c.selection && c.selection.text.length <= 20000) {
+        parts.push(`<ide_selection>The user selected the lines ${c.selection.start} to ${c.selection.end} from ${abs}:\n${c.selection.text}\n\nThis may or may not be related to the current task.</ide_selection>`);
+      } else {
+        parts.push(`<ide_opened_file>The user opened the file ${abs} in the IDE. This may or may not be related to the current task.</ide_opened_file>`);
+      }
+      labels.push(this.editorLabel(c));
+    }
+    for (const s of this.snippets) {
+      parts.push(`<ide_attachment label="${s.label}">\n${s.text}\n</ide_attachment>`);
+      labels.push(s.label);
+    }
+    const out: Outgoing = { text, prelude: parts.join('\n\n') || undefined, context: labels.length ? labels : undefined, images: this.images.length ? this.images : undefined };
+    const keep = { value: this.input.value, snippets: this.snippets, images: this.images };
+    this.input.value = '';
+    this.snippets = [];
+    this.images = [];
+    this.renderChips();
+    this.closeMenu();
+    if (!(await this.opts.send(out))) {
+      // put it all back so nothing you typed is lost
+      this.input.value = keep.value;
+      this.snippets = keep.snippets;
+      this.images = keep.images;
+      this.renderChips();
+    }
+  }
+
+  // ---- @ and / completion ------------------------------------------------
+
+  private onKey(e: KeyboardEvent) {
+    if (this.menu && !this.menuEl.hidden) {
+      const n = this.menu.items.length;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        this.menu.index = (this.menu.index + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+        this.renderMenu();
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        e.preventDefault();
+        this.pick(this.menu.items[this.menu.index]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.closeMenu();
+        return;
+      }
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      this.send();
+    }
+  }
+
+  private closeMenu() {
+    this.menu = null;
+    this.menuEl.hidden = true;
+  }
+
+  private updateMenu() {
+    const pos = this.input.selectionStart ?? 0;
+    const before = this.input.value.slice(0, pos);
+    const slash = /^\/([\w:-]*)$/.exec(before);
+    if (slash && this.commands.length) {
+      const q = slash[1].toLowerCase();
+      const items = this.commands
+        .filter((c) => c.toLowerCase().includes(q))
+        .sort((a, b) => Number(!a.toLowerCase().startsWith(q)) - Number(!b.toLowerCase().startsWith(q)))
+        .slice(0, 30)
+        .map((c) => ({ label: `/${c}`, insert: `/${c} ` }));
+      return this.showMenu(items, 0);
+    }
+    const at = /(^|\s)@([^\s@]*)$/.exec(before);
+    if (!at) return this.closeMenu();
+    const start = pos - at[2].length - 1;
+    const seq = ++this.findSeq;
+    this.rpc.call<{ path: string; dir: boolean }[]>('fs.find', { query: at[2], limit: 30 }).then((hits) => {
+      if (seq !== this.findSeq) return;
+      this.showMenu(hits.map((x) => ({
+        label: basename(x.path) + (x.dir ? '/' : ''),
+        detail: dirname(x.path),
+        insert: `@${x.path}${x.dir ? '/' : ''} `,
+      })), start);
+    }).catch(() => {});
+  }
+
+  private showMenu(items: MenuItem[], start: number) {
+    if (!items.length) return this.closeMenu();
+    this.menu = { items, index: 0, start };
+    this.renderMenu();
+  }
+
+  private renderMenu() {
+    if (!this.menu) return;
+    const m = this.menu;
+    this.menuEl.replaceChildren(...m.items.map((it, i) => h('div', {
+      class: `ac-item${i === m.index ? ' active' : ''}`,
+      onmousedown: (e: Event) => {
+        e.preventDefault();
+        this.pick(it);
+      },
+    }, h('span', { class: 'ac-label' }, it.label), it.detail ? h('span', { class: 'ac-detail' }, it.detail) : null)));
+    this.menuEl.hidden = false;
+    this.menuEl.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private pick(it: MenuItem) {
+    if (!this.menu) return;
+    const pos = this.input.selectionStart ?? 0;
+    const v = this.input.value;
+    const start = it.insert.startsWith('/') ? 0 : this.menu.start;
+    this.input.value = v.slice(0, start) + it.insert + v.slice(pos);
+    const caret = start + it.insert.length;
+    this.input.setSelectionRange(caret, caret);
+    this.closeMenu();
+    if (it.insert.endsWith('/ ')) {
+      // a folder: keep completing inside it
+      this.input.value = this.input.value.slice(0, caret - 1) + this.input.value.slice(caret);
+      this.input.setSelectionRange(caret - 1, caret - 1);
+      this.updateMenu();
+    }
+    this.input.focus();
+  }
+}
+
+/** Reads an image file as base64, scaled down if it is very large. */
+async function loadImage(file: File): Promise<{ mediaType: string; data: string }> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    const keep = scale === 1 && file.size < 3.5e6 && /^image\/(png|jpeg|gif|webp)$/.test(file.type);
+    if (keep) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      return { mediaType: file.type, data: btoa(bin) };
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.naturalWidth * scale);
+    canvas.height = Math.round(img.naturalHeight * scale);
+    canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+    const dataUrl = canvas.toDataURL(type, 0.9);
+    return { mediaType: type, data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

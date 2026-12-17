@@ -3,7 +3,9 @@ import { AgentPane } from './agent';
 import { Changes } from './changes';
 import { chooseTarget } from './connect';
 import { Editors } from './editor';
+import { inspect } from './inspect';
 import { Rpc } from './rpc';
+import type { Terminal } from '@xterm/xterm';
 import { startTerminal } from './terminal';
 import { Tree } from './tree';
 import { debounce, h, splitter } from './util';
@@ -36,16 +38,15 @@ async function main() {
   const tabsEl = h('div', { class: 'tabs' });
   const editorEl = h('div', { class: 'editor' });
   const diffEl = h('div', { class: 'editor' });
-  const editorBox = h('div', { class: 'editor-box' }, editorEl, diffEl);
+  const agentEl = h('section', { class: 'agent' });
+  const editorBox = h('div', { class: 'editor-box' }, agentEl, editorEl, diffEl);
   const termEl = h('div', { class: 'term-host' });
   const termBox = h('div', { class: 'terminal-box' }, h('div', { class: 'pane-header' }, h('span', { class: 'pane-title' }, 'Terminal')), termEl);
   const hSplit = h('div', { class: 'split-h' });
   const center = h('main', { class: 'center' }, tabsEl, editorBox, hSplit, termBox);
 
-  const agentEl = h('section', { class: 'agent' });
   const v1 = h('div', { class: 'split-v' });
-  const v2 = h('div', { class: 'split-v' });
-  const shell = h('div', { class: 'shell' }, sidebar, v1, center, v2, agentEl);
+  const shell = h('div', { class: 'shell' }, sidebar, v1, center);
   const lost = h('div', { class: 'lost', hidden: true }, h('div', {}, 'Connection lost.'), h('small', {}, 'Claude keeps working on the host. Reconnect to pick up where it is.'), h('button', { class: 'btn primary', onclick: () => location.reload() }, 'Reconnect'));
   const topbar = h(
     'header',
@@ -61,12 +62,22 @@ async function main() {
   const css = document.documentElement.style;
   let w0 = 0;
   splitter(v1, () => (w0 = sidebar.offsetWidth), (dx) => css.setProperty('--side-w', `${Math.max(140, w0 + dx)}px`));
-  splitter(v2, () => (w0 = agentEl.offsetWidth), (dx) => css.setProperty('--agent-w', `${Math.max(280, w0 - dx)}px`));
   splitter(hSplit, () => (w0 = termBox.offsetHeight), (_dx, dy) => css.setProperty('--term-h', `${Math.max(60, w0 - dy)}px`));
 
   // ---- components --------------------------------------------------------
-  const editors = new Editors(rpc, tabsEl, editorEl, diffEl);
-  const tree = new Tree(rpc, treeEl, (p) => editors.open(p));
+  const editors = new Editors(rpc, tabsEl, editorEl, diffEl, agentEl);
+  const mention = (paths: string[]) => {
+    editors.showClaude();
+    agent.mention(paths);
+  };
+  const tree = new Tree(rpc, treeEl, {
+    root: info.root,
+    open: (p) => editors.open(p),
+    inspect: (p) => inspect(rpc, p, { open: (q) => editors.open(q), mention }),
+    mention,
+    moved: (from, to) => editors.moved(from, to),
+    error: (msg) => alert(msg),
+  });
   const changes = new Changes(rpc, changesEl, (p) => editors.showDiff(p));
   changes.onCount = (n) => (changesTab.textContent = n ? `Changes (${n})` : 'Changes');
 
@@ -82,14 +93,20 @@ async function main() {
 
   const agent = new AgentPane(rpc, agentEl, {
     root: info.root,
-    sessionKey: `raylith.session:${target.label}`,
+    label: target.label,
     openFile: (p) => editors.open(p),
     showDiff: (p) => {
       showSide('changes');
       editors.showDiff(p);
     },
     onTurnEnd: () => changes.refresh(),
+    editorContext: () => editors.context(),
+    onEditorContext: (cb) => editors.onContext(cb),
+    review: (r) => editors.review(r),
+    closeReview: (id) => editors.closeReview(id),
+    onState: (state) => editors.setClaudeState(state),
   });
+  editors.onShowClaude = () => agent.focus();
 
   const refreshChanges = debounce(() => changes.refresh(), 400);
   rpc.on('fs.changed', ({ paths }: { paths: string[] }) => {
@@ -103,12 +120,21 @@ async function main() {
     if (editors.hasUnsaved()) e.preventDefault();
   });
 
-  // keyboard: Ctrl/Cmd+L focuses Claude, Ctrl+` toggles the terminal
+  // keyboard: Ctrl/Cmd+L shows Claude, bringing along the tree's selection or
+  // selected terminal output; Ctrl+` toggles the terminal
+  let term: Terminal | null = null;
   window.addEventListener('keydown', (e) => {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'l') {
       e.preventDefault();
-      agent.focus();
+      const files = tree.hasFocus() ? tree.selection() : [];
+      const out = termEl.contains(document.activeElement) && term?.hasSelection() ? term.getSelection() : '';
+      editors.showClaude();
+      if (files.length) agent.mention(files);
+      if (out.trim()) {
+        agent.addSnippet('terminal output', out);
+        term?.clearSelection();
+      }
     } else if (e.ctrlKey && e.key === '`') {
       e.preventDefault();
       const hide = !termBox.hidden;
@@ -116,8 +142,8 @@ async function main() {
     }
   });
 
-  startTerminal(rpc, termEl).catch((e) => termEl.append(h('div', { class: 'tree-error' }, `terminal: ${e}`)));
-  agent.focus();
+  startTerminal(rpc, termEl).then((t) => (term = t)).catch((e) => termEl.append(h('div', { class: 'tree-error' }, `terminal: ${e}`)));
+  editors.showClaude(); // Claude is the tab you start on
 }
 
 main();

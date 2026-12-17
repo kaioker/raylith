@@ -7,23 +7,31 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Agent drives the official `claude` CLI in headless stream-json mode. Because
-// it is Claude Code itself, it uses whatever login that CLI has (your Pro/Max
-// subscription), plus all of Claude Code's tools, settings, MCP servers and
-// sessions. Raylith never touches credentials.
+// Agents drives the official `claude` CLI in headless stream-json mode, one
+// process per conversation ("session"), several at once. Because it is Claude
+// Code itself, it uses whatever login that CLI has (your Pro/Max subscription),
+// plus all of Claude Code's tools, settings, MCP servers and sessions. Raylith
+// never touches credentials.
 //
-// stdout lines are forwarded to clients untouched as "agent" events.
+// Events carry the session id ("sid"). Conversation events ("agent",
+// "agent.user", ...) go to the connections viewing that session (agent.open,
+// which first returns the conversation so far); session status goes to every
+// attached connection, so the UI can show what each session is doing.
+//
 // Permission prompts arrive as control_request/can_use_tool and are answered
-// by the UI through agent.permission.
+// by the UI through agent.permission. Raylith's own control requests (mode,
+// model, context usage, rewind) get their control_response routed back here.
 
 type AgentConfig struct {
 	Bin         string
@@ -32,98 +40,279 @@ type AgentConfig struct {
 	AllowAPIKey bool
 }
 
-type Agent struct {
+type Agents struct {
 	srv *Server
 	cfg AgentConfig
+
+	// hmu orders every agent event against history snapshots (attach/open).
+	// Lock order: hmu, then Agents.mu, then Session.mu; never emit while
+	// holding Agents.mu or a Session.mu.
+	hmu sync.Mutex
+
+	mu       sync.Mutex
+	sessions map[string]*Session
+}
+
+type Session struct {
+	a       *Agents
+	ID      string
+	created time.Time
 
 	mu        sync.Mutex
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
-	sessionID string
+	claudeID  string // Claude Code's session id (resumable)
+	resumeAt  string // next start: resume only up to this assistant message, as a fork
 	busy      bool
 	pending   map[string]json.RawMessage // permission request id -> tool input
+	ctrl      map[string]chan ctrlReply  // raylith's own control requests awaiting replies
 	stderr    *tailBuffer
+	title     string
+	mode      string
+	model     string
+	updated   time.Time
+	context   *ContextUsage
+	lastAsst  string     // uuid of the latest top-level assistant message (a fork point)
+	unpaired  []*UserMsg // sent messages claude hasn't echoed yet (FIFO)
+	userCount int
 
-	// The conversation so far, replayed to clients that attach later (the
-	// daemon keeps running after the app disconnects). hmu also orders every
-	// agent event against those snapshots. Lock order: hmu, then mu; so never
-	// call emit while holding mu.
-	hmu       sync.Mutex
+	// guarded by a.hmu
 	history   []event
 	truncated bool
 }
 
-const maxHistory = 20000 // events; partial-text deltas are not kept
+// UserMsg is a message you sent. Claude echoes it back with a uuid, which is
+// what rewinding to "before this message" needs; forkAt is the assistant
+// message before it, where a rewound conversation resumes.
+type UserMsg struct {
+	Sid     string   `json:"sid"`
+	N       int      `json:"n"`
+	Text    string   `json:"text"`
+	Context []string `json:"context,omitempty"` // labels of attached context, for display
+	Images  []Image  `json:"images,omitempty"`
+	UUID    string   `json:"uuid,omitempty"`
+	ForkAt  string   `json:"forkAt,omitempty"`
+}
 
-// emit sends an agent event to attached clients, keeping it for replay if keep.
-func (a *Agent) emit(name string, data any, keep bool) {
-	a.hmu.Lock()
-	defer a.hmu.Unlock()
-	ev := event{Event: name, Data: data}
-	if keep {
-		if len(a.history) >= maxHistory {
-			a.history = append(a.history[:0], a.history[len(a.history)/10:]...)
-			a.truncated = true
-		}
-		a.history = append(a.history, ev)
+type Image struct {
+	MediaType string `json:"mediaType"`
+	Data      string `json:"data"` // base64
+}
+
+type ContextUsage struct {
+	Used int `json:"used"`
+	Max  int `json:"max"`
+	Pct  int `json:"pct"`
+}
+
+type ctrlReply struct {
+	ok   bool
+	data json.RawMessage
+	err  string
+}
+
+type SessionInfo struct {
+	Sid      string        `json:"sid"`
+	Title    string        `json:"title"`
+	ClaudeID string        `json:"claudeId"`
+	Running  bool          `json:"running"` // a claude process is alive
+	Busy     bool          `json:"busy"`    // a turn is in progress
+	Waiting  bool          `json:"waiting"` // a permission prompt is open
+	Mode     string        `json:"mode"`
+	Model    string        `json:"model"`
+	Created  int64         `json:"created"`
+	Updated  int64         `json:"updated"`
+	Context  *ContextUsage `json:"context,omitempty"`
+}
+
+const maxHistory = 20000 // events per session; partial-text deltas are not kept
+
+func NewAgents(s *Server, cfg AgentConfig) *Agents {
+	if cfg.Mode == "" {
+		cfg.Mode = "default"
 	}
-	a.srv.broadcastAttached(ev)
-}
-
-// attach subscribes c to agent events and sends the reply to request id: the
-// status and the conversation so far, atomically with respect to new events.
-func (a *Agent) attach(c *Conn, id int64) {
-	a.hmu.Lock()
-	defer a.hmu.Unlock()
-	history := make([]event, len(a.history))
-	copy(history, a.history)
-	a.srv.mu.Lock()
-	c.attached = true
-	a.srv.mu.Unlock()
-	c.send(response{ID: id, Result: map[string]any{
-		"status":    a.Status(),
-		"history":   history,
-		"truncated": a.truncated,
-	}})
-}
-
-func NewAgent(s *Server, cfg AgentConfig) *Agent {
-	return &Agent{srv: s, cfg: cfg, pending: map[string]json.RawMessage{}}
+	return &Agents{srv: s, cfg: cfg, sessions: map[string]*Session{}}
 }
 
 func registerAgent(s *Server) {
 	a := s.agent
-	s.handlers["agent.send"] = a.handleSend
-	s.handlers["agent.permission"] = a.handlePermission
-	s.handlers["agent.interrupt"] = a.handleInterrupt
-	s.handlers["agent.resume"] = a.handleResume
 	s.handlers["agent.new"] = a.handleNew
+	s.handlers["agent.send"] = a.withSession(a.handleSend)
+	s.handlers["agent.permission"] = a.withSession(a.handlePermission)
+	s.handlers["agent.interrupt"] = a.withSession(a.handleInterrupt)
+	s.handlers["agent.config"] = a.withSession(a.handleConfig)
+	s.handlers["agent.close"] = a.withSession(a.handleClose)
+	s.handlers["agent.rewind"] = a.withSession(a.handleRewind)
+	s.handlers["agent.context"] = a.withSession(a.handleContext)
+	s.handlers["agent.past"] = a.handlePast
+	s.handlers["agent.resumePast"] = a.handleResumePast
 }
 
-type AgentStatus struct {
-	Running   bool   `json:"running"` // a claude process is alive
-	Busy      bool   `json:"busy"`    // a turn is in progress
-	SessionID string `json:"sessionId"`
+// ---- events -------------------------------------------------------------
+
+func (a *Agents) emit(s *Session, name string, data any, keep bool) {
+	a.hmu.Lock()
+	defer a.hmu.Unlock()
+	ev := event{Event: name, Data: data}
+	if keep {
+		if len(s.history) >= maxHistory {
+			s.history = append(s.history[:0], s.history[len(s.history)/10:]...)
+			s.truncated = true
+		}
+		s.history = append(s.history, ev)
+	}
+	a.srv.broadcastAgent(ev, s.ID)
 }
 
-func (a *Agent) Status() AgentStatus {
+// broadcastStatus tells every attached client what a session is doing.
+func (a *Agents) broadcastStatus(s *Session) {
+	info := s.Info()
+	a.hmu.Lock()
+	a.srv.broadcastAgent(event{Event: "agent.status", Data: info}, "")
+	a.hmu.Unlock()
+	a.srv.writeState() // records busy, so the app won't replace a daemon mid-turn
+}
+
+func (a *Agents) broadcastClosed(sid string) {
+	a.hmu.Lock()
+	a.srv.broadcastAgent(event{Event: "agent.closed", Data: map[string]string{"sid": sid}}, "")
+	a.hmu.Unlock()
+}
+
+// attach subscribes c to session status and replies with the live sessions.
+func (a *Agents) attach(c *Conn, id int64) {
+	a.hmu.Lock()
+	defer a.hmu.Unlock()
+	a.srv.mu.Lock()
+	c.attached = true
+	a.srv.mu.Unlock()
+	c.send(response{ID: id, Result: map[string]any{"sessions": a.list(), "protocol": protocolVersion}})
+}
+
+// open makes c show session sid: it replies with the conversation so far and
+// then streams that session's events, atomically with respect to new ones.
+func (a *Agents) open(c *Conn, id int64, raw json.RawMessage) {
+	p, _ := decode[struct{ Sid string }](raw)
+	a.hmu.Lock()
+	defer a.hmu.Unlock()
+	s := a.get(p.Sid)
+	if s == nil {
+		c.send(response{ID: id, Error: "that conversation is closed"})
+		return
+	}
+	history := make([]event, len(s.history))
+	copy(history, s.history)
+	a.srv.mu.Lock()
+	c.attached = true
+	c.view = s.ID
+	a.srv.mu.Unlock()
+	c.send(response{ID: id, Result: map[string]any{"session": s.Info(), "history": history, "truncated": s.truncated}})
+}
+
+func (a *Agents) get(sid string) *Session {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.statusLocked()
+	return a.sessions[sid]
 }
 
-func (a *Agent) statusLocked() AgentStatus {
-	return AgentStatus{Running: a.cmd != nil, Busy: a.busy, SessionID: a.sessionID}
+func (a *Agents) all() []*Session {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ss := make([]*Session, 0, len(a.sessions))
+	for _, s := range a.sessions {
+		ss = append(ss, s)
+	}
+	return ss
 }
 
-func (a *Agent) broadcastStatus() {
-	a.emit("agent.status", a.Status(), false)
-	a.srv.writeState() // records busy, so the app won't replace a daemon mid-turn
+func (a *Agents) list() []SessionInfo {
+	out := []SessionInfo{}
+	for _, s := range a.all() {
+		out = append(out, s.Info())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created < out[j].Created })
+	return out
+}
+
+// AnyBusy reports whether some session has a turn running (for state + idle exit).
+func (a *Agents) AnyBusy() bool {
+	for _, s := range a.all() {
+		if s.Info().Busy {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Agents) StopAll() {
+	for _, s := range a.all() {
+		s.Stop()
+	}
+}
+
+func (a *Agents) withSession(fn func(*Session, *Conn, json.RawMessage) (any, error)) handler {
+	return func(c *Conn, raw json.RawMessage) (any, error) {
+		p, _ := decode[struct{ Sid string }](raw)
+		s := a.get(p.Sid)
+		if s == nil {
+			return nil, errors.New("that conversation is closed")
+		}
+		return fn(s, c, raw)
+	}
+}
+
+// ---- sessions -----------------------------------------------------------
+
+func (a *Agents) create(claudeID, mode, model string) *Session {
+	if mode == "" {
+		mode = a.cfg.Mode
+	}
+	if model == "" {
+		model = a.cfg.Model
+	}
+	now := time.Now()
+	s := &Session{
+		a: a, ID: randID(), created: now, updated: now,
+		claudeID: claudeID, mode: mode, model: model,
+		pending: map[string]json.RawMessage{}, ctrl: map[string]chan ctrlReply{},
+	}
+	a.mu.Lock()
+	a.sessions[s.ID] = s
+	a.mu.Unlock()
+	return s
+}
+
+func (s *Session) Info() SessionInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return SessionInfo{
+		Sid: s.ID, Title: s.title, ClaudeID: s.claudeID,
+		Running: s.cmd != nil, Busy: s.busy, Waiting: len(s.pending) > 0,
+		Mode: s.mode, Model: s.model, Context: s.context,
+		Created: s.created.UnixMilli(), Updated: s.updated.UnixMilli(),
+	}
+}
+
+func (a *Agents) handleNew(c *Conn, raw json.RawMessage) (any, error) {
+	p, _ := decode[struct{ Mode, Model string }](raw)
+	s := a.create("", p.Mode, p.Model)
+	a.broadcastStatus(s)
+	return s.Info(), nil
+}
+
+func (a *Agents) handleClose(s *Session, c *Conn, _ json.RawMessage) (any, error) {
+	s.Stop()
+	a.mu.Lock()
+	delete(a.sessions, s.ID)
+	a.mu.Unlock()
+	a.broadcastClosed(s.ID)
+	a.srv.writeState()
+	return nil, nil
 }
 
 // childEnv strips API credentials so claude falls back to its own login
 // (your subscription) instead of silently billing an API key.
-func (a *Agent) childEnv() []string {
+func (a *Agents) childEnv() []string {
 	env := []string{}
 	for _, kv := range os.Environ() {
 		k := strings.ToUpper(strings.SplitN(kv, "=", 2)[0])
@@ -135,11 +324,13 @@ func (a *Agent) childEnv() []string {
 		}
 		env = append(env, kv)
 	}
-	return env
+	// File checkpoints make "rewind code to before this message" possible.
+	return append(env, "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1")
 }
 
-// startLocked launches claude. Caller holds a.mu.
-func (a *Agent) startLocked() error {
+// startLocked launches claude for this session. Caller holds s.mu.
+func (s *Session) startLocked() error {
+	a := s.a
 	bin, err := findClaude(a.cfg.Bin)
 	if err != nil {
 		return errors.New("claude CLI not found on this host: install Claude Code and run `claude` once to log in")
@@ -150,15 +341,20 @@ func (a *Agent) startLocked() error {
 		"--output-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
+		"--replay-user-messages", // echoes your messages with their uuid (rewind points)
 		"--permission-prompt-tool", "stdio",
-		"--permission-mode", a.cfg.Mode,
+		"--permission-mode", s.mode,
 	}
-	if a.cfg.Model != "" {
-		args = append(args, "--model", a.cfg.Model)
+	if s.model != "" {
+		args = append(args, "--model", s.model)
 	}
-	if a.sessionID != "" {
-		args = append(args, "--resume", a.sessionID)
+	if s.claudeID != "" {
+		args = append(args, "--resume", s.claudeID)
+		if s.resumeAt != "" {
+			args = append(args, "--resume-session-at", s.resumeAt, "--fork-session")
+		}
 	}
+	s.resumeAt = ""
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = a.srv.root
 	cmd.Env = a.childEnv()
@@ -171,65 +367,128 @@ func (a *Agent) startLocked() error {
 	if err != nil {
 		return err
 	}
-	a.stderr = &tailBuffer{max: 8 << 10}
-	cmd.Stderr = a.stderr
+	s.stderr = &tailBuffer{max: 8 << 10}
+	cmd.Stderr = s.stderr
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	a.cmd, a.stdin = cmd, stdin
-	log.Printf("claude started (pid %d, resume=%q)", cmd.Process.Pid, a.sessionID)
-	go a.readLoop(cmd, stdout, a.stderr)
+	s.cmd, s.stdin = cmd, stdin
+	// Claude's thinking comes through empty by default in headless mode; ask for
+	// the summarized text so the UI can show it. Older CLIs refuse; that's fine.
+	s.writeLocked(map[string]any{"type": "control_request", "request_id": "raylith-" + randID(),
+		"request": map[string]any{"subtype": "set_max_thinking_tokens", "thinking_display": "summarized"}})
+	log.Printf("claude started (session %s, pid %d, resume=%q)", s.ID, cmd.Process.Pid, s.claudeID)
+	go s.readLoop(cmd, stdout, s.stderr)
 	return nil
 }
 
-func (a *Agent) readLoop(cmd *exec.Cmd, stdout io.Reader, stderr *tailBuffer) {
+func (s *Session) ensureRunning() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cmd != nil {
+		return nil
+	}
+	return s.startLocked()
+}
+
+func (s *Session) readLoop(cmd *exec.Cmd, stdout io.Reader, stderr *tailBuffer) {
 	r := bufio.NewReaderSize(stdout, 1<<20)
 	for {
 		line, err := r.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
-			a.onLine(bytes.TrimSpace(line))
+			s.onLine(cmd, bytes.TrimSpace(line))
 		}
 		if err != nil {
 			break
 		}
 	}
 	err := cmd.Wait()
-	a.mu.Lock()
-	if a.cmd == cmd {
-		a.cmd, a.stdin, a.busy = nil, nil, false
-		a.pending = map[string]json.RawMessage{}
+	s.mu.Lock()
+	current := s.cmd == cmd
+	if current {
+		s.cmd, s.stdin, s.busy = nil, nil, false
+		s.pending = map[string]json.RawMessage{}
+		s.unpaired = nil
 	}
-	a.mu.Unlock()
+	for id, ch := range s.ctrl {
+		ch <- ctrlReply{err: "claude exited"}
+		delete(s.ctrl, id)
+	}
+	s.mu.Unlock()
+	if !current {
+		return // stopped or replaced on purpose (close, rewind); say nothing
+	}
 	msg := ""
 	if err != nil {
 		msg = err.Error()
 	}
-	log.Printf("claude exited: %v", err)
-	a.emit("agent.exit", map[string]any{"error": msg, "stderr": stderr.String()}, true)
-	a.broadcastStatus()
+	log.Printf("claude exited (session %s): %v", s.ID, err)
+	s.a.emit(s, "agent.exit", map[string]any{"sid": s.ID, "error": msg, "stderr": stderr.String()}, true)
+	s.a.broadcastStatus(s)
 }
 
-func (a *Agent) onLine(line []byte) {
+func (s *Session) onLine(cmd *exec.Cmd, line []byte) {
 	var head struct {
-		Type      string          `json:"type"`
-		Subtype   string          `json:"subtype"`
-		SessionID string          `json:"session_id"`
-		RequestID string          `json:"request_id"`
-		Request   json.RawMessage `json:"request"`
+		Type            string          `json:"type"`
+		Subtype         string          `json:"subtype"`
+		SessionID       string          `json:"session_id"`
+		RequestID       string          `json:"request_id"`
+		Request         json.RawMessage `json:"request"`
+		Response        json.RawMessage `json:"response"`
+		UUID            string          `json:"uuid"`
+		ParentToolUseID *string         `json:"parent_tool_use_id"`
+		IsReplay        bool            `json:"isReplay"`
+		PermissionMode  string          `json:"permissionMode"`
 	}
 	if err := json.Unmarshal(line, &head); err != nil {
 		log.Printf("claude: non-JSON output: %.200s", line)
 		return
 	}
 	statusChanged := false
-	a.mu.Lock()
-	if head.SessionID != "" && head.SessionID != a.sessionID {
-		a.sessionID = head.SessionID
+	var paired *UserMsg
+	s.mu.Lock()
+	if s.cmd != cmd { // a process we already let go of (rewind restarts)
+		s.mu.Unlock()
+		return
+	}
+	if head.SessionID != "" && head.SessionID != s.claudeID {
+		s.claudeID = head.SessionID
 		statusChanged = true
 	}
 	switch head.Type {
+	case "control_response":
+		// a reply to one of raylith's own requests: not part of the conversation
+		var r struct {
+			Subtype   string          `json:"subtype"`
+			RequestID string          `json:"request_id"`
+			Response  json.RawMessage `json:"response"`
+			Error     string          `json:"error"`
+		}
+		json.Unmarshal(head.Response, &r)
+		if ch, ok := s.ctrl[r.RequestID]; ok {
+			delete(s.ctrl, r.RequestID)
+			ch <- ctrlReply{ok: r.Subtype == "success", data: r.Response, err: r.Error}
+		}
+		s.mu.Unlock()
+		return
+	case "system":
+		if (head.Subtype == "init" || head.Subtype == "status") && head.PermissionMode != "" && head.PermissionMode != s.mode {
+			s.mode = head.PermissionMode
+			statusChanged = true
+		}
+	case "assistant":
+		if head.ParentToolUseID == nil && head.UUID != "" {
+			s.lastAsst = head.UUID
+		}
+	case "user":
+		if head.IsReplay && head.ParentToolUseID == nil && len(s.unpaired) > 0 {
+			// the echo of a message you sent: it becomes a rewind point
+			paired = s.unpaired[0]
+			s.unpaired = s.unpaired[1:]
+		}
 	case "result":
-		a.busy = false
+		s.busy = false
+		s.updated = time.Now()
 		statusChanged = true
 	case "control_request":
 		var req struct {
@@ -238,80 +497,196 @@ func (a *Agent) onLine(line []byte) {
 		}
 		json.Unmarshal(head.Request, &req)
 		if req.Subtype == "can_use_tool" {
-			a.pending[head.RequestID] = req.Input
+			s.pending[head.RequestID] = req.Input
+			statusChanged = true
 		}
 	}
-	a.mu.Unlock()
+	// lastAsst only moves on assistant lines, so at an echo it is still the
+	// assistant message before your message: where a rewind resumes.
+	forkAt := s.lastAsst
+	s.mu.Unlock()
 
+	if paired != nil {
+		// Shown already (agent.user): record its uuid in history and tell viewers.
+		s.a.hmu.Lock()
+		paired.UUID, paired.ForkAt = head.UUID, forkAt
+		s.a.srv.broadcastAgent(event{Event: "agent.user.uuid", Data: map[string]any{"sid": s.ID, "n": paired.N, "uuid": head.UUID, "forkAt": forkAt}}, s.ID)
+		s.a.hmu.Unlock()
+		return
+	}
+	if head.Type == "user" && head.IsReplay {
+		return // echoes are never rendered: agent.user already was
+	}
 	// Partial text deltas are only for live typing; the final message replaces them.
-	a.emit("agent", json.RawMessage(line), head.Type != "stream_event")
+	s.a.emit(s, "agent", map[string]any{"sid": s.ID, "m": json.RawMessage(line)}, head.Type != "stream_event")
 	if statusChanged {
-		a.broadcastStatus()
+		s.a.broadcastStatus(s)
+	}
+	if head.Type == "result" {
+		go s.refreshContext()
 	}
 }
 
-func (a *Agent) writeLocked(v any) error {
-	if a.stdin == nil {
-		return errors.New("agent not running")
+func (s *Session) writeLocked(v any) error {
+	if s.stdin == nil {
+		return errors.New("claude isn't running")
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	_, err = a.stdin.Write(append(b, '\n'))
+	_, err = s.stdin.Write(append(b, '\n'))
 	return err
 }
 
-func (a *Agent) handleSend(c *Conn, raw json.RawMessage) (any, error) {
-	p, err := decode[struct{ Text string }](raw)
+// control sends one of Claude Code's control requests and waits for its reply.
+func (s *Session) control(req map[string]any, timeout time.Duration) (json.RawMessage, error) {
+	id := "raylith-" + randID()
+	ch := make(chan ctrlReply, 1)
+	s.mu.Lock()
+	s.ctrl[id] = ch
+	err := s.writeLocked(map[string]any{"type": "control_request", "request_id": id, "request": req})
+	if err != nil {
+		delete(s.ctrl, id)
+	}
+	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(p.Text) == "" {
-		return nil, errors.New("empty message")
-	}
-	a.mu.Lock()
-	if a.cmd == nil {
-		if err := a.startLocked(); err != nil {
-			a.mu.Unlock()
-			return nil, err
+	select {
+	case r := <-ch:
+		if !r.ok {
+			if r.err == "" {
+				r.err = "claude refused the request"
+			}
+			return nil, errors.New(r.err)
 		}
+		return r.data, nil
+	case <-time.After(timeout):
+		s.mu.Lock()
+		delete(s.ctrl, id)
+		s.mu.Unlock()
+		return nil, fmt.Errorf("claude didn't answer %v in time", req["subtype"])
 	}
-	a.mu.Unlock()
-	// Every client (and a later reconnect) shows the message, not just the sender.
-	a.emit("agent.user", map[string]any{"text": p.Text}, true)
-	a.mu.Lock()
-	err = a.writeLocked(map[string]any{
-		"type":    "user",
-		"message": map[string]any{"role": "user", "content": p.Text},
-	})
-	if err == nil {
-		a.busy = true
-	}
-	a.mu.Unlock()
-	a.broadcastStatus()
-	return nil, err
 }
 
-func (a *Agent) handlePermission(c *Conn, raw json.RawMessage) (any, error) {
+func (s *Session) refreshContext() {
+	raw, err := s.control(map[string]any{"subtype": "get_context_usage"}, 15*time.Second)
+	if err != nil {
+		return
+	}
+	var r struct {
+		TotalTokens int `json:"totalTokens"`
+		MaxTokens   int `json:"maxTokens"`
+		Percentage  int `json:"percentage"`
+	}
+	if json.Unmarshal(raw, &r) != nil || r.MaxTokens == 0 {
+		return
+	}
+	s.mu.Lock()
+	s.context = &ContextUsage{Used: r.TotalTokens, Max: r.MaxTokens, Pct: r.Percentage}
+	s.mu.Unlock()
+	s.a.broadcastStatus(s)
+}
+
+func (a *Agents) handleContext(s *Session, c *Conn, _ json.RawMessage) (any, error) {
+	s.refreshContext()
+	return s.Info().Context, nil
+}
+
+// ---- conversation -------------------------------------------------------
+
+func (a *Agents) handleSend(s *Session, c *Conn, raw json.RawMessage) (any, error) {
 	p, err := decode[struct {
-		RequestID string `json:"requestId"`
-		Allow     bool   `json:"allow"`
-		Message   string `json:"message"`
+		Text    string   `json:"text"`
+		Prelude string   `json:"prelude"` // editor context etc., sent before the text
+		Context []string `json:"context"` // its labels, for display
+		Images  []Image  `json:"images"`
 	}](raw)
 	if err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	input, ok := a.pending[p.RequestID]
+	if strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
+		return nil, errors.New("empty message")
+	}
+	if err := s.ensureRunning(); err != nil {
+		return nil, err
+	}
+	var content any = p.Text
+	if p.Prelude != "" || len(p.Images) > 0 {
+		blocks := []map[string]any{}
+		for _, im := range p.Images {
+			blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": im.MediaType, "data": im.Data}})
+		}
+		if p.Prelude != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": p.Prelude})
+		}
+		if strings.TrimSpace(p.Text) != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
+		}
+		content = blocks
+	}
+	s.mu.Lock()
+	s.userCount++
+	msg := &UserMsg{Sid: s.ID, N: s.userCount, Text: p.Text, Context: p.Context, Images: p.Images}
+	if s.title == "" {
+		s.title = titleFrom(p.Text)
+	}
+	s.mu.Unlock()
+	// Every window (and a later reconnect) shows the message, not just the sender.
+	a.emit(s, "agent.user", msg, true)
+	s.mu.Lock()
+	err = s.writeLocked(map[string]any{
+		"type":    "user",
+		"message": map[string]any{"role": "user", "content": content},
+	})
+	if err == nil {
+		s.busy = true
+		s.unpaired = append(s.unpaired, msg)
+		s.updated = time.Now()
+	}
+	s.mu.Unlock()
+	a.broadcastStatus(s)
+	return nil, err
+}
+
+func titleFrom(text string) string {
+	t := strings.Join(strings.Fields(text), " ")
+	if r := []rune(t); len(r) > 80 {
+		t = string(r[:79]) + "…"
+	}
+	return t
+}
+
+func (a *Agents) handlePermission(s *Session, c *Conn, raw json.RawMessage) (any, error) {
+	p, err := decode[struct {
+		RequestID    string          `json:"requestId"`
+		Allow        bool            `json:"allow"`
+		Message      string          `json:"message"`      // deny: tell Claude why / what to do instead
+		UpdatedInput json.RawMessage `json:"updatedInput"` // allow: your edited version of the tool input
+		Mode         string          `json:"mode"`         // allow: switch permission mode too (plan approval)
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	edited := len(p.UpdatedInput) > 0 && string(p.UpdatedInput) != "null"
+	s.mu.Lock()
+	input, ok := s.pending[p.RequestID]
 	if !ok {
-		a.mu.Unlock()
+		s.mu.Unlock()
 		return nil, errors.New("that permission request is no longer pending")
 	}
-	delete(a.pending, p.RequestID)
+	delete(s.pending, p.RequestID)
 	var decision map[string]any
 	if p.Allow {
+		if edited {
+			input = p.UpdatedInput
+		}
 		decision = map[string]any{"behavior": "allow", "updatedInput": input}
+		if p.Mode != "" {
+			decision["updatedPermissions"] = []map[string]any{{"type": "setMode", "mode": p.Mode, "destination": "session"}}
+			s.mode = p.Mode
+		}
 	} else {
 		msg := p.Message
 		if msg == "" {
@@ -319,7 +694,7 @@ func (a *Agent) handlePermission(c *Conn, raw json.RawMessage) (any, error) {
 		}
 		decision = map[string]any{"behavior": "deny", "message": msg}
 	}
-	err = a.writeLocked(map[string]any{
+	err = s.writeLocked(map[string]any{
 		"type": "control_response",
 		"response": map[string]any{
 			"subtype":    "success",
@@ -327,33 +702,34 @@ func (a *Agent) handlePermission(c *Conn, raw json.RawMessage) (any, error) {
 			"response":   decision,
 		},
 	})
-	a.mu.Unlock()
+	s.mu.Unlock()
 	if err == nil {
 		// let every client clear its prompt card
-		a.emit("agent.permission.resolved", map[string]any{"requestId": p.RequestID, "allow": p.Allow}, true)
+		a.emit(s, "agent.permission.resolved", map[string]any{"sid": s.ID, "requestId": p.RequestID, "allow": p.Allow, "edited": edited && p.Allow, "message": p.Message}, true)
+		a.broadcastStatus(s)
 	}
 	return nil, err
 }
 
 // handleInterrupt asks claude to stop the current turn; if it doesn't within a
 // few seconds the process is killed (the session stays resumable).
-func (a *Agent) handleInterrupt(c *Conn, _ json.RawMessage) (any, error) {
-	a.mu.Lock()
-	cmd := a.cmd
-	err := a.writeLocked(map[string]any{
+func (a *Agents) handleInterrupt(s *Session, c *Conn, _ json.RawMessage) (any, error) {
+	s.mu.Lock()
+	cmd := s.cmd
+	err := s.writeLocked(map[string]any{
 		"type":       "control_request",
-		"request_id": randID(),
+		"request_id": "raylith-" + randID(),
 		"request":    map[string]any{"subtype": "interrupt"},
 	})
-	a.mu.Unlock()
+	s.mu.Unlock()
 	if cmd == nil {
 		return nil, nil
 	}
 	go func() {
 		time.Sleep(5 * time.Second)
-		a.mu.Lock()
-		stuck := a.cmd == cmd && a.busy
-		a.mu.Unlock()
+		s.mu.Lock()
+		stuck := s.cmd == cmd && s.busy
+		s.mu.Unlock()
 		if stuck {
 			log.Print("interrupt ignored, killing claude")
 			cmd.Process.Kill()
@@ -362,47 +738,52 @@ func (a *Agent) handleInterrupt(c *Conn, _ json.RawMessage) (any, error) {
 	return nil, err
 }
 
-// handleResume picks the session the next claude process resumes. It only
-// applies when no process is running (otherwise that session is kept).
-func (a *Agent) handleResume(c *Conn, raw json.RawMessage) (any, error) {
-	p, err := decode[struct {
-		SessionID string `json:"sessionId"`
-	}](raw)
+// handleConfig changes the permission mode and/or model, live if claude runs.
+func (a *Agents) handleConfig(s *Session, c *Conn, raw json.RawMessage) (any, error) {
+	p, err := decode[struct{ Mode, Model *string }](raw)
 	if err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	if a.cmd == nil {
-		a.sessionID = p.SessionID
+	running := s.Info().Running
+	if p.Mode != nil {
+		if running {
+			if _, err := s.control(map[string]any{"subtype": "set_permission_mode", "mode": *p.Mode}, 10*time.Second); err != nil {
+				return nil, err
+			}
+		}
+		s.mu.Lock()
+		s.mode = *p.Mode
+		s.mu.Unlock()
 	}
-	st := a.statusLocked()
-	a.mu.Unlock()
-	a.broadcastStatus()
-	return st, nil
+	if p.Model != nil {
+		if running {
+			req := map[string]any{"subtype": "set_model"}
+			if *p.Model != "" {
+				req["model"] = *p.Model
+			}
+			if _, err := s.control(req, 10*time.Second); err != nil {
+				return nil, err
+			}
+		}
+		s.mu.Lock()
+		s.model = *p.Model
+		s.mu.Unlock()
+	}
+	a.broadcastStatus(s)
+	return s.Info(), nil
 }
 
-// handleNew ends the current claude process and starts fresh next message.
-func (a *Agent) handleNew(c *Conn, _ json.RawMessage) (any, error) {
-	a.Stop()
-	a.mu.Lock()
-	a.sessionID = ""
-	a.mu.Unlock()
-	a.hmu.Lock()
-	a.history, a.truncated = nil, false
-	a.hmu.Unlock()
-	a.emit("agent.reset", nil, false) // other clients clear their conversation too
-	a.broadcastStatus()
-	return nil, nil
-}
-
-func (a *Agent) Stop() {
-	a.mu.Lock()
-	cmd := a.cmd
-	if a.stdin != nil {
-		a.stdin.Close()
+// Stop ends the claude process (the conversation stays resumable).
+func (s *Session) Stop() {
+	s.mu.Lock()
+	cmd := s.cmd
+	if s.stdin != nil {
+		s.stdin.Close()
 	}
-	a.cmd, a.stdin, a.busy = nil, nil, false
-	a.mu.Unlock()
+	s.cmd, s.stdin, s.busy = nil, nil, false
+	s.pending = map[string]json.RawMessage{}
+	s.unpaired = nil
+	s.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		cmd.Process.Kill()
 	}

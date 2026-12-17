@@ -19,9 +19,10 @@ import (
 //   daemon -> client  {"id": 1, "result": ...} | {"id": 1, "error": "..."}
 //   daemon -> client  {"event": "fs.changed", "data": ...}   (pushed, broadcast)
 //
-// Agent events ("agent", "agent.status", ...) go only to connections that
-// called agent.attach, which first returns the conversation so far: the daemon
-// outlives app connections, so a client that reconnects can catch up.
+// Agent events go only to connections that attached (agent.attach returns the
+// live sessions); a session's conversation events go only to connections
+// viewing it (agent.open returns the conversation so far). The daemon outlives
+// app connections, so a client that reconnects can catch up.
 
 type request struct {
 	ID     int64           `json:"id"`
@@ -45,7 +46,7 @@ type handler func(c *Conn, params json.RawMessage) (any, error)
 type Server struct {
 	root     string
 	token    string
-	agent    *Agent
+	agent    *Agents
 	watcher  *Watcher
 	handlers map[string]handler
 
@@ -54,6 +55,8 @@ type Server struct {
 
 	smu   sync.Mutex // guards state and its file
 	state stateInfo
+
+	index fileIndex // for fs.find
 }
 
 type Conn struct {
@@ -64,7 +67,8 @@ type Conn struct {
 	tmu   sync.Mutex
 	terms map[int]*Term
 
-	attached bool // receives agent events (set by agent.attach, under srv.mu)
+	attached bool   // receives agent status events (agent.attach/open; under srv.mu)
+	view     string // the session whose conversation it shows (agent.open)
 }
 
 var upgrader = websocket.Upgrader{
@@ -76,7 +80,7 @@ var upgrader = websocket.Upgrader{
 
 func NewServer(root, token string, ac AgentConfig) *Server {
 	s := &Server{root: root, token: token, conns: map[*Conn]struct{}{}}
-	s.agent = NewAgent(s, ac)
+	s.agent = NewAgents(s, ac)
 	s.watcher = StartWatcher(s)
 	s.handlers = map[string]handler{
 		"info": s.handleInfo,
@@ -124,8 +128,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// Keystrokes and resizes must stay in order and are cheap: run inline.
 		// Everything else (disk, git, agent) runs concurrently.
-		if req.Method == "agent.attach" {
-			s.agent.attach(c, req.ID) // replies itself, in order with agent events
+		switch req.Method { // these reply themselves, in order with agent events
+		case "agent.attach":
+			s.agent.attach(c, req.ID)
+			continue
+		case "agent.open":
+			s.agent.open(c, req.ID, req.Params)
 			continue
 		}
 		if req.Method == "term.input" || req.Method == "term.resize" {
@@ -176,13 +184,14 @@ func (s *Server) Broadcast(name string, data any) {
 	}
 }
 
-// broadcastAttached pushes an agent event to the connections that attached.
-// Callers hold agent.hmu, which keeps events in order with history snapshots.
-func (s *Server) broadcastAttached(ev event) {
+// broadcastAgent pushes an agent event to the connections that attached and,
+// for a conversation event (sid set), view that session. Callers hold
+// agent.hmu, which keeps events in order with history snapshots.
+func (s *Server) broadcastAgent(ev event, sid string) {
 	s.mu.Lock()
 	conns := make([]*Conn, 0, len(s.conns))
 	for c := range s.conns {
-		if c.attached {
+		if c.attached && (sid == "" || c.view == sid) {
 			conns = append(conns, c)
 		}
 	}
@@ -193,7 +202,7 @@ func (s *Server) broadcastAttached(ev event) {
 }
 
 func (s *Server) Shutdown() {
-	s.agent.Stop()
+	s.agent.StopAll()
 	s.removeState()
 	s.mu.Lock()
 	for c := range s.conns {

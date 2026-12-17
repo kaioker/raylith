@@ -28,7 +28,7 @@ import (
 	"time"
 )
 
-const protocolVersion = 2
+const protocolVersion = 3
 
 func main() {
 	root := flag.String("root", ".", "project folder to serve")

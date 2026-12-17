@@ -26,7 +26,7 @@ func (s *Server) writeState() {
 	if s.state.path == "" {
 		return
 	}
-	s.state.Busy = s.agent.Status().Busy
+	s.state.Busy = s.agent.AnyBusy()
 	b, _ := json.Marshal(s.state)
 	tmp := s.state.path + ".tmp"
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
@@ -62,7 +62,7 @@ func (s *Server) watchIdle(idle time.Duration, quit func()) {
 		s.mu.Lock()
 		clients := len(s.conns)
 		s.mu.Unlock()
-		if clients > 0 || s.agent.Status().Busy {
+		if clients > 0 || s.agent.AnyBusy() {
 			since = time.Time{}
 			continue
 		}

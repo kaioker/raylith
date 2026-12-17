@@ -5,6 +5,7 @@ import CssWorker from 'monaco-editor/language/css/css.worker?worker';
 import HtmlWorker from 'monaco-editor/language/html/html.worker?worker';
 import TsWorker from 'monaco-editor/language/typescript/ts.worker?worker';
 import type { Rpc } from './rpc';
+import type { EditorContext, Review } from './agent';
 import { basename, h } from './util';
 
 self.MonacoEnvironment = {
@@ -98,37 +99,143 @@ interface OpenFile {
   view: monaco.editor.ICodeEditorViewState | null;
 }
 
+type Mode = 'edit' | 'diff' | 'claude';
+
+/**
+ * The tabbed editor area. The first tab is always Claude (the conversation),
+ * and it is the one shown by default; files open in tabs after it.
+ */
 export class Editors {
   private files = new Map<string, OpenFile>();
-  private active: string | null = null;
+  private active: string | null = null; // the file tab shown, null when Claude (or a review) is
+  private lastFile: string | null = null; // the file you last looked at: Claude's editor context
   private editor: monaco.editor.IStandaloneCodeEditor;
   private diff: monaco.editor.IStandaloneDiffEditor;
   private diffOriginal: monaco.editor.ITextModel | null = null;
-  private placeholder: HTMLElement;
+  private claudeTab: HTMLElement;
+  private claudeDot: HTMLElement;
+  private contextListeners: (() => void)[] = [];
+  onShowClaude: () => void = () => {};
+
+  // edit proposals from Claude waiting for your decision (newest shown first)
+  private reviews = new Map<string, Review>();
+  private reviewing: { id: string; original: monaco.editor.ITextModel; modified: monaco.editor.ITextModel } | null = null;
+  private reviewBar: HTMLElement;
 
   constructor(
     private rpc: Rpc,
     private tabsEl: HTMLElement,
     private editorEl: HTMLElement,
     private diffEl: HTMLElement,
+    private claudeEl: HTMLElement,
   ) {
     this.editor = monaco.editor.create(editorEl, { ...editorOptions, model: null });
     this.diff = monaco.editor.createDiffEditor(diffEl, {
       ...editorOptions,
       renderSideBySide: true,
       originalEditable: false,
+      renderMarginRevertIcon: true, // the arrows between the sides undo one change
     });
     this.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => this.save());
     this.diff.getModifiedEditor().addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => this.save());
-    this.placeholder = h('div', { class: 'placeholder' }, 'Open a file from the tree, or ask Claude.');
-    editorEl.parentElement!.append(this.placeholder);
-    this.showMode('none');
+    this.editor.onDidChangeCursorSelection(() => this.contextChanged());
+    this.claudeDot = h('span', { class: 'sdot' });
+    this.claudeTab = h('div', { class: 'tab claude-tab', title: 'Claude (Cmd/Ctrl+L)', onclick: () => this.showClaude() }, this.claudeDot, h('span', { class: 'tab-name' }, 'Claude'));
+    tabsEl.append(this.claudeTab);
+    this.reviewBar = h('div', { class: 'review-bar', hidden: true });
+    diffEl.parentElement!.prepend(this.reviewBar);
+    this.showMode('claude');
   }
 
-  private showMode(mode: 'edit' | 'diff' | 'none') {
+  private showMode(mode: Mode) {
     this.editorEl.hidden = mode !== 'edit';
     this.diffEl.hidden = mode !== 'diff';
-    this.placeholder.hidden = mode !== 'none';
+    this.claudeEl.hidden = mode !== 'claude';
+    if (mode !== 'diff' || !this.reviewing) this.reviewBar.hidden = true;
+    this.claudeTab.classList.toggle('active', mode === 'claude');
+  }
+
+  showClaude() {
+    this.leaveReview();
+    this.setActive(null);
+    this.showMode('claude');
+    this.onShowClaude();
+  }
+
+  /** Claude's state on its tab: working, or waiting for you. */
+  setClaudeState(state: 'busy' | 'waiting' | 'idle') {
+    this.claudeDot.className = `sdot ${state}`;
+  }
+
+  // ---- Claude's view of the editor ----------------------------------------
+
+  onContext(cb: () => void) {
+    this.contextListeners.push(cb);
+  }
+
+  private contextChanged() {
+    for (const cb of this.contextListeners) cb();
+  }
+
+  /** The file you last looked at, and your selection in it. */
+  context(): EditorContext | null {
+    const f = this.lastFile ? this.files.get(this.lastFile) : undefined;
+    if (!f) return null;
+    let selection: EditorContext['selection'] = null;
+    const sel = this.editor.getModel() === f.model ? this.editor.getSelection() : null;
+    if (sel && !sel.isEmpty()) {
+      const end = sel.endColumn === 1 && sel.endLineNumber > sel.startLineNumber ? sel.endLineNumber - 1 : sel.endLineNumber;
+      selection = { start: sel.startLineNumber, end, text: f.model.getValueInRange(sel) };
+    }
+    return { path: f.path, selection };
+  }
+
+  // ---- reviewing Claude's proposed edits ----------------------------------
+
+  review(r: Review) {
+    this.reviews.set(r.id, r);
+    this.showReview(r);
+  }
+
+  closeReview(id: string) {
+    if (!this.reviews.delete(id)) return;
+    if (this.reviewing?.id !== id) return;
+    this.leaveReview();
+    const next = [...this.reviews.values()].pop();
+    if (next) this.showReview(next);
+    else this.showClaude(); // back to the conversation
+  }
+
+  private leaveReview() {
+    if (!this.reviewing) return;
+    if (this.diff.getModel()?.modified === this.reviewing.modified) this.diff.setModel(null);
+    this.reviewing.original.dispose();
+    this.reviewing.modified.dispose();
+    this.reviewing = null;
+    this.reviewBar.hidden = true;
+  }
+
+  private showReview(r: Review) {
+    this.leaveReview();
+    this.setActive(null);
+    const lang = languageFor(r.path);
+    const original = monaco.editor.createModel(r.original, lang);
+    const modified = monaco.editor.createModel(r.proposed, lang);
+    this.reviewing = { id: r.id, original, modified };
+    this.diff.setModel({ original, modified });
+    const accept = h('button', { class: 'btn primary small', onclick: () => { accept.disabled = reject.disabled = true; r.onAccept(modified.getValue()); } }, 'Accept');
+    const reject = h('button', { class: 'btn small', onclick: () => { accept.disabled = reject.disabled = true; r.onReject(); } }, 'Reject');
+    const more = this.reviews.size - 1;
+    this.reviewBar.replaceChildren(
+      h('span', { class: 'review-title' }, `Claude wants to ${r.original === '' ? 'create' : 'change'} `, h('b', {}, r.path)),
+      h('span', { class: 'review-hint' }, 'Edit the right side or use the arrows to undo parts, then accept.'),
+      more > 0 ? h('span', { class: 'review-more' }, `+${more} more`) : '',
+      h('span', { class: 'spacer' }),
+      accept,
+      reject,
+    );
+    this.showMode('diff');
+    this.reviewBar.hidden = false;
   }
 
   private async load(path: string): Promise<OpenFile | null> {
@@ -185,12 +292,15 @@ export class Editors {
       if (prev && !this.editorEl.hidden) prev.view = this.editor.saveViewState();
     }
     this.active = path;
+    if (path) this.lastFile = path;
     for (const f of this.files.values()) this.updateTab(f);
+    this.contextChanged();
   }
 
   async open(path: string, line?: number) {
     const f = await this.load(path);
     if (!f) return;
+    this.leaveReview();
     this.setActive(path);
     this.showMode('edit');
     if (this.editor.getModel() !== f.model) {
@@ -206,6 +316,7 @@ export class Editors {
 
   /** Side-by-side diff of HEAD vs the working file (edits on the right are real edits). */
   async showDiff(path: string) {
+    this.leaveReview();
     const orig = await this.rpc.call<{ exists: boolean; content: string }>('git.original', { path });
     let modified: monaco.editor.ITextModel;
     const exists = await this.rpc.call('fs.read', { path }).then(() => true, () => false);
@@ -245,13 +356,23 @@ export class Editors {
     if (this.diff.getModel()?.modified === f.model) this.diff.setModel(null);
     f.model.dispose();
     this.files.delete(path);
+    if (this.lastFile === path) this.lastFile = null;
     if (this.active === path) {
       const next = [...this.files.keys()].pop();
       if (next) this.open(next);
-      else {
-        this.setActive(null);
-        this.showMode('none');
-      }
+      else this.showClaude();
+    }
+    this.contextChanged();
+  }
+
+  /** A file or folder was renamed (to) or moved to the trash (null) from the explorer. */
+  moved(from: string, to: string | null) {
+    for (const [path, f] of [...this.files]) {
+      if (path !== from && !path.startsWith(from + '/')) continue;
+      if (this.isDirty(f)) continue; // keep unsaved work open under its old name
+      const wasActive = this.active === path;
+      this.close(path);
+      if (to && wasActive) this.open(to + path.slice(from.length));
     }
   }
 
