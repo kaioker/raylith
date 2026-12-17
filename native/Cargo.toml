@@ -1,0 +1,27 @@
+[package]
+name = "raylith"
+version = "0.1.0"
+edition = "2024"
+description = "Raylith Editor, the native client: GPUI and gpui-component, no web view"
+default-run = "raylith"
+
+[[bin]]
+name = "raylith"
+path = "src/main.rs"
+
+[dependencies]
+raylith-connect = { path = "../crates/raylith-connect" }
+gpui-kit = { version = "1.0", features = ["tree-sitter-languages"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2.7"
+base64 = "0.22"
+smol = "2"
+futures = "0.3"
+async-tungstenite = "0.31"
+dirs = "6"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true

@@ -5,7 +5,7 @@
 //! When ssh needs something it runs us with the prompt as argv[1]; we see
 //! RAYLITH_ASKPASS in the environment, act as a tiny helper (`helper` below),
 //! and ask the running app over a localhost socket. The app shows the prompt in
-//! the window (`ssh-prompt` event) and answers through `ssh_prompt_reply`.
+//! its window (a `PromptSink`) and answers through `reply`.
 //!
 //! Touch requests ("Confirm user presence for key ...") come with
 //! SSH_ASKPASS_PROMPT=none: ssh only wants a notice up while it waits, and
@@ -18,8 +18,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
 
 const ENV: &str = "RAYLITH_ASKPASS"; // "127.0.0.1:port token"
 
@@ -30,12 +30,19 @@ fn pending() -> &'static Mutex<HashMap<u64, Sender<Reply>>> {
     PENDING.get_or_init(Default::default)
 }
 
-#[derive(Serialize, Clone)]
-struct Prompt {
-    id: u64,
-    prompt: String,
+#[derive(Serialize, Clone, Debug)]
+pub struct Prompt {
+    pub id: u64,
+    pub prompt: String,
     /// "none": a notice (touch your key), no answer; "confirm": yes/no; "": text
-    kind: String,
+    pub kind: String,
+}
+
+/// Where prompts are shown: the app's window. `done` closes one (answered, or
+/// ssh moved on, e.g. the key was touched).
+pub trait PromptSink: Send + Sync + 'static {
+    fn show(&self, prompt: Prompt);
+    fn done(&self, id: u64);
 }
 
 /// Run as the askpass helper if ssh started us as one. Returns false otherwise.
@@ -106,17 +113,16 @@ pub fn prepare() -> Option<(TcpListener, String)> {
 }
 
 /// Answers helpers on the listener from `prepare`, through the window.
-pub fn serve_on(app: &AppHandle, listener: TcpListener, token: String) {
-    let app = app.clone();
+pub fn serve_on(sink: Arc<dyn PromptSink>, listener: TcpListener, token: String) {
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            let (app, token) = (app.clone(), token.clone());
-            std::thread::spawn(move || serve(&app, conn, &token));
+            let (sink, token) = (sink.clone(), token.clone());
+            std::thread::spawn(move || serve(&*sink, conn, &token));
         }
     });
 }
 
-fn serve(app: &AppHandle, conn: TcpStream, token: &str) {
+fn serve(sink: &dyn PromptSink, conn: TcpStream, token: &str) {
     let mut reader = BufReader::new(conn.try_clone().unwrap());
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
@@ -134,7 +140,7 @@ fn serve(app: &AppHandle, conn: TcpStream, token: &str) {
         prompt: msg["prompt"].as_str().unwrap_or("").to_string(),
         kind: msg["kind"].as_str().unwrap_or("").to_string(),
     };
-    let _ = app.emit("ssh-prompt", p);
+    sink.show(p);
     // Wait for the answer, or for ssh to kill the helper (touch done, timeout).
     let mut conn = conn;
     let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
@@ -153,7 +159,7 @@ fn serve(app: &AppHandle, conn: TcpStream, token: &str) {
         }
     };
     pending().lock().unwrap().remove(&id);
-    let _ = app.emit("ssh-prompt-done", id);
+    sink.done(id);
     match answer {
         Some(Reply::Answer(a)) => {
             let _ = writeln!(conn, "+{}", a.replace(['\r', '\n'], ""));
@@ -172,8 +178,7 @@ enum Reply {
 }
 
 /// The window's answer to a prompt: Some(text) for OK, None for Cancel.
-#[tauri::command]
-pub fn ssh_prompt_reply(id: u64, answer: Option<String>) {
+pub fn reply(id: u64, answer: Option<String>) {
     if let Some(tx) = pending().lock().unwrap().remove(&id) {
         let _ = tx.send(match answer {
             Some(a) => Reply::Answer(a),

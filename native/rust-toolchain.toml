@@ -1,0 +1,4 @@
+# GPUI needs a recent Rust; the Tauri app (app/src-tauri) stays on 1.84.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

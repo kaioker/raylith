@@ -1,0 +1,10 @@
+[package]
+name = "raylith-connect"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+description = "Starts raylithd locally or over ssh for Raylith clients"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

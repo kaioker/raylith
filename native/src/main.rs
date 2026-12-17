@@ -1,0 +1,164 @@
+#![recursion_limit = "512"]
+//! Raylith Editor, native: GPUI with gpui-component, no web view anywhere.
+//! A window starts on the connect screen; connecting swaps in the workspace
+//! (file tree, editor, terminal, Claude) talking to raylithd over its WebSocket.
+
+mod agent;
+mod connect;
+mod files;
+mod review;
+mod rpc;
+mod store;
+mod theme;
+mod workspace;
+
+use gpui_kit::component::TitleBar;
+use gpui_kit::*;
+use raylith_connect::{askpass, login_path};
+use std::sync::{Arc, Mutex};
+
+pub const VERSION: &str = match option_env!("RAYLITH_VERSION") {
+    Some(v) => v,
+    None => "dev",
+};
+
+actions!(raylith, [NewWindow, Quit]);
+
+/// One per window: the connect screen until a folder is open, then the workspace.
+pub struct Shell {
+    screen: Screen,
+}
+
+enum Screen {
+    Connect(Entity<connect::ConnectView>),
+    Workspace(Entity<workspace::Workspace>),
+}
+
+impl Shell {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { screen: Screen::Connect(Self::connect_view(window, cx)) }
+    }
+
+    fn connect_view(window: &mut Window, cx: &mut Context<Self>) -> Entity<connect::ConnectView> {
+        let shell = cx.entity().downgrade();
+        window.set_window_title("Raylith Editor");
+        cx.new(|cx| {
+            connect::ConnectView::new(
+                window,
+                cx,
+                Box::new(move |conn, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.open_workspace(conn, window, cx));
+                }),
+            )
+        })
+    }
+
+    fn open_workspace(&mut self, conn: connect::Connected, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = cx.entity().downgrade();
+        let ws = cx.new(|cx| {
+            workspace::Workspace::new(
+                conn,
+                window,
+                cx,
+                Box::new(move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.screen = Screen::Connect(Shell::connect_view(window, cx));
+                        cx.notify();
+                    });
+                }),
+            )
+        });
+        self.screen = Screen::Workspace(ws);
+        cx.notify();
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        match &self.screen {
+            Screen::Connect(v) => div().size_full().child(v.clone()),
+            Screen::Workspace(v) => div().size_full().child(v.clone()),
+        }
+    }
+}
+
+fn background() -> bool {
+    std::env::var_os("RAYLITH_BACKGROUND").is_some()
+}
+
+pub fn open_raylith_window(cx: &mut App) {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
+        window_min_size: Some(size(px(900.), px(560.))),
+        app_id: Some("com.raylith.editor".into()),
+        focus: !background(),
+        ..TitleBar::window_options()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(window, cx))).detach_and_log_err(cx);
+}
+
+/// ssh prompts (PIN, passphrase, key touch) for whichever window is connecting.
+pub struct Prompts {
+    pub rx: smol::channel::Receiver<PromptMsg>,
+}
+impl Global for Prompts {}
+
+pub enum PromptMsg {
+    Show(askpass::Prompt),
+    Done(u64),
+}
+
+struct PromptSender(Mutex<smol::channel::Sender<PromptMsg>>);
+
+impl askpass::PromptSink for PromptSender {
+    fn show(&self, p: askpass::Prompt) {
+        let _ = self.0.lock().unwrap().try_send(PromptMsg::Show(p));
+    }
+    fn done(&self, id: u64) {
+        let _ = self.0.lock().unwrap().try_send(PromptMsg::Done(id));
+    }
+}
+
+/// The macOS or the Linux/Windows spelling of a shortcut.
+pub const fn key(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") { mac } else { other }
+}
+
+fn main() {
+    // ssh runs this same binary to ask for a PIN, passphrase or key touch.
+    askpass::helper();
+    login_path::adopt(); // ssh/git as in your terminal (security keys need Homebrew's ssh on macOS)
+    let prompts = askpass::prepare();
+
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        theme::apply(cx);
+        workspace::init(cx);
+        connect::init(cx);
+        agent::init(cx);
+
+        let (tx, rx) = smol::channel::unbounded();
+        if let Some((listener, token)) = prompts {
+            askpass::serve_on(Arc::new(PromptSender(Mutex::new(tx))), listener, token);
+        }
+        cx.set_global(Prompts { rx });
+
+        cx.bind_keys([
+            KeyBinding::new(key("cmd-shift-n", "ctrl-shift-n"), NewWindow, None),
+            KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
+        ]);
+        cx.on_action(|_: &NewWindow, cx| open_raylith_window(cx));
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        // RAYLITH_BACKGROUND=1 (test runs): open behind whatever you're working in
+        if !background() {
+            cx.activate(true);
+        }
+        open_raylith_window(cx);
+    });
+}

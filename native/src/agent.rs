@@ -1,0 +1,2432 @@
+//! The Claude pane: several conversations at once, each a headless `claude` on
+//! the host that raylithd keeps running while the app is away. The pane
+//! attaches, shows one conversation at a time (agent.open replays it, then
+//! streams it), and talks back: messages, permission answers, Stop.
+//!
+//! Claude Code's stream-json output arrives raw as "agent" events; your own
+//! messages come back as "agent.user", so every window shows them.
+
+use crate::review;
+use crate::rpc::Rpc;
+use crate::theme::{self, alpha, hex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{Diff, DiffState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::time::Instant;
+
+/// New conversations start in Auto: Claude decides what needs asking.
+pub const DEFAULT_MODE: &str = "auto";
+const MODES: [(&str, &str); 4] = [("default", "Ask"), ("acceptEdits", "Edit automatically"), ("plan", "Plan"), ("auto", "Auto")];
+const MODELS: [(&str, &str); 4] = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
+const EDIT_TOOLS: [&str; 4] = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
+
+/// Commands Raylith handles itself, before Claude sees them.
+const LOCAL_COMMANDS: [(&str, &str); 5] = [
+    ("clear", "Start a new conversation (the others keep running)"),
+    ("resume", "Open a past conversation"),
+    ("model", "Switch model: /model opus, sonnet, haiku or default"),
+    ("plan", "Switch this conversation to plan mode"),
+    ("help", "List the commands"),
+];
+
+/// Short descriptions for Claude Code's own commands (anything else is a custom command or skill).
+fn command_help(c: &str) -> Option<&'static str> {
+    if let Some((_, d)) = LOCAL_COMMANDS.iter().find(|(n, _)| *n == c) {
+        return Some(d);
+    }
+    Some(match c {
+        "compact" => "Summarize the conversation to free up context (/compact focus on …)",
+        "context" => "Show what fills the context window",
+        "usage" => "Show your plan's usage limits",
+        "effort" => "Set how hard Claude thinks (low, medium, high, xhigh, max)",
+        "init" => "Write a CLAUDE.md with notes about this project",
+        "code-review" => "Review the current changes for bugs",
+        "review" => "Review a pull request",
+        "security-review" => "Security review of the pending changes",
+        "simplify" => "Clean up the changed code",
+        "memory" => "Edit Claude memory files",
+        "mcp" => "MCP servers",
+        "agents" => "Subagents",
+        "config" => "Settings",
+        "output-style" => "How Claude writes its answers",
+        "fast" => "Toggle fast mode",
+        "recap" => "Summarize this session",
+        "insights" => "What your sessions spend tokens on",
+        "rename" => "Rename this conversation",
+        "pr-comments" => "Pull request comments",
+        "release-notes" => "What's new in Claude Code",
+        "add-dir" => "Let Claude use another folder",
+        "goal" => "Set a goal Claude keeps working toward",
+        "loop" => "Run a prompt on an interval",
+        "verify" => "Check that a change works",
+        "debug" => "Debug a problem step by step",
+        _ => return None,
+    })
+}
+
+const WARNING: u32 = 0xb06d00;
+const WARNING_SOFT: u32 = 0xfbe7b8;
+const DANGER: u32 = 0xc22a1f;
+const DANGER_SOFT: u32 = 0xfbd5d1;
+
+actions!(raylith_agent, [MenuUp, MenuDown, MenuPick, MenuClose]);
+
+/// The / and @ menu's keys. They sit on the message box's own context, so they
+/// win over its Enter and arrows while the menu is open.
+pub fn init(cx: &mut App) {
+    let ctx = Some("AgentMenu > Input");
+    cx.bind_keys([
+        KeyBinding::new("up", MenuUp, ctx),
+        KeyBinding::new("down", MenuDown, ctx),
+        KeyBinding::new("enter", MenuPick, ctx),
+        KeyBinding::new("tab", MenuPick, ctx),
+        KeyBinding::new("escape", MenuClose, ctx),
+    ]);
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionInfo {
+    pub sid: String,
+    pub title: String,
+    pub claude_id: String,
+    pub running: bool,
+    pub busy: bool,
+    pub waiting: bool,
+    pub mode: String,
+    pub model: String,
+    pub created: i64,
+    pub updated: i64,
+    pub context: Option<ContextUsage>,
+}
+
+#[derive(Deserialize, Clone, Default, Debug)]
+#[serde(default)]
+pub struct ContextUsage {
+    pub used: u64,
+    pub max: u64,
+    pub pct: u32,
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Past {
+    claude_id: String,
+    title: String,
+    updated: i64,
+}
+
+/// Claude Code on the host (claude.status).
+#[derive(Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ClaudeStatus {
+    installed: bool,
+    logged_in: bool,
+    auth_method: String,
+    install_cmd: String,
+    login_cmd: String,
+}
+
+impl ClaudeStatus {
+    /// logged in with the Claude subscription, not an API key
+    fn uses_subscription(&self) -> bool {
+        self.logged_in && (self.auth_method.is_empty() || self.auth_method == "claude.ai")
+    }
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Probe {
+    commands: Vec<String>,
+    term_commands: Vec<String>,
+}
+
+/// What you're looking at in the editor, shared with Claude as context.
+#[derive(Clone)]
+pub struct EditorContext {
+    /// relative to the project
+    pub path: String,
+    /// (first line, last line, text), lines from 1; none when nothing is selected
+    pub selection: Option<(usize, usize, String)>,
+}
+
+impl EditorContext {
+    fn label(&self) -> String {
+        match &self.selection {
+            Some((a, b, _)) if a == b => format!("{}:{a}", self.path),
+            Some((a, b, _)) => format!("{}:{a}-{b}", self.path),
+            None => self.path.clone(),
+        }
+    }
+}
+
+type ContextSource = Box<dyn Fn(&App) -> Option<EditorContext>>;
+
+struct MenuItem {
+    label: String,
+    detail: String,
+    insert: String,
+}
+
+struct CompletionMenu {
+    items: Vec<MenuItem>,
+    index: usize,
+    /// the typed text the pick replaces (byte offsets)
+    range: std::ops::Range<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Idle,
+    Busy,
+    Waiting,
+}
+
+fn state_of(s: Option<&SessionInfo>) -> State {
+    match s {
+        Some(s) if s.waiting => State::Waiting,
+        Some(s) if s.busy => State::Busy,
+        _ => State::Idle,
+    }
+}
+
+/// What the pane asks of the window around it.
+pub enum AgentEvent {
+    /// open a file of the project (a tool card's "open" / "diff")
+    OpenFile(String),
+    /// a turn ended: files may have changed
+    TurnEnd,
+    /// the conversations' combined state changed (for the Claude tab)
+    State,
+    /// open an edit Claude asks to make, to change it before accepting
+    Review { sid: String, id: String, path: String, original: String, proposed: String },
+    /// that edit was answered (here, in another window, or by Claude giving up)
+    ReviewClosed(String),
+}
+
+/// A rewind being decided, shown under the message it goes back to.
+struct Rewind {
+    at: usize,
+    sid: String,
+    uuid: String,
+    text: String,
+    state: RewindState,
+}
+
+enum RewindState {
+    Checking,
+    Ready(Value),
+    Going,
+    Failed(String),
+}
+
+/// An image going along with the next message.
+struct Attachment {
+    name: String,
+    media: String,
+    data: String,
+}
+
+fn image_type(p: &std::path::Path) -> Option<&'static str> {
+    match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// The files of a dropped folder (at most `max`), skipping dot folders like .git.
+fn walk(dir: &std::path::Path, max: usize) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let hidden = e.file_name().to_string_lossy().starts_with('.');
+            match e.file_type() {
+                Ok(t) if t.is_dir() && !hidden => stack.push(p),
+                Ok(t) if t.is_file() => out.push(p),
+                _ => {}
+            }
+            if out.len() >= max {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// yyyymmdd-hhmmss in UTC, for the attachments folder
+fn stamp() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem / 60 % 60, rem % 60)
+}
+
+/// An edit Claude asks to make, as it would leave the file.
+struct EditReview {
+    tool: String,
+    input: Value,
+    path: String,
+    original: String,
+    proposed: String,
+    diff: Entity<DiffState>,
+    rows: usize,
+}
+
+struct Question {
+    question: String,
+    options: Vec<(String, String)>,
+    multi: bool,
+}
+
+enum Perm {
+    Tool { title: String, summary: String, detail: String },
+    Plan { plan: String },
+    Ask { input: Value, questions: Vec<Question> },
+}
+
+enum Item {
+    User { text: String, context: Vec<String>, n: i64, uuid: Option<String>, images: usize },
+    Assistant { text: SharedString, live: bool },
+    Thinking { text: SharedString, secs: Option<f32>, start: Instant, live: bool, hidden: bool, open: bool },
+    Tool { name: String, summary: String, detail: String, result: Option<(String, bool)>, open: bool, file: Option<(String, bool)> },
+    Permission { request_id: String, perm: Perm, resolved: Option<String>, review: Option<EditReview> },
+    Note(String),
+    Error(String),
+    TurnEnd(String),
+}
+
+pub struct AgentPane {
+    rpc: Rpc,
+    root: String,
+    host: String,
+    sessions: HashMap<String, SessionInfo>,
+    current: Option<String>,
+    opening: bool,
+    held: Vec<(String, Value)>, // events that arrived while a conversation was opening
+    open_seq: u64,
+
+    items: Vec<Item>,
+    tools: HashMap<String, usize>,
+    perms: HashMap<String, usize>,
+    live_text: Option<usize>,
+    live_thinking: Option<usize>,
+    banner: String,
+    last_text: String,
+    turn_start: Option<Instant>,
+    replaying: bool,
+
+    composer: Entity<TextareaState>,
+    mode: String,
+    model: String,
+    commands: Vec<String>,
+    term_commands: Vec<String>,
+    saw_init: bool,
+    menu: Option<CompletionMenu>,
+    find_seq: u64,
+    context_source: Option<ContextSource>,
+    share_editor: bool,
+    claude: Option<ClaudeStatus>,
+    answers: HashMap<String, HashMap<String, String>>,
+    /// edit permissions whose file still has to be read for the diff
+    to_review: Vec<(String, String, Value)>,
+    rewind: Option<Rewind>,
+    images: Vec<Attachment>,
+    uploading: Option<String>,
+    feedback: Option<(String, Entity<TextareaState>)>,
+
+    menu_open: bool,
+    past: Option<Result<Vec<Past>, String>>,
+    scroll: ScrollHandle,
+    _tasks: Vec<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<AgentEvent> for AgentPane {}
+
+impl AgentPane {
+    pub fn new(rpc: Rpc, root: String, host: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 12)
+                .submit_on_enter(true)
+                .placeholder("Ask Claude…  @ for files, / for commands")
+        });
+        let subs = vec![cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => this.submit(window, cx),
+            InputEvent::Change => this.update_menu(cx),
+            InputEvent::Blur => {
+                if this.menu.take().is_some() {
+                    cx.notify();
+                }
+            }
+            _ => {}
+        })];
+        let events = rpc.stream("agent");
+        let mut tasks = vec![cx.spawn(async move |this, cx| {
+            while let Ok((name, data)) = events.recv().await {
+                if this.update(cx, |this, cx| this.on_event(name, data, cx)).is_err() {
+                    break;
+                }
+            }
+        })];
+        let r = rpc.clone();
+        tasks.push(cx.spawn(async move |this, cx| {
+            let res = r.call("agent.attach", json!({})).await;
+            let _ = this.update(cx, |this, cx| this.attached(res, cx));
+        }));
+        // Claude Code on the host: installed? logged in? which commands?
+        let r = rpc.clone();
+        tasks.push(cx.spawn(async move |this, cx| {
+            let status = r.get::<ClaudeStatus>("claude.status", json!({})).await;
+            let Ok(status) = status else { return };
+            let ready = status.installed && status.logged_in;
+            let _ = this.update(cx, |this, cx| {
+                this.claude = Some(status);
+                cx.notify();
+            });
+            if ready {
+                let p = r.get::<Probe>("claude.probe", json!({ "fresh": false })).await;
+                if let Ok(p) = p {
+                    let _ = this.update(cx, |this, cx| {
+                        if !this.saw_init {
+                            this.set_commands(p.commands, p.term_commands);
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        }));
+        let mut pane = Self {
+            rpc,
+            root,
+            host,
+            sessions: HashMap::new(),
+            current: None,
+            opening: false,
+            held: Vec::new(),
+            open_seq: 0,
+            items: Vec::new(),
+            tools: HashMap::new(),
+            perms: HashMap::new(),
+            live_text: None,
+            live_thinking: None,
+            banner: String::new(),
+            last_text: String::new(),
+            turn_start: None,
+            replaying: false,
+            composer,
+            mode: DEFAULT_MODE.into(),
+            model: String::new(),
+            commands: Vec::new(),
+            term_commands: Vec::new(),
+            saw_init: false,
+            menu: None,
+            find_seq: 0,
+            context_source: None,
+            share_editor: true,
+            claude: None,
+            answers: HashMap::new(),
+            to_review: Vec::new(),
+            rewind: None,
+            images: Vec::new(),
+            uploading: None,
+            feedback: None,
+            menu_open: false,
+            past: None,
+            scroll: ScrollHandle::new(),
+            _tasks: tasks,
+            _subs: subs,
+        };
+        pane.set_commands(Vec::new(), Vec::new());
+        pane
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.composer_focus(cx).focus(window, cx);
+    }
+
+    /// The message box's focus handle (focus it through the window around).
+    pub fn composer_focus(&self, cx: &App) -> FocusHandle {
+        self.composer.read(cx).focus_handle(cx)
+    }
+
+    /// Where the editor context comes from (the window around asks its editor).
+    pub fn set_context_source(&mut self, f: impl Fn(&App) -> Option<EditorContext> + 'static) {
+        self.context_source = Some(Box::new(f));
+    }
+
+    /// Adds @mentions for files (the tree, dropped uploads).
+    pub fn mention(&mut self, paths: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let add = paths.iter().map(|p| format!("@{p}")).collect::<Vec<_>>().join(" ");
+        self.composer.update(cx, |c, cx| {
+            let v = c.value().to_string();
+            let text = if v.is_empty() || v.ends_with(char::is_whitespace) { format!("{v}{add} ") } else { format!("{v} {add} ") };
+            c.set_value(text.clone(), window, cx);
+            c.set_selected_range(text.len()..text.len(), cx);
+        });
+        self.focus(window, cx);
+    }
+
+    /// Every conversation together: one waiting on you wins, then one working.
+    pub fn state(&self) -> State {
+        if self.sessions.values().any(|s| s.waiting) {
+            State::Waiting
+        } else if self.sessions.values().any(|s| s.busy) {
+            State::Busy
+        } else {
+            State::Idle
+        }
+    }
+
+    pub fn current_session(&self) -> Option<&SessionInfo> {
+        self.current.as_ref().and_then(|c| self.sessions.get(c))
+    }
+
+    /// (working, waiting) across the conversations, for the status bar
+    pub fn counts(&self) -> (usize, usize) {
+        let waiting = self.sessions.values().filter(|s| s.waiting).count();
+        let working = self.sessions.values().filter(|s| s.busy && !s.waiting).count();
+        (working, waiting)
+    }
+
+    fn set_commands(&mut self, cmds: Vec<String>, terminal_only: Vec<String>) {
+        let mut all: Vec<String> = LOCAL_COMMANDS.iter().map(|(c, _)| c.to_string()).collect();
+        for c in cmds {
+            let c = c.trim_start_matches('/').to_string();
+            if !all.contains(&c) && !c.starts_with("__") && !terminal_only.contains(&c) {
+                all.push(c);
+            }
+        }
+        all.sort();
+        self.commands = all;
+        self.term_commands = terminal_only;
+    }
+
+    // ---- sessions ----------------------------------------------------------
+
+    fn attached(&mut self, res: Result<Value, String>, cx: &mut Context<Self>) {
+        let sessions = res.ok().and_then(|v| v.get("sessions").cloned());
+        let Some(Value::Array(list)) = sessions else {
+            self.note("This raylithd is older than the app. Reconnect when Claude is idle to update it.");
+            cx.notify();
+            return;
+        };
+        for s in list.into_iter().filter_map(|v| serde_json::from_value::<SessionInfo>(v).ok()) {
+            self.sessions.insert(s.sid.clone(), s);
+        }
+        let pick = self.sessions.values().max_by_key(|s| s.updated).map(|s| (s.sid.clone(), s.busy));
+        if let Some((sid, busy)) = pick {
+            self.open(sid, cx);
+            if busy {
+                self.note("Claude kept working while you were away; still going.");
+            }
+        }
+        cx.emit(AgentEvent::State);
+        cx.notify();
+    }
+
+    fn open(&mut self, sid: String, cx: &mut Context<Self>) {
+        self.open_seq += 1;
+        let seq = self.open_seq;
+        self.opening = true;
+        let rpc = self.rpc.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let res = rpc.call("agent.open", json!({ "sid": sid })).await;
+            let _ = this.update(cx, |this, cx| {
+                if seq != this.open_seq {
+                    return; // a later switch won
+                }
+                this.opening = false;
+                let v = match res {
+                    Ok(v) => v,
+                    Err(e) => {
+                        this.error(format!("Could not open the conversation: {e}"));
+                        cx.notify();
+                        return;
+                    }
+                };
+                if let Ok(s) = serde_json::from_value::<SessionInfo>(v["session"].clone()) {
+                    this.mode = s.mode.clone();
+                    this.model = s.model.clone();
+                    this.sessions.insert(s.sid.clone(), s);
+                }
+                this.current = Some(sid.clone());
+                this.clear();
+                this.replaying = true;
+                if v["truncated"].as_bool() == Some(true) {
+                    this.note("Earlier messages are not shown.");
+                }
+                if let Some(history) = v["history"].as_array() {
+                    for ev in history {
+                        let name = ev["event"].as_str().unwrap_or_default().to_string();
+                        this.apply(&name, ev["data"].clone());
+                    }
+                }
+                this.replaying = false;
+                // what came in while the history was on its way
+                for (name, data) in std::mem::take(&mut this.held) {
+                    if data["sid"].as_str() == Some(sid.as_str()) {
+                        this.apply(&name, data);
+                    }
+                }
+                // only edits still waiting for an answer get a diff
+                let perms = this.perms.clone();
+                this.to_review.retain(|(id, _, _)| perms.contains_key(id));
+                this.load_reviews(cx);
+                this.scroll.scroll_to_bottom();
+                cx.emit(AgentEvent::State);
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    pub fn new_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_seq += 1;
+        self.opening = false;
+        self.current = None;
+        self.clear();
+        self.menu_open = false;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_open = !self.menu_open;
+        if self.menu_open {
+            self.past = None;
+            let rpc = self.rpc.clone();
+            self._tasks.push(cx.spawn(async move |this, cx| {
+                let res = rpc.get::<Vec<Past>>("agent.past", json!({})).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.past = Some(res);
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn resume_past(&mut self, claude_id: String, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        let rpc = self.rpc.clone();
+        let (mode, model) = (self.mode.clone(), self.model.clone());
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let res = rpc.get::<SessionInfo>("agent.resumePast", json!({ "claudeId": claude_id, "mode": mode, "model": model })).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(s) => {
+                    let sid = s.sid.clone();
+                    this.sessions.insert(sid.clone(), s);
+                    this.open(sid, cx);
+                }
+                Err(e) => {
+                    this.error(e);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn close_session(&mut self, sid: String, cx: &mut Context<Self>) {
+        let rpc = self.rpc.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            if let Err(e) = rpc.call("agent.close", json!({ "sid": sid })).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error(e);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    fn configure(&mut self, change: Value, cx: &mut Context<Self>) {
+        if let Some(c) = change.get("mode").and_then(Value::as_str) {
+            self.mode = c.to_string();
+        }
+        if let Some(m) = change.get("model").and_then(Value::as_str) {
+            self.model = m.to_string();
+        }
+        cx.notify();
+        let Some(sid) = self.current.clone() else { return }; // a new conversation starts with these
+        let mut params = change;
+        params["sid"] = json!(sid);
+        let rpc = self.rpc.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            if let Err(e) = rpc.call("agent.config", params).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error(format!("Couldn't change that: {e}"));
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    fn interrupt(&mut self, cx: &mut Context<Self>) {
+        if let Some(sid) = self.current.clone() {
+            let rpc = self.rpc.clone();
+            cx.background_spawn(async move {
+                let _ = rpc.call("agent.interrupt", json!({ "sid": sid })).await;
+            })
+            .detach();
+        }
+    }
+
+    // ---- sending -----------------------------------------------------------
+
+    fn editor_context(&self, cx: &App) -> Option<EditorContext> {
+        self.context_source.as_ref().and_then(|f| f(cx))
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().trim().to_string();
+        if text.is_empty() && self.images.is_empty() {
+            return;
+        }
+        self.menu = None;
+        if let Some(rest) = text.strip_prefix('/') {
+            let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            if self.slash(name, args.trim(), window, cx) {
+                self.composer.update(cx, |c, cx| c.set_value("", window, cx));
+                return;
+            }
+        }
+        // what you're looking at goes along, as the VS Code extension sends it
+        let mut prelude = Vec::new();
+        let mut labels = Vec::new();
+        if let Some(c) = self.editor_context(cx).filter(|_| self.share_editor) {
+            let abs = format!("{}/{}", self.root.trim_end_matches('/'), c.path);
+            match &c.selection {
+                Some((a, b, sel)) if sel.len() <= 20000 => prelude.push(format!(
+                    "<ide_selection>The user selected the lines {a} to {b} from {abs}:\n{sel}\n\nThis may or may not be related to the current task.</ide_selection>"
+                )),
+                _ => prelude.push(format!("<ide_opened_file>The user opened the file {abs} in the IDE. This may or may not be related to the current task.</ide_opened_file>")),
+            }
+            labels.push(c.label());
+        }
+        self.composer.update(cx, |c, cx| c.set_value("", window, cx));
+        let mut out = json!({ "text": text });
+        if !self.images.is_empty() {
+            let images: Vec<Value> = self.images.drain(..).map(|a| json!({ "mediaType": a.media, "data": a.data })).collect();
+            out["images"] = json!(images);
+        }
+        if !prelude.is_empty() {
+            out["prelude"] = json!(prelude.join("\n\n"));
+            out["context"] = json!(labels);
+        }
+        self.send(out, cx);
+    }
+
+    fn send(&mut self, out: Value, cx: &mut Context<Self>) {
+        let rpc = self.rpc.clone();
+        let current = self.current.clone();
+        let (mode, model) = (self.mode.clone(), self.model.clone());
+        self.scroll.scroll_to_bottom();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let sid = match current {
+                Some(sid) => sid,
+                None => match rpc.get::<SessionInfo>("agent.new", json!({ "mode": mode, "model": model })).await {
+                    Ok(s) => {
+                        let sid = s.sid.clone();
+                        let _ = this.update(cx, |this, cx| {
+                            this.sessions.insert(sid.clone(), s);
+                            this.open(sid.clone(), cx);
+                        });
+                        sid
+                    }
+                    Err(e) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.error(e);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                },
+            };
+            let mut params = out;
+            params["sid"] = json!(sid);
+            if let Err(e) = rpc.call("agent.send", params).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error(e);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    /// /clear, /plan, /model, /help, /resume: true when handled here (the rest go to Claude).
+    fn slash(&mut self, name: &str, args: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match name {
+            "clear" | "new" => self.new_conversation(window, cx),
+            "resume" => {
+                if !self.menu_open {
+                    self.toggle_menu(cx);
+                }
+            }
+            "plan" => {
+                self.configure(json!({ "mode": "plan" }), cx);
+                self.note("Plan mode: Claude plans first and asks before changing anything.");
+            }
+            "model" => {
+                let want = args.to_lowercase();
+                match MODELS.iter().find(|(v, l)| *v == want || l.to_lowercase() == want) {
+                    Some((v, l)) => {
+                        self.configure(json!({ "model": v }), cx);
+                        self.note(format!("Model: {l}"));
+                    }
+                    None => self.note(format!("Pick a model: {}.", MODELS.iter().map(|(v, _)| if v.is_empty() { "default" } else { v }).collect::<Vec<_>>().join(", "))),
+                }
+            }
+            "help" => {
+                let mut list = String::from("**Commands**\n");
+                for c in &self.commands {
+                    list.push_str(&format!("\n- `/{c}` {}", command_help(c).unwrap_or("custom command or skill")));
+                }
+                list.push_str("\n\nType / in the message box to pick one.");
+                self.items.push(Item::Assistant { text: list.into(), live: false });
+            }
+            _ if self.term_commands.iter().any(|c| c == name) => {
+                self.note(format!("/{name} only works in Claude Code's own terminal screen: run claude in a terminal for it."));
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    // ---- @ and / completion --------------------------------------------------
+
+    fn update_menu(&mut self, cx: &mut Context<Self>) {
+        let (value, cursor) = {
+            let c = self.composer.read(cx);
+            let v = c.value().to_string();
+            // text set from outside (dictation, accessibility) leaves the caret at 0,
+            // where nothing could be completed: read it as typed up to the end
+            let cur = if c.cursor() == 0 { v.len() } else { c.cursor() };
+            (v, cur)
+        };
+        let before = &value[..cursor.min(value.len())];
+        // "/name" at the very start: commands
+        if let Some(q) = before.strip_prefix('/').filter(|q| q.chars().all(|ch| ch.is_alphanumeric() || "_:-".contains(ch))) {
+            let q = q.to_lowercase();
+            let mut hits: Vec<(&String, u8)> = self
+                .commands
+                .iter()
+                .filter(|c| c.to_lowercase().contains(&q))
+                .map(|c| (c, if c.to_lowercase().starts_with(&q) { 0 } else { 4 } + if command_help(c).is_some() { 0 } else if c.contains(':') { 2 } else { 1 }))
+                .collect();
+            hits.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(b.0)));
+            let items = hits.into_iter().take(40).map(|(c, _)| MenuItem { label: format!("/{c}"), detail: command_help(c).unwrap_or_default().to_string(), insert: format!("/{c} ") }).collect();
+            self.show_menu(items, 0..cursor, cx);
+            return;
+        }
+        // "@part" at the start or after a space: files and folders
+        let word_start = before.rfind(char::is_whitespace).map(|i| i + before[i..].chars().next().map_or(1, char::len_utf8)).unwrap_or(0);
+        let Some(q) = before[word_start..].strip_prefix('@').filter(|q| !q.contains('@')) else {
+            self.find_seq += 1;
+            if self.menu.take().is_some() {
+                cx.notify();
+            }
+            return;
+        };
+        self.find_seq += 1;
+        let seq = self.find_seq;
+        let rpc = self.rpc.clone();
+        let q = q.to_string();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let Ok(Value::Array(hits)) = rpc.call("fs.find", json!({ "query": q, "limit": 30 })).await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if seq != this.find_seq {
+                    return;
+                }
+                let items = hits
+                    .iter()
+                    .filter_map(|h| {
+                        let path = h["path"].as_str()?;
+                        let dir = h["dir"].as_bool() == Some(true);
+                        let slash = if dir { "/" } else { "" };
+                        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+                        Some(MenuItem { label: format!("{name}{slash}"), detail: parent.to_string(), insert: format!("@{path}{slash} ") })
+                    })
+                    .collect();
+                this.show_menu(items, word_start..cursor, cx);
+            });
+        }));
+    }
+
+    fn show_menu(&mut self, items: Vec<MenuItem>, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        self.menu = if items.is_empty() { None } else { Some(CompletionMenu { items, index: 0, range }) };
+        cx.notify();
+    }
+
+    fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else { return };
+        let Some(item) = menu.items.get(index) else { return };
+        let (range, insert) = (menu.range, item.insert.clone());
+        self.find_seq += 1;
+        self.composer.update(cx, |c, cx| {
+            let end = range.start + insert.len();
+            c.set_selected_range(range, cx);
+            c.replace(insert, window, cx);
+            c.set_selected_range(end..end, cx);
+        });
+        // the replace reports a change, which may reopen the menu for the new text
+        self.menu = None;
+        self.find_seq += 1;
+        cx.notify();
+    }
+
+    fn menu_move(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(m) = self.menu.as_mut() {
+            let n = m.items.len() as isize;
+            m.index = (m.index as isize + step).rem_euclid(n) as usize;
+            cx.notify();
+        }
+    }
+
+    // ---- rewind ----------------------------------------------------------------
+
+    /// Rewind to before one of your messages: first find out what it would undo.
+    fn start_rewind(&mut self, at: usize, cx: &mut Context<Self>) {
+        let (Some(sid), Some(Item::User { uuid: Some(uuid), text, .. })) = (self.current.clone(), self.items.get(at)) else { return };
+        let (uuid, text) = (uuid.clone(), text.clone());
+        self.rewind = Some(Rewind { at, sid: sid.clone(), uuid: uuid.clone(), text, state: RewindState::Checking });
+        let rpc = self.rpc.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let res = rpc.call("agent.rewind", json!({ "sid": sid, "uuid": uuid, "dryRun": true })).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(r) = this.rewind.as_mut().filter(|r| r.uuid == uuid) {
+                    r.state = match res {
+                        Ok(v) => RewindState::Ready(v),
+                        Err(e) => RewindState::Failed(e),
+                    };
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn go_rewind(&mut self, files: bool, conversation: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self.rewind.as_mut() else { return };
+        r.state = RewindState::Going;
+        let (sid, uuid, text) = (r.sid.clone(), r.uuid.clone(), r.text.clone());
+        let rpc = self.rpc.clone();
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let res = rpc.call("agent.rewind", json!({ "sid": sid, "uuid": uuid, "files": files, "conversation": conversation })).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(v) => {
+                        this.rewind = None;
+                        if conversation {
+                            // the message comes back to the input box, to send again or change
+                            let again = v["text"].as_str().map(String::from).unwrap_or(text);
+                            this.composer.update(cx, |c, cx| {
+                                c.set_value(again.clone(), window, cx);
+                                c.set_selected_range(again.len()..again.len(), cx);
+                            });
+                            this.focus(window, cx);
+                        } else {
+                            this.note(format!("Restored the code to before “{}”.", clip(&text, 60)));
+                        }
+                        cx.emit(AgentEvent::TurnEnd);
+                    }
+                    Err(e) => {
+                        if let Some(r) = this.rewind.as_mut() {
+                            r.state = RewindState::Failed(e);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn rewind_card(&self, r: &Rewind, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.sessions.get(&r.sid).is_some_and(|s| s.busy);
+        let title = |t: &str| div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(t.to_string());
+        let sum = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
+        let mut card = v_flex().gap_1p5().px_3().py(px(10.)).bg(hex(theme::CARD)).border_l_3().border_color(hex(theme::TEAL)).text_sm();
+        let cancel = Button::new("rw-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+            this.rewind = None;
+            cx.notify();
+        }));
+        match &r.state {
+            RewindState::Checking => return card.child(title("Rewind to before this message")).child(sum("Checking what changed…".into())).into_any_element(),
+            RewindState::Going => return card.child(title("Rewinding…")).into_any_element(),
+            RewindState::Failed(e) => return card.child(title("Can't rewind")).child(sum(e.clone())).child(h_flex().child(cancel)).into_any_element(),
+            RewindState::Ready(dry) => {
+                let files = &dry["files"];
+                let changed: Vec<String> = files["filesChanged"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(|f| self.rel(f)).collect()).unwrap_or_default();
+                let can_files = files["canRewind"].as_bool() == Some(true) && !changed.is_empty();
+                card = card.child(title("Rewind to before this message"));
+                if can_files {
+                    card = card.child(sum(format!(
+                        "Restores {} file{} (+{} −{}):",
+                        changed.len(),
+                        if changed.len() == 1 { "" } else { "s" },
+                        files["insertions"].as_u64().unwrap_or(0),
+                        files["deletions"].as_u64().unwrap_or(0)
+                    )));
+                    let mono = cx.theme().mono_font_family.clone();
+                    card = card.child(v_flex().pl_2().text_xs().font_family(mono).children(changed.iter().take(20).map(|f| div().child(f.clone()))));
+                } else {
+                    let why = match dry["filesError"].as_str().filter(|e| !e.is_empty()) {
+                        Some(e) => format!("Files can't be restored: {e}"),
+                        None if files.is_object() && files["canRewind"].as_bool() == Some(false) => "Files from this point can't be restored (no checkpoint).".into(),
+                        None => "No file changes since this message.".into(),
+                    };
+                    card = card.child(sum(why));
+                }
+                if busy {
+                    card = card.child(div().text_xs().text_color(hex(WARNING)).child("Claude is working: press Stop first."));
+                }
+                let mut actions = h_flex().flex_wrap().gap_2().pt_1();
+                actions = actions.child(
+                    Button::new("rw-both")
+                        .primary()
+                        .small()
+                        .label(if can_files { "Code and conversation" } else { "Rewind conversation" })
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| this.go_rewind(can_files, true, window, cx))),
+                );
+                if can_files {
+                    actions = actions
+                        .child(Button::new("rw-conv").small().label("Conversation only").disabled(busy).on_click(cx.listener(|this, _, window, cx| this.go_rewind(false, true, window, cx))))
+                        .child(Button::new("rw-code").small().label("Code only").disabled(busy).on_click(cx.listener(|this, _, window, cx| this.go_rewind(true, false, window, cx))));
+                }
+                card = card.child(actions.child(cancel)).child(sum(
+                    "Rewinding the conversation forks it: Claude forgets everything from this message on, and the message comes back to the input box.".into(),
+                ));
+            }
+        }
+        card.into_any_element()
+    }
+
+    // ---- dropping files on Claude -------------------------------------------------
+
+    /// Images go along with your message; anything else uploads to
+    /// .raylith/attachments on the host and is @-mentioned, so Claude reads it there.
+    fn drop_paths(&mut self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        const IMAGE_MAX: u64 = 5 * 1024 * 1024;
+        let (images, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| {
+            image_type(p).is_some() && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= IMAGE_MAX)
+        });
+        for p in images {
+            let task = cx.spawn(async move |this, cx| {
+                let bytes = cx.background_spawn({
+                    let p = p.clone();
+                    async move { std::fs::read(p) }
+                });
+                let Ok(bytes) = bytes.await else { return };
+                use base64::Engine as _;
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let media = image_type(&p).unwrap_or("image/png").to_string();
+                let _ = this.update(cx, |this, cx| {
+                    this.images.push(Attachment { name, media, data });
+                    cx.notify();
+                });
+            });
+            self._tasks.push(task);
+        }
+        if !rest.is_empty() {
+            self.upload(rest, window, cx);
+        }
+        self.focus(window, cx);
+    }
+
+    fn upload(&mut self, tops: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        const CHUNK: usize = 512 * 1024;
+        let dir = format!(".raylith/attachments/{}", stamp());
+        // no spaces: an @mention ends at the first one
+        let safe = |s: &str| s.split_whitespace().collect::<Vec<_>>().join("-");
+        let mut files = Vec::new(); // (local path, path on the host)
+        let mut mentions = Vec::new();
+        for top in &tops {
+            let name = safe(&top.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+            if name.is_empty() {
+                continue;
+            }
+            mentions.push(format!("{dir}/{name}"));
+            if top.is_dir() {
+                for f in walk(top, 2000) {
+                    let rel = f.strip_prefix(top).map(|r| r.components().map(|c| safe(&c.as_os_str().to_string_lossy())).collect::<Vec<_>>().join("/")).unwrap_or_default();
+                    files.push((f, format!("{dir}/{name}/{rel}")));
+                }
+            } else {
+                files.push((top.clone(), format!("{dir}/{name}")));
+            }
+        }
+        let total = files.len();
+        self.uploading = Some(format!("Uploading {total} file{}…", if total == 1 { "" } else { "s" }));
+        cx.notify();
+        let rpc = self.rpc.clone();
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let mut failed = None;
+            'files: for (i, (local, remote)) in files.iter().enumerate() {
+                let _ = this.update(cx, |this, cx| {
+                    this.uploading = Some(format!("Uploading {} of {total}: {}", i + 1, remote.rsplit('/').next().unwrap_or(remote)));
+                    cx.notify();
+                });
+                let read = cx.background_spawn({
+                    let local = local.clone();
+                    async move { std::fs::read(local) }
+                });
+                let bytes = match read.await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        failed = Some(format!("{}: {e}", local.display()));
+                        break;
+                    }
+                };
+                use base64::Engine as _;
+                let mut offset = 0;
+                loop {
+                    let end = (offset + CHUNK).min(bytes.len());
+                    let data = base64::engine::general_purpose::STANDARD.encode(&bytes[offset..end]);
+                    let params = json!({ "path": remote, "data": data, "offset": offset, "done": end == bytes.len(), "overwrite": true });
+                    if let Err(e) = rpc.call("fs.upload", params).await {
+                        failed = Some(e);
+                        break 'files;
+                    }
+                    offset = end;
+                    if offset >= bytes.len() {
+                        break;
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.uploading = None;
+                match failed {
+                    Some(e) => this.error(format!("Upload stopped: {e}")),
+                    None => this.mention(&mentions, window, cx),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    // ---- reviewing edits -----------------------------------------------------
+
+    /// Reads the files of edits waiting for an answer, for their diffs.
+    fn load_reviews(&mut self, cx: &mut Context<Self>) {
+        if self.replaying {
+            return;
+        }
+        for (id, tool, input) in std::mem::take(&mut self.to_review) {
+            let path = self.rel(input["file_path"].as_str().unwrap_or_default());
+            let rpc = self.rpc.clone();
+            self._tasks.push(cx.spawn(async move |this, cx| {
+                let res = rpc.call("fs.read", json!({ "path": path })).await;
+                let original = match res {
+                    Ok(v) if v["content"].is_string() => v["content"].as_str().unwrap_or_default().to_string(),
+                    Ok(_) => return,         // binary or too big to show
+                    Err(_) => String::new(), // a new file
+                };
+                let Some(proposed) = review::apply_edit(&tool, &input, &original) else { return };
+                let _ = this.update(cx, |this, cx| {
+                    let Some(&i) = this.perms.get(&id) else { return }; // answered meanwhile
+                    let files = review::diff_files(&path, &original, &proposed);
+                    let rows = review::patch(&path, &original, &proposed)
+                        .lines()
+                        .filter(|l| !l.starts_with("diff ") && !l.starts_with("---") && !l.starts_with("+++") && !l.starts_with("new file"))
+                        .count();
+                    let diff = cx.new(|cx| DiffState::new(files, cx));
+                    if let Some(Item::Permission { review, .. }) = this.items.get_mut(i) {
+                        *review = Some(EditReview { tool, input, path, original, proposed, diff, rows });
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+    }
+
+    fn open_review(&mut self, request_id: &str, cx: &mut Context<Self>) {
+        let (Some(sid), Some(&i)) = (self.current.clone(), self.perms.get(request_id)) else { return };
+        if let Some(Item::Permission { review: Some(r), .. }) = self.items.get(i) {
+            cx.emit(AgentEvent::Review { sid, id: request_id.to_string(), path: r.path.clone(), original: r.original.clone(), proposed: r.proposed.clone() });
+        }
+    }
+
+    /// The review tab's Accept: Claude's version as it was, or yours instead.
+    pub fn accept_review(&mut self, sid: String, request_id: String, content: String, cx: &mut Context<Self>) {
+        let review = self.perms.get(&request_id).and_then(|&i| match self.items.get(i) {
+            Some(Item::Permission { review: Some(r), .. }) => Some((r.tool.clone(), r.input.clone(), r.original.clone(), r.proposed.clone())),
+            _ => None,
+        });
+        let Some((tool, input, original, proposed)) = review.filter(|_| self.current.as_ref() == Some(&sid)) else {
+            // that conversation isn't on screen: an unchanged accept still works
+            self.answer_in(sid, request_id, json!({ "allow": true }), cx);
+            return;
+        };
+        let decision = if content == proposed {
+            json!({ "allow": true })
+        } else if content == original {
+            json!({ "allow": false, "message": "The user reviewed this edit and rejected all of it." })
+        } else if tool != "Write" && original.is_empty() {
+            json!({ "allow": true }) // a "create" edit can't be rewritten as a replace
+        } else {
+            // your version wins: the edit becomes "replace the whole file with what you accepted"
+            let file = input["file_path"].clone();
+            let updated = match tool.as_str() {
+                "Write" => {
+                    let mut i = input.clone();
+                    i["content"] = json!(content);
+                    i
+                }
+                "MultiEdit" => json!({ "file_path": file, "edits": [{ "old_string": original, "new_string": content }] }),
+                _ => json!({ "file_path": file, "old_string": original, "new_string": content, "replace_all": false }),
+            };
+            json!({ "allow": true, "updatedInput": updated })
+        };
+        self.answer_in(sid, request_id, decision, cx);
+    }
+
+    pub fn reject_review(&mut self, sid: String, request_id: String, cx: &mut Context<Self>) {
+        self.answer_in(sid, request_id, json!({ "allow": false }), cx);
+    }
+
+    // ---- permission answers --------------------------------------------------
+
+    fn answer(&mut self, request_id: String, decision: Value, cx: &mut Context<Self>) {
+        let Some(sid) = self.current.clone() else { return };
+        self.answer_in(sid, request_id, decision, cx);
+    }
+
+    fn answer_in(&mut self, sid: String, request_id: String, decision: Value, cx: &mut Context<Self>) {
+        let mut params = decision;
+        params["sid"] = json!(sid);
+        params["requestId"] = json!(request_id);
+        self.feedback = None;
+        let rpc = self.rpc.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            if let Err(e) = rpc.call("agent.permission", params).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error(e);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    fn open_feedback(&mut self, request_id: String, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.feedback.as_ref().is_some_and(|(id, _)| *id == request_id) {
+            self.feedback = None;
+            cx.notify();
+            return;
+        }
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6).submit_on_enter(true).placeholder(placeholder));
+        let id = request_id.clone();
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                let msg = input.read(cx).value().trim().to_string();
+                this.answer(id.clone(), json!({ "allow": false, "message": msg }), cx);
+            }
+        });
+        self._subs.push(sub);
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        self.feedback = Some((request_id, input));
+        cx.notify();
+    }
+
+    fn submit_answers(&mut self, request_id: String, cx: &mut Context<Self>) {
+        let Some(&i) = self.perms.get(&request_id) else { return };
+        let Some(Item::Permission { perm: Perm::Ask { input, .. }, .. }) = self.items.get(i) else { return };
+        let mut updated = input.clone();
+        let answers: serde_json::Map<String, Value> = self.answers.get(&request_id).map(|a| a.iter().map(|(k, v)| (k.clone(), json!(v))).collect()).unwrap_or_default();
+        updated["answers"] = Value::Object(answers);
+        self.answer(request_id, json!({ "allow": true, "updatedInput": updated }), cx);
+    }
+
+    // ---- events --------------------------------------------------------------
+
+    fn on_event(&mut self, name: String, data: Value, cx: &mut Context<Self>) {
+        match name.as_str() {
+            "agent.status" => {
+                if let Ok(s) = serde_json::from_value::<SessionInfo>(data) {
+                    if Some(&s.sid) == self.current.as_ref() {
+                        if s.busy && self.turn_start.is_none() {
+                            self.turn_start = Some(Instant::now());
+                        }
+                        self.mode = s.mode.clone();
+                        self.model = s.model.clone();
+                    }
+                    self.sessions.insert(s.sid.clone(), s);
+                    cx.emit(AgentEvent::State);
+                }
+            }
+            "agent.closed" => {
+                let sid = data["sid"].as_str().unwrap_or_default().to_string();
+                self.sessions.remove(&sid);
+                if Some(&sid) == self.current.as_ref() {
+                    match self.sessions.values().max_by_key(|s| s.updated).map(|s| s.sid.clone()) {
+                        Some(next) => self.open(next, cx),
+                        None => {
+                            self.current = None;
+                            self.clear();
+                        }
+                    }
+                }
+                cx.emit(AgentEvent::State);
+            }
+            "agent.reload" => {
+                if let Some(sid) = self.current.clone().filter(|c| data["sid"].as_str() == Some(c)) {
+                    self.open(sid, cx);
+                }
+            }
+            _ if self.opening => self.held.push((name, data)),
+            _ => {
+                if name == "agent.permission.resolved" {
+                    // a review tab may be open for it, whichever conversation is on screen
+                    cx.emit(AgentEvent::ReviewClosed(data["requestId"].as_str().unwrap_or_default().to_string()));
+                }
+                if data["sid"].as_str() != self.current.as_deref() {
+                    return;
+                }
+                let stick = self.at_bottom();
+                let ended = self.apply(&name, data);
+                self.load_reviews(cx);
+                if stick {
+                    self.scroll.scroll_to_bottom();
+                }
+                if ended {
+                    cx.emit(AgentEvent::TurnEnd);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn at_bottom(&self) -> bool {
+        let max = self.scroll.max_offset().y;
+        let off = -self.scroll.offset().y;
+        max - off < px(48.)
+    }
+
+    /// One event of the conversation on screen; true when a turn ended.
+    fn apply(&mut self, name: &str, data: Value) -> bool {
+        match name {
+            "agent" => return self.on_message(&data["m"]),
+            "agent.user" => {
+                let context = data["context"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+                self.items.push(Item::User {
+                    text: data["text"].as_str().unwrap_or_default().to_string(),
+                    context,
+                    n: data["n"].as_i64().unwrap_or(-1),
+                    uuid: data["uuid"].as_str().filter(|u| !u.is_empty()).map(String::from),
+                    images: data["images"].as_array().map_or(0, |a| a.len()),
+                });
+            }
+            "agent.user.uuid" => {
+                // the checkpoint Rewind goes back to, once Claude has it
+                let n = data["n"].as_i64();
+                for item in self.items.iter_mut().rev() {
+                    if let Item::User { n: m, uuid, .. } = item {
+                        if Some(*m) == n {
+                            *uuid = data["uuid"].as_str().map(String::from);
+                            break;
+                        }
+                    }
+                }
+            }
+            "agent.exit" => {
+                let err = data["error"].as_str().unwrap_or_default();
+                if !err.is_empty() && !err.contains("signal: killed") {
+                    let stderr = data["stderr"].as_str().unwrap_or_default().trim();
+                    self.error(if stderr.is_empty() { format!("claude exited: {err}") } else { format!("claude exited: {err}\n{stderr}") });
+                }
+            }
+            "agent.permission.resolved" => {
+                let id = data["requestId"].as_str().unwrap_or_default();
+                if let Some(&i) = self.perms.get(id) {
+                    let what = if data["allow"].as_bool() == Some(true) {
+                        if data["edited"].as_bool() == Some(true) { "Allowed, with your changes".to_string() } else { "Allowed".to_string() }
+                    } else {
+                        match data["message"].as_str().filter(|m| !m.is_empty()) {
+                            Some(m) => format!("Denied: “{}”", clip(m, 120)),
+                            None => "Denied".to_string(),
+                        }
+                    };
+                    if let Item::Permission { resolved, .. } = &mut self.items[i] {
+                        *resolved = Some(what);
+                    }
+                    self.perms.remove(id);
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn on_message(&mut self, m: &Value) -> bool {
+        // subagent traffic belongs to its Task card
+        if !m["parent_tool_use_id"].is_null() && m["type"] != "control_request" {
+            return false;
+        }
+        match m["type"].as_str().unwrap_or_default() {
+            "system" if m["subtype"] == "init" => {
+                let banner = format!("Claude Code {} · {}", m["claude_code_version"].as_str().unwrap_or_default(), m["model"].as_str().unwrap_or_default());
+                if banner != self.banner {
+                    self.note(banner.clone());
+                }
+                self.banner = banner;
+                if let Some(list) = m["slash_commands"].as_array() {
+                    self.saw_init = true;
+                    let term = m["terminal_slash_commands"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+                    self.set_commands(list.iter().filter_map(|v| v.as_str().map(String::from)).collect(), term);
+                }
+            }
+            "stream_event" => {
+                let ev = &m["event"];
+                match (ev["type"].as_str().unwrap_or_default(), ev["delta"]["type"].as_str().unwrap_or_default()) {
+                    ("content_block_start", _) if ev["content_block"]["type"] == "thinking" => self.start_thinking(),
+                    ("content_block_delta", "thinking_delta") => {
+                        self.start_thinking();
+                        if let Some(Item::Thinking { text, .. }) = self.live_thinking.and_then(|i| self.items.get_mut(i)) {
+                            *text = format!("{text}{}", ev["delta"]["thinking"].as_str().unwrap_or_default()).into();
+                        }
+                    }
+                    ("content_block_stop", _) => {
+                        if let Some(Item::Thinking { secs, start, .. }) = self.live_thinking.and_then(|i| self.items.get_mut(i)) {
+                            if secs.is_none() {
+                                *secs = Some(start.elapsed().as_secs_f32());
+                            }
+                        }
+                    }
+                    ("content_block_delta", "text_delta") => {
+                        let delta = ev["delta"]["text"].as_str().unwrap_or_default();
+                        match self.live_text.and_then(|i| self.items.get_mut(i)) {
+                            Some(Item::Assistant { text, .. }) => *text = format!("{text}{delta}").into(),
+                            _ => {
+                                self.items.push(Item::Assistant { text: delta.to_string().into(), live: true });
+                                self.live_text = Some(self.items.len() - 1);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "assistant" => {
+                for block in m["message"]["content"].as_array().cloned().unwrap_or_default() {
+                    match block["type"].as_str().unwrap_or_default() {
+                        "thinking" => self.finish_thinking(Some(block["thinking"].as_str().unwrap_or_default().to_string())),
+                        "redacted_thinking" => self.finish_thinking(None),
+                        "text" => {
+                            let text = block["text"].as_str().unwrap_or_default().trim().to_string();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            self.drop_live_text();
+                            self.last_text = text.clone();
+                            self.items.push(Item::Assistant { text: text.into(), live: false });
+                        }
+                        "tool_use" => {
+                            self.drop_live_text();
+                            self.tool_use(&block);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "user" => {
+                for block in m["message"]["content"].as_array().cloned().unwrap_or_default() {
+                    if block["type"] == "tool_result" {
+                        self.tool_result(&block);
+                    }
+                }
+            }
+            "control_request" if m["request"]["subtype"] == "can_use_tool" => {
+                self.permission(m["request_id"].as_str().unwrap_or_default().to_string(), &m["request"]);
+            }
+            "result" => {
+                self.live_text = None;
+                let secs = m["duration_ms"].as_f64().map(|ms| ms / 1000.).or_else(|| self.turn_start.filter(|_| !self.replaying).map(|t| t.elapsed().as_secs_f64()));
+                self.turn_start = None;
+                let secs = secs.map(|s| format!(" · {s:.1}s")).unwrap_or_default();
+                let subtype = m["subtype"].as_str().unwrap_or_default();
+                if m["is_error"].as_bool() == Some(true) || (!subtype.is_empty() && subtype != "success") {
+                    // an expired login arrives as "success" with is_error set: give the reason
+                    let reason = m["result"].as_str().unwrap_or_default().trim().to_string();
+                    let detail = if !reason.is_empty() && reason != self.last_text {
+                        reason
+                    } else if subtype != "success" {
+                        subtype.replace('_', " ")
+                    } else {
+                        String::new()
+                    };
+                    self.last_text.clear();
+                    self.error(format!("Turn failed{}{secs}", if detail.is_empty() { String::new() } else { format!(": {detail}") }));
+                } else {
+                    self.items.push(Item::TurnEnd(format!("DONE{secs}")));
+                }
+                return !self.replaying;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn drop_live_text(&mut self) {
+        if let Some(i) = self.live_text.take() {
+            if matches!(self.items.get(i), Some(Item::Assistant { live: true, .. })) {
+                self.items.remove(i);
+                self.reindex_after(i);
+            }
+        }
+    }
+
+    /// Item `i` was removed: shift the indexes that pointed past it.
+    fn reindex_after(&mut self, i: usize) {
+        for v in self.tools.values_mut().chain(self.perms.values_mut()) {
+            if *v > i {
+                *v -= 1;
+            }
+        }
+        if let Some(t) = self.live_thinking.as_mut() {
+            if *t > i {
+                *t -= 1;
+            }
+        }
+    }
+
+    fn start_thinking(&mut self) {
+        if self.live_thinking.is_some() {
+            return;
+        }
+        self.items.push(Item::Thinking { text: "".into(), secs: None, start: Instant::now(), live: true, hidden: false, open: true });
+        self.live_thinking = Some(self.items.len() - 1);
+    }
+
+    /// The finished thinking block collapses to a one-line preview you can open.
+    fn finish_thinking(&mut self, text: Option<String>) {
+        let live = self.live_thinking.take();
+        let (start, secs) = match live.and_then(|i| self.items.get(i)) {
+            Some(Item::Thinking { start, secs, .. }) => (*start, *secs),
+            _ => (Instant::now(), None),
+        };
+        if text.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            // this Claude Code doesn't share its thinking text
+            if let Some(i) = live {
+                self.items.remove(i);
+                self.reindex_after(i);
+            }
+            return;
+        }
+        let secs = if self.replaying || live.is_none() { None } else { Some(secs.unwrap_or_else(|| start.elapsed().as_secs_f32())) };
+        let item = Item::Thinking { hidden: text.is_none(), text: text.unwrap_or_default().into(), secs, start, live: false, open: false };
+        match live {
+            Some(i) => self.items[i] = item,
+            None => self.items.push(item),
+        }
+    }
+
+    fn rel(&self, p: &str) -> String {
+        let norm = p.replace('\\', "/");
+        let root = self.root.replace('\\', "/");
+        let root = root.trim_end_matches('/');
+        norm.strip_prefix(&format!("{root}/")).map(String::from).unwrap_or(norm)
+    }
+
+    fn in_project(&self, p: &str) -> bool {
+        let rel = self.rel(p);
+        !rel.is_empty() && !rel.starts_with('/') && !(rel.len() > 1 && rel.as_bytes()[1] == b':')
+    }
+
+    fn summarize(&self, name: &str, input: &Value) -> String {
+        let s = |k: &str| input[k].as_str().map(String::from);
+        if let Some(c) = s("command") {
+            return c;
+        }
+        if let Some(p) = s("file_path").or_else(|| s("notebook_path")) {
+            return self.rel(&p);
+        }
+        if let Some(p) = s("pattern") {
+            return match s("path") {
+                Some(dir) => format!("{p}  in {}", self.rel(&dir)),
+                None => p,
+            };
+        }
+        if let Some(v) = s("url").or_else(|| s("query")).or_else(|| s("description")) {
+            return v;
+        }
+        if name == "TodoWrite" {
+            if let Some(t) = input["todos"].as_array() {
+                return format!("{} items", t.len());
+            }
+        }
+        String::new()
+    }
+
+    fn tool_use(&mut self, block: &Value) {
+        let name = block["name"].as_str().unwrap_or_default().to_string();
+        let input = &block["input"];
+        let file = input["file_path"].as_str().or(input["notebook_path"].as_str()).filter(|p| self.in_project(p)).map(|p| (self.rel(p), EDIT_TOOLS.contains(&name.as_str())));
+        let id = block["id"].as_str().unwrap_or_default().to_string();
+        self.items.push(Item::Tool { summary: self.summarize(&name, input), detail: tool_detail(&name, input), name, result: None, open: false, file });
+        self.tools.insert(id, self.items.len() - 1);
+    }
+
+    fn tool_result(&mut self, block: &Value) {
+        let Some(&i) = block["tool_use_id"].as_str().and_then(|id| self.tools.get(id)) else { return };
+        let mut text = match &block["content"] {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .map(|c| if c["type"] == "text" { c["text"].as_str().unwrap_or_default().to_string() } else { format!("[{}]", c["type"].as_str().unwrap_or_default()) })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        if text.chars().count() > 4000 {
+            let more = text.chars().count() - 4000;
+            text = text.chars().take(4000).collect::<String>() + &format!("\n… ({more} more characters)");
+        }
+        let failed = block["is_error"].as_bool() == Some(true);
+        if let Item::Tool { result, open, .. } = &mut self.items[i] {
+            *result = Some((text, failed));
+            if failed {
+                *open = true;
+            }
+        }
+    }
+
+    fn permission(&mut self, request_id: String, req: &Value) {
+        let tool = req["tool_name"].as_str().unwrap_or_default();
+        let input = &req["input"];
+        let perm = if tool == "ExitPlanMode" {
+            Perm::Plan { plan: input["plan"].as_str().unwrap_or_default().to_string() }
+        } else if let (true, Some(qs)) = (tool == "AskUserQuestion", input["questions"].as_array()) {
+            let questions = qs
+                .iter()
+                .map(|q| Question {
+                    question: q["question"].as_str().unwrap_or_default().to_string(),
+                    options: q["options"].as_array().map(|o| o.iter().map(|o| (o["label"].as_str().unwrap_or_default().to_string(), o["description"].as_str().unwrap_or_default().to_string())).collect()).unwrap_or_default(),
+                    multi: q["multiSelect"].as_bool() == Some(true),
+                })
+                .collect();
+            Perm::Ask { input: input.clone(), questions }
+        } else {
+            let desc = req["description"].as_str().filter(|d| !d.is_empty()).map(String::from);
+            Perm::Tool {
+                title: format!("Allow {}?", req["display_name"].as_str().unwrap_or(tool)),
+                summary: desc.unwrap_or_else(|| self.summarize(tool, input)),
+                detail: tool_detail(tool, input),
+            }
+        };
+        let edit = EDIT_TOOLS.contains(&tool) && tool != "NotebookEdit" && input["file_path"].as_str().is_some_and(|p| self.in_project(p));
+        if edit {
+            self.to_review.push((request_id.clone(), tool.to_string(), input.clone()));
+        }
+        self.items.push(Item::Permission { request_id: request_id.clone(), perm, resolved: None, review: None });
+        self.perms.insert(request_id, self.items.len() - 1);
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+        self.tools.clear();
+        self.perms.clear();
+        self.live_text = None;
+        self.live_thinking = None;
+        self.banner.clear();
+        self.last_text.clear();
+        self.turn_start = None;
+        self.answers.clear();
+        self.to_review.clear();
+        self.rewind = None;
+        self.feedback = None;
+    }
+
+    fn note(&mut self, text: impl Into<String>) {
+        self.items.push(Item::Note(text.into()));
+    }
+
+    fn error(&mut self, text: impl Into<String>) {
+        self.items.push(Item::Error(text.into()));
+    }
+
+    // ---- rendering -----------------------------------------------------------
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.current_session();
+        let state = state_of(s);
+        let others: Vec<&SessionInfo> = self.sessions.values().filter(|o| Some(&o.sid) != self.current.as_ref()).collect();
+        let others_waiting = others.iter().any(|o| o.waiting);
+        h_flex()
+            .h(px(36.))
+            .flex_none()
+            .px_3()
+            .gap_3()
+            .bg(hex(theme::CARD))
+            .border_b_1()
+            .border_color(hex(theme::PAGE))
+            .text_sm()
+            .child(
+                h_flex()
+                    .id("session-btn")
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .min_w_0()
+                    .cursor_pointer()
+                    .hover(|st| st.bg(alpha(theme::TEAL, 0.2)))
+                    .child(dot(state))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().max_w(px(380.)).child(s.map(|s| s.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "New conversation".into())))
+                    .when(!others.is_empty(), |d| {
+                        d.child(div().text_xs().px_1().bg(if others_waiting { hex(WARNING) } else { hex(theme::SIDEBAR) }).text_color(hex(0xffffff)).child(format!("+{}", others.len())))
+                    })
+                    .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child("▾"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(cx))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(match state {
+                        State::Waiting => hex(WARNING),
+                        _ => hex(theme::TEAL_STRONG),
+                    })
+                    .child(match state {
+                        State::Waiting => "waiting for you",
+                        State::Busy => "working…",
+                        State::Idle => "",
+                    }),
+            )
+            .child(div().flex_1())
+            .when_some(s.and_then(|s| s.context.clone()), |d, c| {
+                let high = c.pct >= 70;
+                let color = if high { hex(WARNING) } else { hex(theme::TEAL) };
+                d.child(
+                    h_flex()
+                        .id("ctx")
+                        .gap_1p5()
+                        .text_xs()
+                        .text_color(if high { hex(WARNING) } else { hex(theme::CHROME) })
+                        .child(div().w(px(48.)).h(px(5.)).bg(alpha(0x000000, 0.07)).child(div().h_full().w(relative(c.pct.min(100) as f32 / 100.)).bg(color)))
+                        .child(format!("{}%", c.pct))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(format!("Context: {} of {} tokens. Claude Code compacts the conversation when it gets full.", c.used, c.max)).build(window, cx)
+                        }),
+                )
+            })
+            .when(state != State::Idle, |d| d.child(Button::new("stop").small().label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))))
+            .child(Button::new("new-conv").small().ghost().label("New").tooltip("New conversation (the others keep running)").on_click(cx.listener(|this, _, window, cx| this.new_conversation(window, cx))))
+    }
+
+    fn sessions_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut live: Vec<&SessionInfo> = self.sessions.values().collect();
+        live.sort_by_key(|s| -s.updated);
+        let live_ids: Vec<String> = live.iter().map(|s| s.claude_id.clone()).collect();
+        let row = |id: ElementId| h_flex().id(id).gap_2().px_3().py_1p5().text_sm().cursor_pointer().hover(|s| s.bg(alpha(theme::TEAL, 0.2)));
+        let head = |t: &'static str| div().px_3().pt_2().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::SIDEBAR)).child(t);
+        let mut list = v_flex()
+            .id("session-menu")
+            .absolute()
+            .top(px(36.))
+            .left(px(8.))
+            .w(px(460.))
+            .max_h(px(420.))
+            .overflow_y_scroll()
+            .bg(hex(theme::CARD))
+            .border_1()
+            .border_color(hex(theme::TEAL))
+            .shadow_lg()
+            .occlude()
+            .child(
+                row("menu-new".into())
+                    .child(div().text_color(hex(theme::TEAL_STRONG)).font_weight(FontWeight::SEMIBOLD).child("+"))
+                    .child("New conversation")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_conversation(window, cx))),
+            );
+        if !live.is_empty() {
+            list = list.child(head("OPEN"));
+        }
+        for s in live {
+            let sid = s.sid.clone();
+            let close_sid = s.sid.clone();
+            let state = state_of(Some(s));
+            list = list.child(
+                row(ElementId::Name(format!("open-{}", s.sid).into()))
+                    .when(Some(&s.sid) == self.current.as_ref(), |d| d.bg(alpha(theme::TEAL, 0.12)))
+                    .child(dot(state))
+                    .child(div().flex_1().min_w_0().truncate().child(if s.title.is_empty() { "New conversation".to_string() } else { s.title.clone() }))
+                    .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(match state {
+                        State::Waiting => "waiting for you".to_string(),
+                        State::Busy => "working".to_string(),
+                        State::Idle => ago(s.updated),
+                    }))
+                    .child(
+                        div()
+                            .id(ElementId::Name(format!("close-{}", s.sid).into()))
+                            .px_1()
+                            .text_color(hex(theme::SIDEBAR))
+                            .hover(|st| st.text_color(hex(DANGER)))
+                            .child("×")
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Close: stops Claude in this conversation; it stays under Past").build(window, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_session(close_sid.clone(), cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu_open = false;
+                        this.open(sid.clone(), cx);
+                    })),
+            );
+        }
+        list = list.child(head("PAST CONVERSATIONS IN THIS FOLDER"));
+        match &self.past {
+            None => list = list.child(div().px_3().py_1().text_xs().text_color(hex(theme::SIDEBAR)).child("Loading…")),
+            Some(Err(e)) => list = list.child(div().px_3().py_1().text_xs().text_color(hex(DANGER)).child(e.clone())),
+            Some(Ok(past)) => {
+                let rows: Vec<&Past> = past.iter().filter(|p| !live_ids.contains(&p.claude_id)).collect();
+                if rows.is_empty() {
+                    list = list.child(div().px_3().py_1().pb_2().text_xs().text_color(hex(theme::SIDEBAR)).child("None yet."));
+                }
+                for p in rows {
+                    let id = p.claude_id.clone();
+                    list = list.child(
+                        row(ElementId::Name(format!("past-{}", p.claude_id).into()))
+                            .child(div().size(px(8.)).rounded_full().border_1().border_color(hex(theme::PAGE)))
+                            .child(div().flex_1().min_w_0().truncate().child(p.title.clone()))
+                            .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(ago(p.updated)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.resume_past(id.clone(), cx))),
+                    );
+                }
+            }
+        }
+        list
+    }
+
+    /// Shown while this host has no usable Claude: what to run (the terminal
+    /// will run it with one click once the native terminal lands).
+    fn setup_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.claude.as_ref()?;
+        if s.uses_subscription() {
+            return None;
+        }
+        let (title, body, cmd) = if !s.installed {
+            (
+                format!("Claude Code isn't installed on {}", self.host),
+                "Install it with Anthropic's official installer (into your home folder, no sudo), then log in with your Claude subscription. Run this in a terminal on the host:",
+                s.install_cmd.clone(),
+            )
+        } else if !s.logged_in {
+            (format!("Claude Code isn't logged in on {}", self.host), "Log in once with your Claude subscription (Pro or Max). Raylith never uses an API key. Run this in a terminal on the host:", s.login_cmd.clone())
+        } else {
+            (
+                "Claude here bills an API account".to_string(),
+                "Claude Code is logged in with an API key, so usage is charged per token. To use your Claude subscription instead, run:",
+                s.login_cmd.clone(),
+            )
+        };
+        let copy = cmd.clone();
+        Some(
+            v_flex()
+                .gap_2()
+                .px_3()
+                .py(px(10.))
+                .bg(hex(WARNING_SOFT))
+                .border_l_3()
+                .border_color(hex(WARNING))
+                .text_sm()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_xs().text_color(hex(theme::CHROME)).child(body))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().px_2().py_1().bg(hex(0xffffff)).font_family(cx.theme().mono_font_family.clone()).text_xs().child(cmd))
+                        .child(Button::new("copy-setup").small().label("Copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_item(&self, i: usize, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let mono = cx.theme().mono_font_family.clone();
+        match item {
+            Item::User { text, context, uuid, images, .. } => v_flex()
+                .group("user-msg")
+                .items_end()
+                .gap_0p5()
+                .child(
+                    v_flex()
+                        .max_w(relative(0.88))
+                        .gap_1()
+                        .px_3()
+                        .py(px(10.))
+                        .bg(hex(theme::TEAL))
+                        .border_1()
+                        .border_color(hex(theme::CARD))
+                        .text_color(hex(0xffffff))
+                        .when(!context.is_empty() || *images > 0, |d| {
+                            d.child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .children(context.iter().map(|c| div().text_xs().px_1p5().bg(alpha(0xffffff, 0.2)).child(c.clone())))
+                                    .when(*images > 0, |d| d.child(div().text_xs().px_1p5().bg(alpha(0xffffff, 0.2)).child(if *images == 1 { "1 image".to_string() } else { format!("{images} images") }))),
+                            )
+                        })
+                        .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", i), text.clone()).selectable(true))),
+                )
+                .when(uuid.is_some(), |d| {
+                    d.child(
+                        div()
+                            .id(("rewind", i))
+                            .px_1()
+                            .text_xs()
+                            .text_color(hex(theme::CHROME))
+                            .cursor_pointer()
+                            .opacity(0.)
+                            .group_hover("user-msg", |s| s.opacity(1.))
+                            .hover(|s| s.text_color(hex(theme::TEAL_STRONG)))
+                            .child("Rewind")
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Rewind to before this message").build(window, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| this.start_rewind(i, cx))),
+                    )
+                })
+                .into_any_element(),
+            Item::Assistant { text, live } => div()
+                .px_3()
+                .py(px(10.))
+                .bg(hex(theme::CARD))
+                .when(*live, |d| d.border_l_3().border_color(hex(theme::TEAL)))
+                .child(TextView::markdown(("msg", i), text.clone()).selectable(true))
+                .into_any_element(),
+            Item::Thinking { text, secs, live, hidden, open, .. } => {
+                let label = if *live {
+                    "Thinking…".to_string()
+                } else if *hidden {
+                    "Thinking hidden".to_string()
+                } else {
+                    match secs {
+                        Some(s) if *s < 10. => format!("Thought for {s:.1}s"),
+                        Some(s) => format!("Thought for {}s", s.round()),
+                        None => "Thought".to_string(),
+                    }
+                };
+                let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                v_flex()
+                    .pl(px(10.))
+                    .border_l_2()
+                    .border_color(if *live { hex(theme::TEAL) } else { hex(theme::SIDEBAR) })
+                    .text_size(px(12.5))
+                    .text_color(hex(theme::CHROME))
+                    .child(
+                        h_flex()
+                            .id(("think", i))
+                            .gap_2()
+                            .py_0p5()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .child(div().text_color(hex(theme::SIDEBAR)).child(if *open { "▾" } else { "▸" }))
+                            .child(div().flex_none().child(label))
+                            .when(!*open, |d| d.child(div().flex_1().min_w_0().truncate().opacity(0.7).child(preview)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(Item::Thinking { open, .. }) = this.items.get_mut(i) {
+                                    *open = !*open;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when(*open && !text.is_empty(), |d| d.child(div().id(("think-body", i)).max_h(px(320.)).overflow_y_scroll().child(TextView::markdown(("thinkmd", i), text.clone()).selectable(true))))
+                    .into_any_element()
+            }
+            Item::Tool { name, summary, detail, result, open, file } => {
+                let failed = result.as_ref().is_some_and(|r| r.1);
+                let edge = match result {
+                    None => hex(theme::SIDEBAR),
+                    Some((_, false)) => hex(theme::TEAL),
+                    Some((_, true)) => hex(DANGER),
+                };
+                v_flex()
+                    .bg(hex(theme::CARD))
+                    .border_l_3()
+                    .border_color(edge)
+                    .text_xs()
+                    .child(
+                        h_flex()
+                            .id(("tool", i))
+                            .gap_2()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(alpha(theme::TEAL, 0.2)))
+                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(DANGER) } else { hex(theme::TEAL_STRONG) }).child(name.clone()))
+                            .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_color(hex(theme::CHROME)).child(summary.clone()))
+                            .when(result.is_none(), |d| d.child(div().text_color(hex(theme::SIDEBAR)).child("…")))
+                            .when_some(file.clone(), |d, (path, diff)| {
+                                d.child(
+                                    div()
+                                        .id(("tool-open", i))
+                                        .px_1()
+                                        .text_color(hex(theme::TEAL_STRONG))
+                                        .hover(|s| s.underline())
+                                        .child(if diff { "diff" } else { "open" })
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.emit(AgentEvent::OpenFile(path.clone()));
+                                        })),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(Item::Tool { open, .. }) = this.items.get_mut(i) {
+                                    *open = !*open;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when(*open, |d| {
+                        d.child(pre(("tool-detail", i), detail.clone(), mono.clone(), alpha(0x000000, 0.05), hex(theme::INK))).when_some(result.clone(), |d, (text, failed)| {
+                            d.child(pre(("tool-result", i), text, mono.clone(), if failed { hex(DANGER_SOFT) } else { hex(0xffffff) }, if failed { hex(DANGER) } else { hex(theme::INK) }))
+                        })
+                    })
+                    .into_any_element()
+            }
+            Item::Permission { request_id, perm, resolved, review } => self.render_permission(i, request_id, perm, resolved.as_ref(), review.as_ref(), cx),
+            Item::Note(t) => div().px_1().py_0p5().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
+            Item::Error(t) => div().px_3().py(px(10.)).bg(hex(DANGER_SOFT)).text_color(hex(DANGER)).border_l_3().border_color(hex(DANGER)).text_sm().child(t.clone()).into_any_element(),
+            Item::TurnEnd(t) => div().w_full().flex().justify_center().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
+        }
+    }
+
+    fn render_permission(&self, i: usize, request_id: &str, perm: &Perm, resolved: Option<&String>, review: Option<&EditReview>, cx: &mut Context<Self>) -> AnyElement {
+        let mono = cx.theme().mono_font_family.clone();
+        let (bg, edge) = match (resolved, perm) {
+            (Some(_), _) => (hex(theme::CARD), hex(theme::SIDEBAR)),
+            (None, Perm::Tool { .. }) => (hex(WARNING_SOFT), hex(WARNING)),
+            (None, _) => (hex(theme::CARD), hex(theme::TEAL)),
+        };
+        let mut card = v_flex().gap_1p5().px_3().py(px(10.)).bg(bg).border_l_3().border_color(edge).text_sm();
+        let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(t);
+        let id = request_id.to_string();
+        match perm {
+            Perm::Tool { title: t, summary, detail } => {
+                card = card.child(title(t.clone())).child(div().text_xs().text_color(hex(theme::CHROME)).child(summary.clone()));
+                match (resolved, review) {
+                    (Some(_), _) => {}
+                    // the edit as a diff of the file, like the VS Code extension shows it
+                    (None, Some(r)) => {
+                        let (add, del) = review::counts(&r.original, &r.proposed);
+                        card = card
+                            .child(h_flex().gap_2().text_xs().child(div().text_color(hex(theme::TEAL_STRONG)).child(format!("+{add}"))).child(div().text_color(hex(DANGER)).child(format!("−{del}"))))
+                            .child(
+                                div()
+                                    .h(px((r.rows.max(1) as f32 * 20.).min(340.) + 6.))
+                                    .bg(hex(0xffffff))
+                                    .border_1()
+                                    .border_color(hex(theme::PAGE))
+                                    .child(Diff::new(&r.diff).header_visible(false).line_number(true).syntax_highlight(true).size_full()),
+                            );
+                    }
+                    (None, None) => card = card.child(pre(("perm-detail", i), detail.clone(), mono, alpha(0xffffff, 0.55), hex(theme::INK))),
+                }
+            }
+            Perm::Plan { plan } => {
+                card = card.child(title("Claude's plan".into())).child(div().bg(hex(0xffffff)).px_3().py_2().child(TextView::markdown(("plan", i), plan.clone()).selectable(true)));
+            }
+            Perm::Ask { questions, .. } => {
+                let chosen = self.answers.get(request_id);
+                for (qi, q) in questions.iter().enumerate() {
+                    card = card.child(title(q.question.clone()));
+                    let mut opts = h_flex().flex_wrap().gap_1p5();
+                    for (oi, (label, desc)) in q.options.iter().enumerate() {
+                        let on = chosen.and_then(|a| a.get(&q.question)).is_some_and(|v| v.split(", ").any(|x| x == label));
+                        let (rid, qtext, l, multi, single) = (id.clone(), q.question.clone(), label.clone(), q.multi, questions.len() == 1 && !q.multi);
+                        opts = opts.child(
+                            v_flex()
+                                .id(ElementId::Name(format!("ask-{i}-{qi}-{oi}").into()))
+                                .px_2()
+                                .py_1()
+                                .max_w(px(260.))
+                                .border_1()
+                                .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
+                                .bg(if on { alpha(theme::TEAL, 0.15) } else { hex(0xffffff) })
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(hex(theme::TEAL)))
+                                .when(resolved.is_none(), |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        let a = this.answers.entry(rid.clone()).or_default();
+                                        if multi {
+                                            let mut picked: Vec<String> = a.get(&qtext).map(|v| v.split(", ").map(String::from).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+                                            if let Some(p) = picked.iter().position(|x| *x == l) {
+                                                picked.remove(p);
+                                            } else {
+                                                picked.push(l.clone());
+                                            }
+                                            a.insert(qtext.clone(), picked.join(", "));
+                                        } else {
+                                            a.insert(qtext.clone(), l.clone());
+                                        }
+                                        if single {
+                                            this.submit_answers(rid.clone(), cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                })
+                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label.clone()))
+                                .when(!desc.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(desc.clone()))),
+                        );
+                    }
+                    card = card.child(opts);
+                }
+            }
+        }
+        if let Some(done) = resolved {
+            return card.child(div().text_xs().text_color(hex(theme::CHROME)).child(done.clone())).into_any_element();
+        }
+        let mut actions = h_flex().flex_wrap().gap_2().pt_1();
+        let feedback_label: (&'static str, &'static str);
+        match perm {
+            Perm::Tool { .. } => {
+                let (a, b) = (id.clone(), id.clone());
+                actions = actions
+                    .child(Button::new(("allow", i)).primary().small().label("Allow").on_click(cx.listener(move |this, _, _, cx| this.answer(a.clone(), json!({ "allow": true }), cx))))
+                    .child(Button::new(("deny", i)).small().label("Deny").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": false }), cx))));
+                if review.is_some() {
+                    let r = id.clone();
+                    actions = actions.child(
+                        Button::new(("review", i))
+                            .small()
+                            .label("Review & edit…")
+                            .tooltip("Open the change side by side, and change Claude's version before accepting it")
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_review(&r, cx))),
+                    );
+                }
+                feedback_label = ("Tell Claude instead…", "What should Claude do instead?");
+            }
+            Perm::Plan { .. } => {
+                let (a, b) = (id.clone(), id.clone());
+                actions = actions
+                    .child(Button::new(("plan-auto", i)).primary().small().label("Approve, edit automatically").on_click(cx.listener(move |this, _, _, cx| this.answer(a.clone(), json!({ "allow": true, "mode": "acceptEdits" }), cx))))
+                    .child(Button::new(("plan-ask", i)).small().label("Approve, ask before edits").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": true, "mode": "default" }), cx))));
+                feedback_label = ("Keep planning…", "What should change in the plan?");
+            }
+            Perm::Ask { questions, .. } => {
+                let (a, b) = (id.clone(), id.clone());
+                if !(questions.len() == 1 && !questions[0].multi) {
+                    actions = actions.child(Button::new(("ask-go", i)).primary().small().label("Answer").on_click(cx.listener(move |this, _, _, cx| this.submit_answers(a.clone(), cx))));
+                }
+                actions = actions.child(Button::new(("ask-skip", i)).small().ghost().label("Skip").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": false, "message": "The user declined to answer." }), cx))));
+                feedback_label = ("Something else…", "Your answer, in your own words");
+            }
+        }
+        let f = id.clone();
+        actions = actions.child(Button::new(("fb", i)).small().ghost().label(feedback_label.0).on_click(cx.listener(move |this, _, window, cx| this.open_feedback(f.clone(), feedback_label.1, window, cx))));
+        card = card.child(actions);
+        if let Some((fid, input)) = &self.feedback {
+            if fid == request_id {
+                let s = id.clone();
+                let input2 = input.clone();
+                card = card.child(
+                    h_flex()
+                        .gap_2()
+                        .items_end()
+                        .child(div().flex_1().child(Textarea::new(input)))
+                        .child(Button::new(("fb-send", i)).small().label("Send").on_click(cx.listener(move |this, _, _, cx| {
+                            let msg = input2.read(cx).value().trim().to_string();
+                            this.answer(s.clone(), json!({ "allow": false, "message": msg }), cx);
+                        }))),
+                );
+            }
+        }
+        card.into_any_element()
+    }
+
+    fn completion_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let m = self.menu.as_ref()?;
+        let mono = cx.theme().mono_font_family.clone();
+        let mut list = v_flex()
+            .id("completion")
+            .absolute()
+            .bottom(px(4.))
+            .left_0()
+            .right_0()
+            .max_h(px(260.))
+            .overflow_y_scroll()
+            .bg(hex(theme::CARD))
+            .border_1()
+            .border_t_2()
+            .border_color(hex(theme::TEAL))
+            .shadow_lg()
+            .occlude();
+        for (i, it) in m.items.iter().enumerate() {
+            list = list.child(
+                h_flex()
+                    .id(("ac", i))
+                    .gap_3()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(i == m.index, |d| d.bg(alpha(theme::TEAL, 0.25)))
+                    .hover(|s| s.bg(alpha(theme::TEAL, 0.15)))
+                    .child(div().flex_none().font_family(mono.clone()).child(it.label.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(hex(theme::CHROME)).child(it.detail.clone()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.pick(i, window, cx);
+                        }),
+                    ),
+            );
+        }
+        // sits above the message box: a zero-height anchor the list hangs up from
+        Some(div().relative().h_0().w_full().child(list).into_any_element())
+    }
+
+    fn composer_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chip = |id: ElementId, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .px_2()
+                .py_0p5()
+                .text_xs()
+                .cursor_pointer()
+                .border_1()
+                .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
+                .bg(if on { hex(theme::TEAL) } else { hex(0xffffff) })
+                .text_color(if on { hex(0xffffff) } else { hex(theme::CHROME) })
+                .hover(|s| s.border_color(hex(theme::TEAL)))
+                .child(label)
+        };
+        let mut modes = h_flex().gap_0p5();
+        for (v, label) in MODES {
+            modes = modes.child(chip(ElementId::Name(format!("mode-{v}").into()), label, self.mode == v).on_click(cx.listener(move |this, _, _, cx| this.configure(json!({ "mode": v }), cx))));
+        }
+        let mut models = h_flex().gap_0p5();
+        for (v, label) in MODELS {
+            models = models.child(chip(ElementId::Name(format!("model-{v}").into()), label, self.model == v).on_click(cx.listener(move |this, _, _, cx| this.configure(json!({ "model": v }), cx))));
+        }
+        let busy = state_of(self.current_session()) != State::Idle;
+        // the file you're looking at (and your selection) goes along; click to stop sharing it
+        let context = self.editor_context(cx).map(|c| {
+            let on = self.share_editor;
+            h_flex()
+                .id("ctx-chip")
+                .gap_1p5()
+                .px_2()
+                .py_0p5()
+                .text_xs()
+                .cursor_pointer()
+                .border_1()
+                .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
+                .bg(if on { hex(0xffffff) } else { hex(theme::CARD) })
+                .text_color(if on { hex(theme::INK) } else { hex(theme::SIDEBAR) })
+                .when(!on, |d| d.line_through())
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child(if c.selection.is_some() { "selection" } else { "file" }))
+                .child(c.label())
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(if on { "Claude sees this. Click to stop sharing it." } else { "Not shared with Claude. Click to share it." }).build(window, cx)
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.share_editor = !this.share_editor;
+                    cx.notify();
+                }))
+        });
+        v_flex()
+            .flex_none()
+            .w_full()
+            .max_w(px(900.))
+            .mx_auto()
+            .gap_2()
+            .px_3()
+            .pb_3()
+            .pt_2()
+            .when(context.is_some() || !self.images.is_empty() || self.uploading.is_some(), |d| {
+                let mut row = h_flex().flex_wrap().gap_1p5().children(context);
+                for (k, a) in self.images.iter().enumerate() {
+                    row = row.child(
+                        h_flex()
+                            .id(("img", k))
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .text_xs()
+                            .bg(hex(0xffffff))
+                            .border_1()
+                            .border_color(hex(theme::TEAL))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("image"))
+                            .child(a.name.clone())
+                            .child(
+                                div()
+                                    .id(("img-x", k))
+                                    .px_0p5()
+                                    .cursor_pointer()
+                                    .text_color(hex(theme::SIDEBAR))
+                                    .hover(|s| s.text_color(hex(DANGER)))
+                                    .child("×")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if k < this.images.len() {
+                                            this.images.remove(k);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+                if let Some(u) = &self.uploading {
+                    row = row.child(div().text_xs().text_color(hex(theme::CHROME)).child(u.clone()));
+                }
+                d.child(row)
+            })
+            .children(self.completion_menu(cx))
+            .child(
+                div()
+                    .when(self.menu.is_some(), |d| d.key_context("AgentMenu"))
+                    .on_action(cx.listener(|this, _: &MenuUp, _, cx| this.menu_move(-1, cx)))
+                    .on_action(cx.listener(|this, _: &MenuDown, _, cx| this.menu_move(1, cx)))
+                    .on_action(cx.listener(|this, _: &MenuPick, window, cx| {
+                        let i = this.menu.as_ref().map_or(0, |m| m.index);
+                        this.pick(i, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &MenuClose, _, cx| {
+                        this.menu = None;
+                        this.find_seq += 1;
+                        cx.notify();
+                    }))
+                    .bg(hex(0xffffff))
+                    .border_1()
+                    .border_color(hex(theme::TEAL))
+                    .child(Textarea::new(&self.composer).appearance(false).p_2()),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(modes)
+                    .child(models)
+                    .child(div().flex_1())
+                    .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child("Enter to send · Shift+Enter for a new line"))
+                    .child(if busy {
+                        Button::new("stop2").small().label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
+                    } else {
+                        Button::new("send").small().primary().label("Send").on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                    }),
+            )
+    }
+}
+
+impl Render for AgentPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut items: Vec<AnyElement> = Vec::with_capacity(self.items.len() + 1);
+        for i in 0..self.items.len() {
+            items.push(self.render_item(i, &self.items[i], cx));
+            if let Some(r) = self.rewind.as_ref().filter(|r| r.at == i) {
+                items.push(self.rewind_card(r, cx));
+            }
+        }
+        let empty = self.items.is_empty() && self.current.is_none();
+        let setup = self.setup_notice(cx);
+        v_flex()
+            .size_full()
+            .relative()
+            .bg(hex(theme::PAGE))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(alpha(theme::TEAL, 0.25)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_paths(paths.paths().to_vec(), window, cx)))
+            .child(self.header(cx))
+            .child(
+                div().id("agent-log").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(900.))
+                        .mx_auto()
+                        .p_3()
+                        .gap_2()
+                        .children(setup)
+                        .children(items)
+                        .when(empty, |d| {
+                            d.child(
+                                v_flex()
+                                    .pt(px(80.))
+                                    .items_center()
+                                    .gap_2()
+                                    .text_color(hex(theme::CHROME))
+                                    .child(Icon::new(IconName::Bot).size(px(32.)).text_color(hex(theme::TEAL)))
+                                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child("What should Claude do?"))
+                                    .child(div().text_sm().child("Claude works in this folder on the host. Conversations keep running when you disconnect.")),
+                            )
+                        }),
+                ),
+            )
+            .child(self.composer_view(cx))
+            .when(self.menu_open, |d| d.child(self.sessions_menu(cx)))
+    }
+}
+
+/// A state dot: teal while working, amber when Claude waits for you.
+pub fn dot(state: State) -> Div {
+    div().size(px(8.)).flex_none().rounded_full().bg(match state {
+        State::Waiting => hex(WARNING),
+        State::Busy => hex(theme::TEAL),
+        State::Idle => hex(theme::SIDEBAR),
+    })
+}
+
+fn pre(id: impl Into<ElementId>, text: String, font: SharedString, bg: Hsla, fg: Hsla) -> Stateful<Div> {
+    div().id(id).max_h(px(300.)).overflow_y_scroll().mx(px(10.)).mb(px(8.)).px_2().py_1p5().bg(bg).text_color(fg).font_family(font).text_xs().whitespace_normal().child(text)
+}
+
+fn tool_detail(name: &str, input: &Value) -> String {
+    let s = |k: &str| input[k].as_str().unwrap_or_default().to_string();
+    match name {
+        "Bash" => s("command"),
+        "Edit" => format!("{}\n--- old\n{}\n+++ new\n{}", s("file_path"), s("old_string"), s("new_string")),
+        "Write" => format!("{}\n{}", s("file_path"), s("content").chars().take(3000).collect::<String>()),
+        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
+    }
+}
+
+fn clip(s: &str, n: usize) -> String {
+    let t = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.chars().count() > n { t.chars().take(n - 1).collect::<String>() + "…" } else { t }
+}
+
+fn ago(ms: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let s = ((now - ms) / 1000).max(0);
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{}m ago", s / 60),
+        3600..86400 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // not super::*: gpui's own `test` macro would shadow the standard one
+    use super::{image_type, stamp};
+
+    #[test]
+    fn attachment_folder_names() {
+        let s = stamp();
+        assert_eq!(s.len(), 15, "{s}");
+        assert!(s.starts_with("20") && s.as_bytes()[8] == b'-', "{s}");
+        assert_eq!(image_type(std::path::Path::new("a/Shot.PNG")), Some("image/png"));
+        assert_eq!(image_type(std::path::Path::new("notes.pdf")), None);
+    }
+}

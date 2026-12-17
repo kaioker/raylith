@@ -9,8 +9,8 @@
 
 use std::hash::Hasher;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
-use tauri::{AppHandle, Emitter, Manager};
 
 pub struct Installed {
     pub root: String,    // the project folder as an absolute path on the host
@@ -104,11 +104,9 @@ fn version_of(bytes: &[u8]) -> String {
     format!("{:016x}-{}", h.finish(), bytes.len())
 }
 
-pub fn ensure(app: &AppHandle, window: &str, host: &str, root: &str) -> Result<Installed, String> {
-    // progress goes only to the window that is connecting
-    let progress = |msg: String| {
-        let _ = app.emit_to(window, "connect-progress", msg);
-    };
+/// `remote_dir` holds the bundled builds (raylithd-<os>-<arch>.gz); `progress`
+/// gets one line per step, for the window that is connecting.
+pub fn ensure(remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &str) -> Result<Installed, String> {
     progress(format!("Checking {host}…"));
 
     // Markers keep anything a login script prints out of the answer.
@@ -134,12 +132,7 @@ pub fn ensure(app: &AppHandle, window: &str, host: &str, root: &str) -> Result<I
     }
     let asset = remote_asset(&uname).ok_or_else(|| format!("Raylith has no raylithd build for {uname} ({host})."))?;
 
-    let file = app
-        .path()
-        .resource_dir()
-        .map_err(|e| e.to_string())?
-        .join("binaries/remote")
-        .join(format!("raylithd-{asset}.gz"));
+    let file = remote_dir.join(format!("raylithd-{asset}.gz"));
     let bytes = std::fs::read(&file).map_err(|e| format!("this build of Raylith is missing {} ({e}); run `npm run daemon`", file.display()))?;
     let version = version_of(&bytes);
     let q = crate::remote_quote(&abs);
@@ -168,10 +161,7 @@ pub fn ensure(app: &AppHandle, window: &str, host: &str, root: &str) -> Result<I
 /// turn keeps going after the app disconnects, and the next connect lands back
 /// in the same conversation. An outdated daemon is replaced only while it is
 /// idle; one that is mid-turn is kept until a later connect.
-pub fn start_or_reuse(app: &AppHandle, window: &str, host: &str, i: &Installed) -> Result<Running, String> {
-    let progress = |msg: String| {
-        let _ = app.emit_to(window, "connect-progress", msg);
-    };
+pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> Result<Running, String> {
     let dir = crate::remote_quote(&format!("{}/.raylith", i.root));
     // Running = the pid in daemon.json is alive and really is a raylithd.
     let probe = run(

@@ -8,3 +8,5 @@ daemon/raylithd.exe
 daemon/dist/
 .DS_Store
 .claude/
+native/target/
+crates/*/target/

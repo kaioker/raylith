@@ -1,0 +1,683 @@
+//! The connect screen: hosts on the left (This computer, then ~/.ssh/config
+//! grouped by file, each with the folders connected to before), host and
+//! project folder on the right. Connecting installs or reuses raylithd through
+//! raylith-connect, off the UI thread, showing its progress and any ssh prompt.
+
+use crate::rpc::Rpc;
+use crate::store::{self, Mode, Recent, Store};
+use crate::theme::{self, hex};
+use crate::{PromptMsg, Prompts};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use raylith_connect::{Session, Target, askpass, ssh_config};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub fn init(_cx: &mut App) {}
+
+/// A live connection, handed to the workspace.
+pub struct Connected {
+    pub rpc: Rpc,
+    pub target: Target,
+    pub session: Arc<Session>,
+    /// The ssh host as picked, or "" for this computer: names the window.
+    pub server: String,
+}
+
+type OnConnected = Box<dyn Fn(Connected, &mut Window, &mut App)>;
+
+pub struct ConnectView {
+    store: Store,
+    groups: Vec<ssh_config::SshGroup>,
+    local_id: String,
+    mode: Mode,
+    host: Entity<InputState>,
+    folder: Entity<InputState>,
+    filter: Entity<InputState>,
+    status: SharedString,
+    error: SharedString,
+    busy: bool,
+    prompt: Option<(askpass::Prompt, Entity<InputState>)>,
+    suggestions: Vec<String>,
+    suggest_base: String,
+    suggesting: bool,
+    on_connected: Option<OnConnected>,
+    _subs: Vec<Subscription>,
+    _tasks: Vec<Task<()>>,
+    suggest_task: Option<Task<()>>,
+}
+
+/// Where the bundled raylithd builds for remote hosts are (raylithd-<os>-<arch>.gz).
+fn remote_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("RAYLITH_REMOTE_DIR") {
+        return d.into();
+    }
+    // next to the app (packaged), else the repo's build output (development)
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
+    let bundled = exe_dir.map(|d| if cfg!(target_os = "macos") { d.join("../Resources/remote") } else { d.join("remote") });
+    match bundled {
+        Some(b) if b.exists() => b,
+        _ => PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../app/src-tauri/binaries/remote")),
+    }
+}
+
+/// raylithd for this computer: next to the app, the repo's sidecar build, or PATH.
+fn local_daemon() -> PathBuf {
+    if let Ok(d) = std::env::var("RAYLITHD") {
+        return d.into();
+    }
+    let next_to_app = raylith_connect::local_daemon();
+    if next_to_app.is_absolute() {
+        return next_to_app;
+    }
+    let dev = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../app/src-tauri/binaries"));
+    std::fs::read_dir(&dev)
+        .ok()
+        .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("raylithd-"))))
+        .unwrap_or(next_to_app)
+}
+
+impl ConnectView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, on_connected: OnConnected) -> Self {
+        let store = Store::load();
+        let mode = store.last_mode.clone().unwrap_or(Mode::Ssh);
+        let host_value = if mode == Mode::Ssh { store.last_host.clone() } else { String::new() };
+        let host = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("user@devbox, a Host from ~/.ssh/config, or pick one").default_value(host_value)
+        });
+        let folder = cx.new(|cx| InputState::new(window, cx).placeholder("~/code/myproject").default_value(store.last_folder.clone()));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter hosts and folders"));
+        let subs = vec![
+            cx.subscribe_in(&host, window, |this, _, ev: &InputEvent, _, cx| match ev {
+                InputEvent::Change => {
+                    if this.mode == Mode::Local && !this.host_text(cx).is_empty() {
+                        this.mode = Mode::Ssh; // typing a host leaves This computer
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {}
+                _ => {}
+            }),
+            cx.subscribe_in(&folder, window, |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change | InputEvent::Focus => this.suggest(window, cx),
+                InputEvent::PressEnter { .. } => {
+                    if this.suggesting {
+                        this.suggesting = false;
+                        cx.notify();
+                    } else {
+                        this.connect(window, cx);
+                    }
+                }
+                InputEvent::Blur => {}
+            }),
+            cx.subscribe_in(&filter, window, |_, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+        ];
+        let mut this = Self {
+            store,
+            groups: Vec::new(),
+            local_id: String::new(),
+            mode,
+            host,
+            folder,
+            filter,
+            status: "".into(),
+            error: "".into(),
+            busy: false,
+            prompt: None,
+            suggestions: Vec::new(),
+            suggest_base: String::new(),
+            suggesting: false,
+            on_connected: Some(on_connected),
+            _subs: subs,
+            _tasks: Vec::new(),
+            suggest_task: None,
+        };
+        this.load_hosts(cx);
+        this
+    }
+
+    fn load_hosts(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let (groups, id) = cx.background_spawn(async { (ssh_config::load(), raylith_connect::local_identity()) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.groups = groups;
+                this.local_id = id;
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    fn host_text(&self, cx: &App) -> String {
+        self.host.read(cx).value().trim().to_string()
+    }
+    fn folder_text(&self, cx: &App) -> String {
+        self.folder.read(cx).value().trim().to_string()
+    }
+
+    fn pick(&mut self, mode: Mode, alias: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.mode != mode || (mode == Mode::Ssh && self.host_text(cx) != alias);
+        self.mode = mode.clone();
+        self.host.update(cx, |s, cx| s.set_value(alias.to_string(), window, cx));
+        if changed {
+            // the folder belongs to the host: a new host brings its last folder, or none
+            let last = self.store.folders_for(&mode, alias).first().map(|r| r.root.clone()).unwrap_or_default();
+            self.folder.update(cx, |s, cx| s.set_value(last, window, cx));
+        }
+        self.suggesting = false;
+        self.error = "".into();
+        cx.notify();
+    }
+
+    /// Folder suggestions: the folders inside what's typed so far, dot folders last.
+    fn suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = match self.mode {
+            Mode::Local => None,
+            Mode::Ssh => match self.host_text(cx) {
+                h if h.is_empty() => return,
+                h => Some(h),
+            },
+        };
+        let value = self.folder_text(cx);
+        let cut = value.rfind(['/', '\\']).map(|i| i + 1).unwrap_or(0);
+        let (dir, partial) = (value[..cut].to_string(), value[cut..].to_lowercase());
+        self.suggest_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let listing = {
+                let (host, dir) = (host.clone(), dir.clone());
+                cx.background_spawn(async move { raylith_connect::list_dirs(host.as_deref(), &dir) }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Ok(mut names) = listing else { return };
+                names.retain(|n| n.to_lowercase().starts_with(&partial));
+                names.sort_by(|a, b| a.starts_with('.').cmp(&b.starts_with('.')).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())));
+                names.truncate(300);
+                this.suggestions = names;
+                this.suggest_base = dir;
+                this.suggesting = true;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Fills in a suggestion and closes the list; Connect connects.
+    fn choose(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let base = if self.suggest_base.is_empty() { "~/".to_string() } else { self.suggest_base.clone() };
+        let value = match name {
+            None => base,
+            Some(n) => format!("{}{n}/", self.suggest_base),
+        };
+        self.suggest_task = None;
+        self.folder.update(cx, |s, cx| s.set_value(value, window, cx));
+        self.suggesting = false;
+        cx.notify();
+    }
+
+    fn connect_to(&mut self, r: &Recent, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = r.mode.clone();
+        self.host.update(cx, |s, cx| s.set_value(r.host.clone(), window, cx));
+        self.folder.update(cx, |s, cx| s.set_value(r.root.clone(), window, cx));
+        self.connect(window, cx);
+    }
+
+    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let (mode, host, folder) = (self.mode.clone(), self.host_text(cx), self.folder_text(cx));
+        if mode == Mode::Ssh && host.is_empty() {
+            self.error = "Pick a host, or This computer.".into();
+            cx.notify();
+            return;
+        }
+        self.store.last_mode = Some(mode.clone());
+        self.store.last_host = host.clone();
+        self.store.last_folder = folder.clone();
+        self.store.save();
+        self.busy = true;
+        self.suggesting = false;
+        self.error = "".into();
+        self.status = if mode == Mode::Ssh { format!("Connecting to {host}…").into() } else { "Starting raylithd…".into() };
+        cx.notify();
+
+        // progress lines from the connecting thread
+        let (ptx, prx) = smol::channel::unbounded::<String>();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            while let Ok(msg) = prx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.status = msg.into();
+                    cx.notify();
+                });
+            }
+        }));
+        // ssh prompts, while this window connects
+        let prompts = cx.global::<Prompts>().rx.clone();
+        let prompt_task = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(msg) = prompts.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| this.on_prompt(msg, window, cx));
+            }
+        });
+
+        let session = Arc::new(Session::default());
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let s = session.clone();
+            let (h, f) = (host.clone(), folder.clone());
+            let target = cx
+                .background_spawn(async move {
+                    let progress = move |m: String| {
+                        let _ = ptx.try_send(m);
+                    };
+                    match mode {
+                        Mode::Ssh => raylith_connect::connect_ssh(&s, &remote_dir(), &progress, &h, &f),
+                        Mode::Local => raylith_connect::connect_local(&s, &local_daemon(), &f),
+                    }
+                })
+                .await;
+            let result = match target {
+                Ok(t) => match Rpc::connect(&t.url, &t.token).await {
+                    Ok(rpc) => Ok((t, rpc)),
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            };
+            drop(prompt_task);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                this.prompt = None;
+                match result {
+                    Ok((target, rpc)) => {
+                        let mode = if host.is_empty() || this.mode == Mode::Local { Mode::Local } else { Mode::Ssh };
+                        let server = if mode == Mode::Ssh { host.clone() } else { String::new() };
+                        this.store.remember(Recent { mode, host: server.clone(), root: target.root.clone(), at: store::now_ms() });
+                        this.store.save();
+                        if let Some(done) = this.on_connected.take() {
+                            done(Connected { rpc, target, session: session.clone(), server }, window, cx);
+                        }
+                    }
+                    Err(e) => {
+                        session.close();
+                        this.status = "".into();
+                        this.error = e.into();
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    fn on_prompt(&mut self, msg: PromptMsg, window: &mut Window, cx: &mut Context<Self>) {
+        match msg {
+            PromptMsg::Show(p) => {
+                let masked = p.kind.is_empty();
+                let input = cx.new(|cx| InputState::new(window, cx).masked(masked));
+                if p.kind != "none" {
+                    let focus = input.focus_handle(cx);
+                    window.defer(cx, move |window, cx| focus.focus(window, cx));
+                }
+                self.prompt = Some((p, input));
+            }
+            PromptMsg::Done(id) => {
+                if self.prompt.as_ref().is_some_and(|(p, _)| p.id == id) {
+                    self.prompt = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn answer(&mut self, ok: bool, cx: &mut Context<Self>) {
+        if let Some((p, input)) = self.prompt.take() {
+            let answer = if !ok {
+                None
+            } else if p.kind == "confirm" {
+                Some("yes".to_string())
+            } else {
+                Some(input.read(cx).value().to_string())
+            };
+            askpass::reply(p.id, answer);
+        }
+        cx.notify();
+    }
+
+    // ---- rendering ---------------------------------------------------------
+
+    fn host_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let q = self.filter.read(cx).value().trim().to_lowercase();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let section = |this: &mut Self, name: &str, file: Option<String>, hosts: Vec<(Mode, String, String, String)>, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>| {
+            let mut inner: Vec<AnyElement> = Vec::new();
+            for (mode, alias, label, detail) in hosts {
+                let mounts: Vec<Recent> = this
+                    .store
+                    .folders_for(&mode, &alias)
+                    .into_iter()
+                    .filter(|r| q.is_empty() || r.root.to_lowercase().contains(&q))
+                    .cloned()
+                    .collect();
+                let hit = q.is_empty() || label.to_lowercase().contains(&q) || detail.to_lowercase().contains(&q) || !mounts.is_empty();
+                if !hit {
+                    continue;
+                }
+                let selected = this.mode == mode && (mode == Mode::Local || this.host_text(cx) == alias);
+                inner.push(host_row(&mode, &alias, &label, &detail, selected, cx).into_any_element());
+                for r in mounts {
+                    inner.push(mount_row(&r, cx).into_any_element());
+                }
+            }
+            if inner.is_empty() {
+                return;
+            }
+            let id = file.clone().unwrap_or_else(|| name.to_string());
+            let open = !q.is_empty() || !this.store.collapsed_groups.contains(&id);
+            rows.push(group_row(name, &id, inner.len(), open, cx).into_any_element());
+            if open {
+                rows.extend(inner);
+            }
+        };
+        section(self, "Local", None, vec![(Mode::Local, String::new(), "This computer".into(), self.local_id.clone())], &mut rows, cx);
+        let groups = std::mem::take(&mut self.groups);
+        let mut listed = std::collections::HashSet::new();
+        for g in &groups {
+            let hosts = g
+                .hosts
+                .iter()
+                .map(|h| {
+                    listed.insert(h.alias.clone());
+                    let detail = format!(
+                        "{}{}{}",
+                        h.user.as_ref().map(|u| format!("{u}@")).unwrap_or_default(),
+                        h.hostname.clone().unwrap_or_else(|| if h.user.is_some() { h.alias.clone() } else { String::new() }),
+                        h.port.as_ref().filter(|p| p.as_str() != "22").map(|p| format!(":{p}")).unwrap_or_default()
+                    );
+                    (Mode::Ssh, h.alias.clone(), h.alias.clone(), detail)
+                })
+                .collect();
+            section(self, &g.name, Some(g.file.clone()), hosts, &mut rows, cx);
+        }
+        // hosts typed by hand (not in ~/.ssh/config) that have folders
+        let mut others: Vec<String> = self.store.recent.iter().filter(|r| r.mode == Mode::Ssh && !listed.contains(&r.host)).map(|r| r.host.clone()).collect();
+        others.dedup();
+        others.sort();
+        others.dedup();
+        if !others.is_empty() {
+            section(self, "Other hosts", None, others.into_iter().map(|a| (Mode::Ssh, a.clone(), a, String::new())).collect(), &mut rows, cx);
+        }
+        self.groups = groups;
+        if rows.is_empty() {
+            rows.push(div().p_3().text_color(hex(theme::CHROME)).child("No matching hosts.").into_any_element());
+        }
+        div().id("hosts").flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element()
+    }
+
+    fn suggestion_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let base = if self.suggest_base.is_empty() { "~/".to_string() } else { self.suggest_base.clone() };
+        let mut list = v_flex()
+            .id("suggest")
+            .max_h(px(220.))
+            .overflow_y_scroll()
+            .bg(hex(0xffffff))
+            .border_1()
+            .border_color(hex(theme::TEAL))
+            .border_t_0()
+            .child(
+                h_flex()
+                    .id("use-dir")
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(hex(theme::PAGE))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.2)))
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("USE THIS DIRECTORY"))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(base))
+                    .on_click(cx.listener(|this, _, window, cx| this.choose(None, window, cx))),
+            );
+        for (i, name) in self.suggestions.iter().enumerate() {
+            let n = name.clone();
+            list = list.child(
+                div()
+                    .id(("dir", i))
+                    .px_2()
+                    .py_0p5()
+                    .text_sm()
+                    .truncate()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.2)))
+                    .child(format!("{name}/"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose(Some(&n), window, cx))),
+            );
+        }
+        list.into_any_element()
+    }
+
+    fn prompt_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (p, input) = self.prompt.as_ref()?;
+        let touch = p.kind == "none";
+        let confirm = p.kind == "confirm";
+        Some(
+            v_flex()
+                .gap_2()
+                .p_3()
+                .border_1()
+                .border_color(hex(theme::TEAL))
+                .bg(hex(0xffffff))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .when(touch, |d| d.child(div().size(px(10.)).rounded_full().bg(hex(theme::TEAL))))
+                        .child(div().text_sm().child(if touch { "Touch your security key".to_string() } else { p.prompt.trim().to_string() })),
+                )
+                .when(touch, |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(p.prompt.trim().to_string())))
+                .when(!touch && !confirm, |d| d.child(Input::new(input)))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("prompt-cancel").label("Cancel").small().on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))))
+                        .when(!touch, |d| {
+                            d.child(
+                                Button::new("prompt-ok")
+                                    .primary()
+                                    .small()
+                                    .label(if confirm { "Yes" } else { "OK" })
+                                    .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, selected: bool, cx: &mut Context<ConnectView>) -> impl IntoElement {
+    let (m, a) = (mode.clone(), alias.to_string());
+    v_flex()
+        .id(SharedString::from(format!("host-{alias}-{}", matches!(mode, Mode::Local))))
+        .w_full()
+        .pl(px(26.))
+        .pr_2()
+        .py_1()
+        .cursor_pointer()
+        .when(selected, |d| d.bg(theme::alpha(theme::TEAL, 0.10)).border_1().border_color(hex(theme::TEAL)))
+        .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.20)))
+        .child(div().text_sm().child(label.to_string()))
+        .when(!detail.is_empty(), |d| d.child(div().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(detail.to_string())))
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            this.pick(m.clone(), &a, window, cx);
+            if ev.click_count() >= 2 {
+                this.connect(window, cx);
+            }
+        }))
+}
+
+fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
+    let name = r.root.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&r.root).to_string();
+    let (open, forget) = (r.clone(), r.clone());
+    h_flex()
+        .id(SharedString::from(format!("mount-{}-{}", r.host, r.root)))
+        .w_full()
+        .pl(px(40.))
+        .pr_2()
+        .py_0p5()
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.20)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(h_flex().gap_1().text_sm().child(div().text_color(hex(theme::TEAL)).child("▪")).child(name))
+                .child(div().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).truncate().child(r.root.clone())),
+        )
+        .child(
+            div()
+                .id("forget")
+                .px_1()
+                .text_color(hex(theme::SIDEBAR))
+                .hover(|s| s.text_color(hex(theme::INK)))
+                .child("×")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.store.forget(&forget.mode, &forget.host, &forget.root);
+                    this.store.save();
+                    cx.notify();
+                })),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| this.connect_to(&open, window, cx)))
+}
+
+fn group_row(name: &str, id: &str, count: usize, open: bool, cx: &mut Context<ConnectView>) -> impl IntoElement {
+    let id = id.to_string();
+    h_flex()
+        .id(SharedString::from(format!("group-{id}")))
+        .gap_2()
+        .px_2()
+        .pt_2()
+        .pb_1()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hex(theme::CHROME))
+        .cursor_pointer()
+        .child(div().w(px(10.)).child(if open { "▾" } else { "▸" }))
+        .child(name.to_uppercase())
+        .child(div().ml_auto().font_weight(FontWeight::NORMAL).child(count.to_string()))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let groups = &mut this.store.collapsed_groups;
+            if let Some(i) = groups.iter().position(|g| g == &id) {
+                groups.remove(i);
+            } else {
+                groups.push(id.clone());
+            }
+            this.store.save();
+            cx.notify();
+        }))
+}
+
+fn field_label(text: &str) -> impl IntoElement {
+    div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::CHROME)).child(text.to_uppercase())
+}
+
+impl Render for ConnectView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hosts = self.host_list(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let folder_open = self.suggesting && self.folder.focus_handle(cx).is_focused(window);
+        v_flex()
+            .size_full()
+            .bg(hex(theme::PAGE))
+            .child(
+                theme::top_bar().child(
+                    h_flex()
+                        .gap_2()
+                        .text_color(hex(theme::CARD))
+                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor"))
+                        .child(div().text_xs().opacity(0.55).child(crate::VERSION)),
+                ),
+            )
+            .child(
+                div().flex_1().flex().items_center().justify_center().child(
+                    v_flex()
+                        .w(px(840.))
+                        .gap_4()
+                        .p(px(28.))
+                        .bg(hex(theme::CARD))
+                        .shadow_md()
+                        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Connect"))
+                        .child(div().text_sm().text_color(hex(theme::CHROME)).child("Claude Code, a file tree and an editor, on any machine you can SSH to."))
+                        .child(
+                            h_flex()
+                                .gap(px(22.))
+                                .items_start()
+                                .child(
+                                    v_flex()
+                                        .w(px(330.))
+                                        .flex_none()
+                                        .h(px(440.))
+                                        .border_1()
+                                        .border_color(hex(theme::SIDEBAR))
+                                        .bg(hex(0xffffff))
+                                        .child(
+                                            v_flex()
+                                                .gap_2()
+                                                .p_2()
+                                                .border_b_1()
+                                                .border_color(hex(theme::PAGE))
+                                                .child(field_label("Hosts"))
+                                                .child(Input::new(&self.filter).small()),
+                                        )
+                                        .child(hosts),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(field_label("Host"))
+                                        .child(Input::new(&self.host))
+                                        .child(div().text_xs().text_color(hex(theme::SIDEBAR)).mb_3().child("Empty with This computer picked: runs here"))
+                                        .child(field_label("Project folder"))
+                                        .child(Input::new(&self.folder).font_family(mono))
+                                        .when(folder_open, |d| d.child(self.suggestion_list(cx)))
+                                        .child(div().text_xs().text_color(hex(theme::SIDEBAR)).mb_3().child("Type to browse folders on the host"))
+                                        .child(
+                                            Button::new("connect")
+                                                .primary()
+                                                .label("Connect")
+                                                .loading(self.busy)
+                                                .disabled(self.busy)
+                                                .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
+                                        )
+                                        .when(!self.status.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(self.status.clone())))
+                                        .children(self.prompt_panel(cx))
+                                        .when(!self.error.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .id("connect-error")
+                                                    .max_h(px(180.))
+                                                    .overflow_y_scroll()
+                                                    .text_sm()
+                                                    .text_color(hex(0xc22a1f))
+                                                    .child(self.error.clone()),
+                                            )
+                                        }),
+                                ),
+                        ),
+                ),
+            )
+    }
+}
+
+#[allow(dead_code)]
+fn _icon() -> IconName {
+    IconName::Folder
+}
