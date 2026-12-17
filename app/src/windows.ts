@@ -74,3 +74,48 @@ export async function openUrl(url: string) {
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('open_url', { url });
 }
+
+/**
+ * Minimize, maximize and close, drawn in the top bar on Linux and Windows,
+ * where Raylith turns the system title bar off (macOS keeps its traffic lights).
+ * Elsewhere, and in a browser, nothing.
+ */
+export function windowControls(): HTMLElement | null {
+  if (!isTauri || isMac) return null;
+  document.documentElement.classList.add('own-titlebar');
+  const icon = (d: string) =>
+    `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><path d="${d}"/></svg>`;
+  const max = icon('M1.5 1.5h7v7h-7z');
+  const restore = icon('M3 1.5h5.5V7M1.5 3h5.5v5.5H1.5z');
+  const win = import('@tauri-apps/api/window').then((m) => m.getCurrentWindow());
+  const btn = (title: string, svg: string, run: (w: Awaited<typeof win>) => Promise<void>, extra = '') => {
+    const b = h('button', { class: `win-btn${extra}`, title, 'aria-label': title, onclick: () => void win.then(run) });
+    b.innerHTML = svg;
+    return b;
+  };
+  const maxBtn = btn('Maximize', max, (w) => w.toggleMaximize());
+  // keep the maximize icon in step with the window, however it was resized
+  const sync = async () => {
+    const w = await win;
+    const on = await w.isMaximized();
+    maxBtn.innerHTML = on ? restore : max;
+    maxBtn.title = on ? 'Restore' : 'Maximize';
+  };
+  void sync();
+  void win.then((w) => w.onResized(() => void sync()));
+  return h(
+    'div',
+    { class: 'win-controls' },
+    btn('Minimize', icon('M1.5 5.5h7'), (w) => w.minimize()),
+    maxBtn,
+    btn('Close', icon('M1.5 1.5l7 7M8.5 1.5l-7 7'), (w) => w.close(), ' close'),
+  );
+}
+
+/** Names the window after the server it's on (the taskbar, the Window menu, alt-tab). */
+export async function setWindowTitle(title: string) {
+  document.title = title;
+  if (!isTauri) return;
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  await getCurrentWindow().setTitle(title).catch(() => {});
+}

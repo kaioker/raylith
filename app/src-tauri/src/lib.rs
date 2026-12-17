@@ -444,6 +444,11 @@ async fn new_window(app: AppHandle, window: tauri::Window, open: Option<String>)
         app.state::<PendingOpen>().0.lock().unwrap().insert(conf.label.clone(), o);
     }
     let mut b = tauri::WebviewWindowBuilder::from_config(&app, &conf).map_err(|e| e.to_string())?;
+    // see own_title_bar
+    #[cfg(not(target_os = "macos"))]
+    {
+        b = b.decorations(false);
+    }
     if let (Ok(pos), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
         let p = pos.to_logical::<f64>(scale);
         b = b.position(p.x + 28.0, p.y + 28.0);
@@ -491,6 +496,19 @@ fn local_identity() -> String {
     if user.is_empty() { host } else { format!("{user}@{host}") }
 }
 
+/// macOS gets an overlay title bar (tauri.conf.json): the traffic lights sit on
+/// Raylith's own top bar. Linux and Windows have no such style, so the system
+/// title bar goes and the top bar draws minimize, maximize and close itself
+/// (Tauri still lets the edges resize an undecorated window there).
+#[cfg(not(target_os = "macos"))]
+fn own_title_bar(app: &tauri::App) {
+    for w in app.webview_windows().values() {
+        let _ = w.set_decorations(false);
+        #[cfg(windows)]
+        let _ = w.set_shadow(true);
+    }
+}
+
 #[tauri::command]
 fn app_version() -> &'static str {
     option_env!("RAYLITH_VERSION").unwrap_or("dev")
@@ -512,6 +530,8 @@ pub fn run() {
         .manage(Sessions::default())
         .manage(PendingOpen::default())
         .setup(move |app| {
+            #[cfg(not(target_os = "macos"))]
+            own_title_bar(app);
             if let Some((listener, token)) = prompts.take() {
                 askpass::serve_on(app.handle(), listener, token);
             }

@@ -6,7 +6,7 @@ import { Editors } from './editor';
 import { inspect } from './inspect';
 import { Rpc } from './rpc';
 import { installSshPrompts } from './sshprompt';
-import { disconnectButton, installNewWindowShortcut, newWindowButton } from './windows';
+import { disconnectButton, installNewWindowShortcut, newWindowButton, setWindowTitle, windowControls } from './windows';
 import { versionLabel } from './version';
 import { type Shell, startTerminal } from './terminal';
 import { ClaudeHost } from './claude';
@@ -38,7 +38,8 @@ async function main() {
   }
   const info = await rpc.call<{ root: string; os: string; hostname: string }>('info');
   let leaving = false; // disconnecting on purpose: no unsaved-changes prompt on reload
-  document.title = `${info.hostname}: ${info.root} · Raylith Editor`;
+  // the window is named after the server: the ssh host as picked, or this machine's name
+  void setWindowTitle(target.server || info.hostname.replace(/\.local$/, ''));
 
   // ---- layout ------------------------------------------------------------
   const filesTab = h('button', { class: 'side-tab active' }, 'Files');
@@ -75,6 +76,7 @@ async function main() {
     isTauri ? disconnectButton(() => editors.hasUnsaved(), () => (leaving = true)) : null,
     newWindowButton(),
     h('span', { class: 'conn-dot', 'data-tauri-drag-region': '' }, info.os),
+    windowControls(),
   );
   const claude = new ClaudeHost(rpc);
   const statusbar = new StatusBar(rpc, claude, info.hostname, () => editors.showClaude());

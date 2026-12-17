@@ -66,7 +66,7 @@ Same scheme as Reel: **vYY.WW.NN**, the ISO year . ISO week of the year . build 
 
 ### Connecting to a host
 
-Open the app, choose **SSH host**, and pick a host. The list comes from `~/.ssh/config`, with one group per `Include`d file; name a group with a `# Group: Name` line at the top of its file. Then pick the project folder: it autocompletes folders on that host as you type.
+Open the app, choose **SSH host**, and pick a host. The list comes from `~/.ssh/config`, with one group per `Include`d file; name a group with a `# Group: Name` line at the top of its file. Then pick the project folder: it autocompletes folders on that host as you type (dot folders last). Clicking a folder in the list fills it in; **Connect** connects. Each window is named after the server it's on. On Linux and Windows the dark top bar replaces the system title bar and carries its own minimize, maximize and close buttons.
 
 On connect, Raylith installs the daemon **inside the project**: connecting to `/srv/site` puts it in `/srv/site/.raylith/raylithd`. It checks `.raylith/version` each time and uploads a new build only when the app's differs (Linux, macOS and FreeBSD on amd64/arm64). `.raylith/` holds a `*` `.gitignore`, so it never shows up as a change, and the file tree hides it. You need write access to the project folder.
 

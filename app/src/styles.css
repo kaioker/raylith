@@ -691,3 +691,13 @@ button.cchip { cursor: pointer; }
 .up-bar { height: 4px; background: var(--hover); display: block; }
 .up-bar > span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s; }
 .up-toast.done .up-bar { display: none; }
+
+/* Linux and Windows: no system title bar, so the top bar carries the window buttons */
+.own-titlebar .topbar { -webkit-user-select: none; user-select: none; padding-right: 0; }
+.win-controls { display: flex; align-self: stretch; margin-left: 6px; }
+.win-btn {
+  all: unset; display: grid; place-items: center; width: 46px; color: var(--ink-2); cursor: default;
+}
+.win-btn:hover { background: rgba(255, 255, 255, 0.10); color: var(--ink); }
+.win-btn.close:hover { background: #c22a1f; color: #fff; }
+.win-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

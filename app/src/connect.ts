@@ -1,11 +1,12 @@
 import { h } from './util';
-import { newWindow, newWindowButton, newWindowKeys, takeOpen, wantsNewWindow } from './windows';
+import { newWindow, newWindowButton, newWindowKeys, setWindowTitle, takeOpen, wantsNewWindow, windowControls } from './windows';
 import { versionLabel } from './version';
 
 export interface Target {
   url: string; // ws://127.0.0.1:PORT/ws
   token: string;
   label: string; // shown in the title bar, also keys saved sessions
+  server?: string; // the ssh host as picked ('' for this computer): names the window
   root: string; // absolute project path on the host
   openFile?: string; // a file to open once connected (relative to root)
 }
@@ -28,11 +29,13 @@ interface SshGroup {
 /**
  * Autocomplete for a folder path: lists the folders in the part typed so far
  * (via the list_dirs command, on the SSH host or this computer) and filters by
- * the last segment. Arrows move, Tab/Enter go into a folder, Esc closes. The
- * first entry, "Use this directory", picks the folder being listed and connects.
+ * the last segment, dot folders after the rest. Arrows move, Tab/Enter go into a
+ * folder, Esc closes. Clicking an entry (or Enter on the first, "Use this
+ * directory") only fills in the folder and closes the list: Connect connects.
+ * Clicking the field again lists what's inside it.
  * One listing per folder is cached, so typing more letters costs nothing.
  */
-function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | null | undefined, use: () => void): HTMLElement {
+function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | null | undefined): HTMLElement {
   const menu = h('div', { class: 'ac-menu', hidden: true });
   const wrap = h('div', { class: 'ac' }, input, menu);
   const cache = new Map<string, Promise<string[]>>();
@@ -69,7 +72,7 @@ function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | nul
                 class: `ac-item ac-use${i === active ? ' active' : ''}`,
                 onmousedown: (e: Event) => {
                   e.preventDefault();
-                  accept(0);
+                  choose(0);
                 },
               },
               h('span', { class: 'ac-use-label' }, 'Use this directory'),
@@ -82,7 +85,7 @@ function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | nul
             class: `ac-item${i === active ? ' active' : ''}`,
             onmousedown: (e: Event) => {
               e.preventDefault(); // keep focus in the input
-              accept(i);
+              choose(i);
             },
           },
           h('b', {}, name.slice(0, partial.length)),
@@ -118,9 +121,10 @@ function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | nul
     }
     if (mine !== seq || document.activeElement !== input) return;
     const p = partial.toLowerCase();
+    const dot = (n: string) => (n.startsWith('.') ? 1 : 0);
     let folders = names
-      .filter((n) => n.toLowerCase().startsWith(p) && (p.startsWith('.') || !n.startsWith('.')))
-      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }))
+      .filter((n) => n.toLowerCase().startsWith(p))
+      .sort((a, b) => dot(a) - dot(b) || a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }))
       .slice(0, 300);
     if (folders.length === 1 && folders[0] === partial) folders = []; // already typed in full
     items = ['', ...folders]; // [0] = "Use this directory"
@@ -133,13 +137,27 @@ function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | nul
     clearTimeout(timer);
     timer = setTimeout(update, 120);
   };
+  /** Fills in the entry and closes the list; connecting is the Connect button's job. */
+  const choose = (i: number) => {
+    // The list closes on mousedown, so the click that follows lands on whatever
+    // was under it, often the field's own label, which would click the input and
+    // reopen the list. Swallow that one click.
+    const at = performance.now();
+    const swallow = (e: Event) => {
+      if (performance.now() - at < 1000) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener('click', swallow, { capture: true, once: true });
+    input.value = i === 0 ? base || '~/' : base + items[i] + '/';
+    input.setSelectionRange(input.value.length, input.value.length);
+    clearTimeout(timer);
+    close();
+  };
+  /** Keyboard: Tab or Enter on a folder goes into it and lists it. */
   const accept = (i: number) => {
-    if (i === 0) {
-      input.value = base || '~/';
-      close();
-      use();
-      return;
-    }
+    if (i === 0) return choose(0);
     input.value = base + items[i] + '/';
     input.dispatchEvent(new Event('input')); // lists the folder just entered
     input.setSelectionRange(input.value.length, input.value.length);
@@ -148,6 +166,7 @@ function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | nul
   input.addEventListener('input', schedule);
   input.addEventListener('focus', schedule);
   input.addEventListener('blur', close);
+  input.addEventListener('click', () => menu.hidden && update()); // reopen after a pick
   input.addEventListener('keydown', (e) => {
     const open = !menu.hidden && items.length > 0;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -443,7 +462,6 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
                   folderAutocomplete(
                     folder,
                     () => (mode === 'ssh' ? host.value.trim() || undefined : null),
-                    () => form.requestSubmit(),
                   ),
                   'Type to browse folders on the host',
                 ),
@@ -506,7 +524,7 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
           );
           const r: Recent = { mode, host: mode === 'ssh' ? host.value.trim() : '', root: trimSlash(res.root), at: Date.now() };
           saveRecent([r, ...loadRecent().filter((x) => !sameRecent(x, r))].slice(0, 100));
-          t = { ...res, label: mode === 'ssh' ? `${host.value.trim()}:${res.root}` : res.root };
+          t = { ...res, label: mode === 'ssh' ? `${host.value.trim()}:${res.root}` : res.root, server: mode === 'ssh' ? host.value.trim() : '' };
           window.removeEventListener('focus', loadHosts);
         } else {
           localStorage.setItem('raylith.connect', JSON.stringify({ wsUrl: wsUrl.value }));
@@ -523,6 +541,7 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
         status.textContent = '';
       }
     };
+    void setWindowTitle('Raylith Editor'); // a disconnected window drops its server's name
     root.replaceChildren(
       h(
         'div',
@@ -533,6 +552,7 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
           h('div', { class: 'brand', 'data-tauri-drag-region': '' }, 'Raylith Editor', versionLabel()),
           h('span', { class: 'spacer', 'data-tauri-drag-region': '' }),
           isTauri ? newWindowButton() : null,
+          windowControls(),
         ),
         h('div', { class: 'connect-body' }, form),
       ),
