@@ -2,6 +2,8 @@
 //! a remote host through the system `ssh` (with a port forward) or locally as a
 //! bundled sidecar, and hand the WebSocket URL + token to the web UI.
 
+mod ssh_config;
+
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
@@ -185,11 +187,17 @@ fn connect_local(root: String, session: State<Session>) -> Result<Target, String
     Ok(Target { url: format!("ws://{}/ws", r.addr), token: r.token, root: r.root })
 }
 
+/// Hosts from ~/.ssh/config, one group per Include'd file (see ssh_config.rs).
+#[tauri::command]
+fn ssh_hosts() -> Vec<ssh_config::SshGroup> {
+    ssh_config::load()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(Session::default())
-        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local])
+        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts])
         .build(tauri::generate_context!())
         .expect("error while building Raylith Editor")
         .run(|app, event| {

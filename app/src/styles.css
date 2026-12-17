@@ -268,6 +268,36 @@ button { font: inherit; color: inherit; }
 }
 .field input:focus, .field select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--focus); }
 .connect-error { color: var(--danger); font-size: 13px; white-space: pre-wrap; }
+.connect.with-hosts { width: 840px; }
+.connect-grid { display: grid; grid-template-columns: 1fr; gap: 22px; }
+.connect.with-hosts .connect-grid { grid-template-columns: 330px 1fr; }
+.connect-fields { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+/* SSH host list: groups come from ~/.ssh/config Include files */
+.hosts { display: flex; flex-direction: column; max-height: 440px; border: 1px solid var(--border-strong); background: #fff; min-width: 0; }
+.hosts-head { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--ink-2); }
+.hosts-head > span { letter-spacing: .06em; text-transform: uppercase; font-weight: 600; }
+.host-filter { font: 13px var(--sans); padding: 6px 8px; border: 1px solid var(--border-strong); color: var(--ink); }
+.host-filter:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--focus); }
+.host-list { overflow: auto; flex: 1; padding-bottom: 4px; }
+.host-list .empty { padding: 12px; color: var(--ink-2); font-size: 13px; }
+.host-group {
+  all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 8px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--ink-2); cursor: pointer;
+}
+.host-group .caret { width: 10px; color: var(--ink-disabled); }
+.host-group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-group .count { margin-left: auto; font-weight: 400; color: var(--ink-disabled); letter-spacing: 0; }
+.host-group:focus-visible, .host-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.host-row {
+  all: unset; box-sizing: border-box; display: flex; flex-direction: column; width: 100%;
+  padding: 5px 10px 5px 26px; cursor: pointer;
+}
+.host-row:hover { background: var(--hover); }
+.host-row.selected { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.host-alias { font-size: 14px; color: var(--ink); }
+.host-detail { font: 12px var(--mono); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connect-error:empty { display: none; }
 
 .lost {
