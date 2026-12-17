@@ -29,6 +29,8 @@ export class AgentPane {
   private toolCards = new Map<string, HTMLElement>();
   private permCards = new Map<string, HTMLElement>();
   private turnStart = 0;
+  private banner = ''; // last "Claude Code x · model · mode" line shown; the CLI resends it every turn
+  private lastText = ''; // last assistant text block, so an error result doesn't repeat it
 
   constructor(private rpc: Rpc, root: HTMLElement, private hooks: Hooks) {
     this.statusEl = h('span', { class: 'agent-status' }, 'idle');
@@ -92,6 +94,8 @@ export class AgentPane {
     this.toolCards.clear();
     this.permCards.clear();
     this.live = null;
+    this.banner = '';
+    this.lastText = '';
   }
 
   private onStatus(s: Status) {
@@ -131,7 +135,11 @@ export class AgentPane {
 
     switch (m.type) {
       case 'system':
-        if (m.subtype === 'init') this.note(`Claude Code ${m.claude_code_version ?? ''} · ${m.model ?? ''} · ${m.permissionMode ?? ''} mode`);
+        if (m.subtype === 'init') {
+          const banner = `Claude Code ${m.claude_code_version ?? ''} · ${m.model ?? ''} · ${m.permissionMode ?? ''} mode`;
+          if (banner !== this.banner) this.note(banner); // only when it changes (new session, model or mode)
+          this.banner = banner;
+        }
         break;
 
       case 'stream_event': {
@@ -153,6 +161,7 @@ export class AgentPane {
           if (block.type === 'text' && block.text?.trim()) {
             this.live?.remove();
             this.live = null;
+            this.lastText = block.text.trim();
             this.append(h('div', { class: 'msg assistant', innerHTML: markdown(block.text) }));
           } else if (block.type === 'tool_use') {
             this.live?.remove();
@@ -177,7 +186,13 @@ export class AgentPane {
         const secs = this.turnStart ? ((Date.now() - this.turnStart) / 1000).toFixed(1) : null;
         this.turnStart = 0;
         if (m.is_error || (m.subtype && m.subtype !== 'success')) {
-          this.append(h('div', { class: 'msg error' }, `Turn ended: ${m.subtype ?? 'error'}${m.result ? ' · ' + m.result : ''}`));
+          // Errors such as an expired login arrive as subtype "success" with is_error set,
+          // so say "failed" and give the reason, not the subtype.
+          const reason = typeof m.result === 'string' ? m.result.trim() : '';
+          const subtype = m.subtype && m.subtype !== 'success' ? m.subtype.replace(/_/g, ' ') : '';
+          const detail = reason && reason !== this.lastText ? reason : subtype;
+          this.lastText = '';
+          this.append(h('div', { class: 'msg error' }, `Turn failed${detail ? ': ' + detail : ''}${secs ? ` · ${secs}s` : ''}`));
         } else {
           this.append(h('div', { class: 'turn-end' }, `done${secs ? ` · ${secs}s` : ''}`));
         }
