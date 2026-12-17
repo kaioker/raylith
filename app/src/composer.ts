@@ -28,7 +28,50 @@ interface Opts {
   send: (out: Outgoing) => Promise<boolean>;
   setMode: (mode: string) => void;
   setModel: (model: string) => void;
+  /** A command Raylith handles itself (/clear, /resume, ...): true if it did. */
+  slash?: (name: string, args: string) => boolean;
 }
+
+/** Commands Raylith handles itself, before Claude sees them. */
+export const LOCAL_COMMANDS: Record<string, string> = {
+  clear: 'Start a new conversation (the others keep running)',
+  resume: 'Open a past conversation',
+  model: 'Switch model: /model opus, sonnet, haiku or default',
+  plan: 'Switch this conversation to plan mode',
+  help: 'List the commands',
+  login: 'Log in to Claude on this host (in the terminal)',
+  doctor: 'Check the Claude Code install (in the terminal)',
+};
+
+/** Short descriptions for Claude Code's own commands (anything else is a custom command or skill). */
+export const COMMAND_HELP: Record<string, string> = {
+  ...LOCAL_COMMANDS,
+  compact: 'Summarize the conversation to free up context (/compact focus on …)',
+  context: 'Show what fills the context window',
+  usage: "Show your plan's usage limits",
+  effort: 'Set how hard Claude thinks (low, medium, high, xhigh, max)',
+  init: 'Write a CLAUDE.md with notes about this project',
+  'code-review': 'Review the current changes for bugs',
+  review: 'Review a pull request',
+  'security-review': 'Security review of the pending changes',
+  simplify: 'Clean up the changed code',
+  memory: 'Edit Claude memory files',
+  mcp: 'MCP servers',
+  agents: 'Subagents',
+  config: 'Settings',
+  'output-style': 'How Claude writes its answers',
+  fast: 'Toggle fast mode',
+  recap: 'Summarize this session',
+  insights: 'What your sessions spend tokens on',
+  rename: 'Rename this conversation',
+  'pr-comments': 'Pull request comments',
+  'release-notes': "What's new in Claude Code",
+  'add-dir': 'Let Claude use another folder',
+  goal: 'Set a goal Claude keeps working toward',
+  loop: 'Run a prompt on an interval',
+  verify: 'Check that a change works',
+  debug: 'Debug a problem step by step',
+};
 
 interface Snippet {
   label: string;
@@ -146,8 +189,33 @@ export class Composer {
     }
   }
 
-  setCommands(cmds: string[]) {
-    this.commands = cmds.map((c) => c.replace(/^\//, '')).sort();
+  /** Picks a mode or model as if chosen in the pickers (for /plan and /model). */
+  choose(c: { mode?: string; model?: string }) {
+    if (c.mode !== undefined) {
+      this.modeSel.value = c.mode;
+      this.modeSel.onchange?.(new Event('change'));
+    }
+    if (c.model !== undefined) {
+      this.modelSel.value = c.model;
+      this.modelSel.onchange?.(new Event('change'));
+    }
+  }
+
+  focusModel() {
+    this.modelSel.focus();
+  }
+
+  /** Claude's commands for this host; Raylith's own are always there. */
+  setCommands(cmds: string[], terminalOnly: string[] = []) {
+    const skip = new Set(terminalOnly.filter((c) => !(c in LOCAL_COMMANDS)));
+    const all = new Set([...Object.keys(LOCAL_COMMANDS), ...cmds.map((c) => c.replace(/^\//, ''))]);
+    this.commands = [...all].filter((c) => !skip.has(c) && !c.startsWith('__')).sort();
+  }
+
+  /** The commands in the / menu, with descriptions where known. */
+  commandList(): [string, string][] {
+    const rank = (c: string) => (c in COMMAND_HELP ? 0 : c.includes(':') ? 2 : 1);
+    return [...this.commands].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).map((c) => [c, COMMAND_HELP[c] ?? '']);
   }
 
   /** Adds @mentions for files (e.g. the tree's selection). */
@@ -234,6 +302,12 @@ export class Composer {
   private async send() {
     const text = this.input.value.trim();
     if (!text && !this.images.length) return;
+    const cmd = /^\/([\w:-]+)(?:\s+([\s\S]*))?$/.exec(text);
+    if (cmd && this.opts.slash?.(cmd[1], (cmd[2] ?? '').trim())) {
+      this.input.value = '';
+      this.closeMenu();
+      return;
+    }
     const parts: string[] = [];
     const labels: string[] = [];
     const c = this.shareEditor ? this.opts.editorContext() : null;
@@ -313,9 +387,12 @@ export class Composer {
       const q = slash[1].toLowerCase();
       const items = this.commands
         .filter((c) => c.toLowerCase().includes(q))
-        .sort((a, b) => Number(!a.toLowerCase().startsWith(q)) - Number(!b.toLowerCase().startsWith(q)))
-        .slice(0, 30)
-        .map((c) => ({ label: `/${c}`, insert: `/${c} ` }));
+        // prefix matches, then the everyday commands, then your own, then plugin skills (ns:name)
+        .map((c) => [c, (c.toLowerCase().startsWith(q) ? 0 : 4) + (c in COMMAND_HELP ? 0 : c.includes(':') ? 2 : 1)] as const)
+        .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
+        .map(([c]) => c)
+        .slice(0, 40)
+        .map((c) => ({ label: `/${c}`, detail: COMMAND_HELP[c], insert: `/${c} ` }));
       return this.showMenu(items, 0);
     }
     const at = /(^|\s)@([^\s@]*)$/.exec(before);

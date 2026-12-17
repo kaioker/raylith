@@ -309,6 +309,9 @@ fn connect_local(root: String, window: tauri::Window, sessions: State<Sessions>)
         root = format!("{home}{rest}");
     }
     let mut cmd = Command::new(local_daemon());
+    // relative folders ("Desktop/") are relative to home, as the folder picker lists them
+    // and as over ssh; an app opened from Finder or Explorer otherwise starts in /
+    cmd.current_dir(ssh_config::home());
     cmd.args(["-root", &root, "-listen", "127.0.0.1:0", "-exit-on-stdin-close"]);
     let r = spawn_and_wait(cmd, &session)?;
     Ok(Target { url: format!("ws://{}/ws", r.addr), token: r.token, root: r.root })
@@ -434,6 +437,20 @@ async fn new_window(app: AppHandle, window: tauri::Window, open: Option<String>)
     Ok(())
 }
 
+/// Drops this window's connection (tunnel, or the local daemon), so the window
+/// can go back to the connect screen. A remote raylithd and its Claude keep running.
+#[tauri::command]
+fn disconnect(window: tauri::Window, sessions: State<Sessions>) {
+    sessions.close(window.label());
+}
+
+/// This build's version (vYY.WW.NN without the v), or "dev" for a build not
+/// made by scripts/build.mjs.
+#[tauri::command]
+fn app_version() -> &'static str {
+    option_env!("RAYLITH_VERSION").unwrap_or("dev")
+}
+
 /// What `new_window` was asked to open in this window, once.
 #[tauri::command]
 fn take_open(window: tauri::Window, pending: State<PendingOpen>) -> Option<String> {
@@ -454,7 +471,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs, ssh_config_file, new_window, take_open, askpass::ssh_prompt_reply])
+        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs, ssh_config_file, new_window, take_open, app_version, disconnect, askpass::ssh_prompt_reply])
         .on_window_event(|window, event| {
             // a closed window drops its tunnel (the daemon and Claude keep running)
             if let tauri::WindowEvent::Destroyed = event {

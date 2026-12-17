@@ -1,5 +1,6 @@
 import { h } from './util';
 import { newWindow, newWindowButton, newWindowKeys, takeOpen, wantsNewWindow } from './windows';
+import { versionLabel } from './version';
 
 export interface Target {
   url: string; // ws://127.0.0.1:PORT/ws
@@ -520,7 +521,7 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
         h(
           'header',
           { class: 'topbar nav-top', 'data-tauri-drag-region': '' },
-          h('div', { class: 'brand', 'data-tauri-drag-region': '' }, 'Raylith Editor'),
+          h('div', { class: 'brand', 'data-tauri-drag-region': '' }, 'Raylith Editor', versionLabel()),
           h('span', { class: 'spacer', 'data-tauri-drag-region': '' }),
           isTauri ? newWindowButton() : null,
         ),

@@ -5,10 +5,12 @@ import { chooseTarget } from './connect';
 import { Editors } from './editor';
 import { inspect } from './inspect';
 import { Rpc } from './rpc';
-import type { Terminal } from '@xterm/xterm';
 import { installSshPrompts } from './sshprompt';
-import { installNewWindowShortcut, newWindowButton } from './windows';
-import { startTerminal } from './terminal';
+import { disconnectButton, installNewWindowShortcut, newWindowButton } from './windows';
+import { versionLabel } from './version';
+import { type Shell, startTerminal } from './terminal';
+import { ClaudeHost } from './claude';
+import { StatusBar } from './statusbar';
 import { Tree } from './tree';
 import { debounce, h, splitter } from './util';
 
@@ -18,6 +20,7 @@ if ('__TAURI_INTERNALS__' in window && /Mac/.test(navigator.platform)) document.
 void installSshPrompts();
 installNewWindowShortcut();
 const app = document.getElementById('root')!;
+const isTauri = '__TAURI_INTERNALS__' in window;
 
 async function main() {
   let rpc: Rpc;
@@ -32,6 +35,7 @@ async function main() {
     }
   }
   const info = await rpc.call<{ root: string; os: string; hostname: string }>('info');
+  let leaving = false; // disconnecting on purpose: no unsaved-changes prompt on reload
   document.title = `${info.hostname}: ${info.root} · Raylith Editor`;
 
   // ---- layout ------------------------------------------------------------
@@ -57,19 +61,25 @@ async function main() {
   const topbar = h(
     'header',
     { class: 'topbar nav-top', 'data-tauri-drag-region': '' },
-    h('div', { class: 'brand', 'data-tauri-drag-region': '' }, 'Raylith Editor'),
+    h('div', { class: 'brand', 'data-tauri-drag-region': '' }, 'Raylith Editor', versionLabel()),
     h('span', { class: 'top-label', title: info.root, 'data-tauri-drag-region': '' }, `${info.hostname} · ${info.root}`),
     h('span', { class: 'spacer', 'data-tauri-drag-region': '' }),
+    isTauri ? disconnectButton(() => editors.hasUnsaved(), () => (leaving = true)) : null,
     newWindowButton(),
     h('span', { class: 'conn-dot', 'data-tauri-drag-region': '' }, info.os),
   );
-  app.replaceChildren(h('div', { class: 'app' }, topbar, shell), lost);
+  const claude = new ClaudeHost(rpc);
+  const statusbar = new StatusBar(rpc, claude, info.hostname, () => editors.showClaude());
+  app.replaceChildren(h('div', { class: 'app' }, topbar, shell, statusbar.el), lost);
 
   // resizable panes
   const css = document.documentElement.style;
   let w0 = 0;
   splitter(v1, () => (w0 = sidebar.offsetWidth), (dx) => css.setProperty('--side-w', `${Math.max(140, w0 + dx)}px`));
   splitter(hSplit, () => (w0 = termBox.offsetHeight), (_dx, dy) => css.setProperty('--term-h', `${Math.max(60, w0 - dy)}px`));
+
+  const shellReady = startTerminal(rpc, termEl);
+  shellReady.catch(() => {}); // reported below
 
   // ---- components --------------------------------------------------------
   const editors = new Editors(rpc, tabsEl, editorEl, diffEl, agentEl);
@@ -86,7 +96,10 @@ async function main() {
     error: (msg) => alert(msg),
   });
   const changes = new Changes(rpc, changesEl, (p) => editors.showDiff(p));
-  changes.onCount = (n) => (changesTab.textContent = n ? `Changes (${n})` : 'Changes');
+  changes.onCount = (n) => {
+    changesTab.textContent = n ? `Changes (${n})` : 'Changes';
+    statusbar.setChanges(n);
+  };
 
   const showSide = (which: 'files' | 'changes') => {
     filesTab.classList.toggle('active', which === 'files');
@@ -117,7 +130,16 @@ async function main() {
     review: (r) => editors.review(r),
     closeReview: (id) => editors.closeReview(id),
     onState: (state) => editors.setClaudeState(state),
+    claude,
+    hostName: info.hostname,
+    runInTerminal: async (cmd) => {
+      termBox.hidden = hSplit.hidden = false;
+      const sh = await shellReady;
+      await sh.run(cmd);
+    },
+    onSummary: (s) => statusbar.setAgents(s),
   });
+  void claude.start();
   editors.onShowClaude = () => agent.focus();
   editors.onNewClaude = () => agent.newConversation();
   // the connect screen's gear: open ~/.ssh/config (plain text) right away
@@ -130,19 +152,23 @@ async function main() {
     refreshChanges();
   });
 
-  rpc.onClose = () => (lost.hidden = false);
+  rpc.onClose = () => {
+    lost.hidden = false;
+    statusbar.setConnected(false);
+  };
   window.addEventListener('beforeunload', (e) => {
-    if (editors.hasUnsaved()) e.preventDefault();
+    if (!leaving && editors.hasUnsaved()) e.preventDefault();
   });
 
   // keyboard: Ctrl/Cmd+L shows Claude, bringing along the tree's selection or
   // selected terminal output; Ctrl+` toggles the terminal
-  let term: Terminal | null = null;
+  let sh: Shell | null = null;
   window.addEventListener('keydown', (e) => {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'l') {
       e.preventDefault();
       const files = tree.hasFocus() ? tree.selection() : [];
+      const term = sh?.term;
       const out = termEl.contains(document.activeElement) && term?.hasSelection() ? term.getSelection() : '';
       editors.showClaude();
       if (files.length) agent.mention(files);
@@ -157,7 +183,7 @@ async function main() {
     }
   });
 
-  startTerminal(rpc, termEl).then((t) => (term = t)).catch((e) => termEl.append(h('div', { class: 'tree-error' }, `terminal: ${e}`)));
+  shellReady.then((s) => (sh = s)).catch((e) => termEl.append(h('div', { class: 'tree-error' }, `terminal: ${e}`)));
   editors.showClaude(); // Claude is the tab you start on
 }
 

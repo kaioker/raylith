@@ -51,6 +51,8 @@ type Agents struct {
 
 	mu       sync.Mutex
 	sessions map[string]*Session
+
+	info claudeInfo // usage, limits and commands (claude.go)
 }
 
 type Session struct {
@@ -443,6 +445,9 @@ func (s *Session) onLine(cmd *exec.Cmd, line []byte) {
 	if err := json.Unmarshal(line, &head); err != nil {
 		log.Printf("claude: non-JSON output: %.200s", line)
 		return
+	}
+	if head.Type == "rate_limit_event" { // plan limits: for every window's status bar (no lock held)
+		s.a.noteLimits(line)
 	}
 	statusChanged := false
 	var paired *UserMsg

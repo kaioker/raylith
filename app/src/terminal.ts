@@ -4,8 +4,14 @@ import '@xterm/xterm/css/xterm.css';
 import type { Rpc } from './rpc';
 import { b64ToBytes, bytesToB64 } from './util';
 
+export interface Shell {
+  term: Terminal;
+  /** Types a command into the shell and presses Enter (starting a shell if needed). */
+  run(cmd: string): Promise<void>;
+}
+
 /** A real shell on the host (bash/zsh, or PowerShell on Windows) via the daemon's PTY. */
-export async function startTerminal(rpc: Rpc, el: HTMLElement) {
+export async function startTerminal(rpc: Rpc, el: HTMLElement): Promise<Shell> {
   const term = new Terminal({
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
     fontSize: 13,
@@ -48,5 +54,15 @@ export async function startTerminal(rpc: Rpc, el: HTMLElement) {
   }).observe(el);
 
   await open();
-  return term;
+  return {
+    term,
+    run: async (cmd) => {
+      if (!id) {
+        term.reset();
+        await open();
+      }
+      term.focus();
+      await rpc.call('term.input', { id, data: bytesToB64(enc.encode(cmd + '\r')) });
+    },
+  };
 }

@@ -50,3 +50,20 @@ export function newWindowButton(): HTMLElement {
 
 /** True for a Cmd-click (Ctrl-click off the Mac): open in a new window. */
 export const wantsNewWindow = (e: MouseEvent) => (isMac ? e.metaKey : e.ctrlKey);
+
+/** Top bar button: disconnect this window and go back to the connect screen. */
+export function disconnectButton(hasUnsaved: () => boolean, leaving: () => void): HTMLElement {
+  return h('button', {
+    class: 'icon-btn top-btn',
+    title: 'Disconnect (back to hosts)',
+    onclick: async () => {
+      if (hasUnsaved() && !confirm('Some files have unsaved changes. Disconnect anyway?')) return;
+      leaving();
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('disconnect').catch(() => {});
+      location.reload(); // starts at the connect screen
+    },
+    innerHTML:
+      '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" d="M6.5 4.5H3.5v8h3M10 5.5l3 3-3 3M13 8.5H6.5"/></svg>',
+  });
+}

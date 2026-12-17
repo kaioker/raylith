@@ -1,5 +1,7 @@
 import type { Rpc } from './rpc';
 import { h } from './util';
+import { type ClaudeHost, setupCard } from './claude';
+import type { AgentSummary } from './statusbar';
 import { Composer, type Outgoing } from './composer';
 
 // The Claude pane: several conversations ("sessions") at once, each its own
@@ -62,6 +64,10 @@ interface Hooks {
   review: (r: Review) => void;
   closeReview: (id: string) => void;
   onState: (state: 'waiting' | 'busy' | 'idle') => void; // for the Claude tab
+  claude: ClaudeHost; // Claude Code on this host: install, login, usage, commands
+  hostName: string;
+  runInTerminal: (cmd: string) => Promise<void>;
+  onSummary: (s: AgentSummary) => void; // for the status bar
 }
 
 const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
@@ -105,6 +111,7 @@ export class AgentPane {
   private lastText = ''; // last assistant text block, so an error result doesn't repeat it
   private replaying = false;
   private openSeq = 0;
+  private sawInit = false; // a conversation told us its commands (they win over the probe's)
 
   constructor(private rpc: Rpc, root: HTMLElement, private hooks: Hooks) {
     this.statusEl = h('span', { class: 'agent-status' }, '');
@@ -131,10 +138,19 @@ export class AgentPane {
       send: (out) => this.send(out),
       setMode: (mode) => this.configure({ mode }),
       setModel: (model) => this.configure({ model }),
+      slash: (name, args) => this.slash(name, args),
     });
+    // the / menu works before the first message: the host's commands come from a probe
+    const probeCommands = () => {
+      const p = hooks.claude.probe;
+      if (p && !this.sawInit) this.composer.setCommands(p.commands, p.termCommands);
+    };
+    hooks.claude.onChange(probeCommands);
+    this.composer.setCommands([]);
     root.append(
       h('div', { class: 'pane-header agent-header' }, sessionBtn, this.statusEl, h('span', { class: 'spacer' }), this.meter, this.stopBtn, newBtn),
       this.menu,
+      setupCard(hooks.claude, hooks.hostName, hooks.runInTerminal),
       this.log,
       this.composer.el,
     );
@@ -303,6 +319,11 @@ export class AgentPane {
     }
     this.composer.setSession(s ?? null);
     const all = [...this.sessions.values()];
+    this.hooks.onSummary({
+      current: s ?? null,
+      working: all.filter((o) => o.busy && !o.waiting).length,
+      waiting: all.filter((o) => o.waiting).length,
+    });
     this.hooks.onState(all.some((o) => o.waiting) ? 'waiting' : all.some((o) => o.busy) ? 'busy' : 'idle');
   }
 
@@ -367,6 +388,67 @@ export class AgentPane {
     } catch (e) {
       this.append(h('div', { class: 'msg error' }, `Couldn't change that: ${(e as Error).message}`));
     }
+  }
+
+  // ---- commands Raylith handles itself -----------------------------------
+
+  /** /clear, /resume, /model, ... : true when handled here (the rest go to Claude). */
+  private slash(name: string, args: string): boolean {
+    const st = this.hooks.claude.status;
+    const claudeCmd = (sub: string) => (st?.loginCmd ? st.loginCmd.replace(/ auth login --claudeai$/, ' ' + sub) : null);
+    switch (name) {
+      case 'clear':
+        this.newConversation();
+        return true;
+      case 'resume':
+        this.menu.hidden = false;
+        void this.renderMenu(true);
+        return true;
+      case 'plan':
+        this.composer.choose({ mode: 'plan' });
+        this.note('Plan mode: Claude plans first and asks before changing anything.');
+        return true;
+      case 'model': {
+        if (!args) {
+          this.composer.focusModel();
+          return true;
+        }
+        const want = args.toLowerCase();
+        const hit = MODELS.find(([v, l]) => v === want || l.toLowerCase() === want || (want === 'default' && v === ''));
+        if (!hit) {
+          this.note(`Unknown model "${args}". Try: ${MODELS.map(([v]) => v || 'default').join(', ')}.`);
+          return true;
+        }
+        this.composer.choose({ model: hit[0] });
+        this.note(`Model: ${hit[1]}`);
+        return true;
+      }
+      case 'help': {
+        const rows = this.composer.commandList();
+        this.append(h('div', { class: 'msg help' },
+          h('b', {}, 'Commands'),
+          h('div', { class: 'help-list' }, ...rows.map(([c, d]) => h('div', { class: 'help-row' }, h('code', {}, `/${c}`), h('span', {}, d || 'custom command or skill')))),
+          h('small', {}, 'Type / in the message box to pick one. Your own commands (.claude/commands) and skills are listed too.')));
+        return true;
+      }
+      case 'login': {
+        const cmd = st?.loginCmd;
+        if (!cmd) this.note("Claude Code isn't installed on this host yet: use the Install button above.");
+        else void this.hooks.runInTerminal(cmd);
+        return true;
+      }
+      case 'doctor': {
+        const cmd = claudeCmd('doctor');
+        if (!cmd) this.note("Claude Code isn't installed on this host yet.");
+        else void this.hooks.runInTerminal(cmd);
+        return true;
+      }
+    }
+    if (this.hooks.claude.probe?.termCommands.includes(name)) {
+      this.note(`/${name} only works in Claude Code's own terminal screen: run claude in the terminal below for it.`);
+      return true;
+    }
+    return false;
   }
 
   // ---- sending -----------------------------------------------------------
@@ -513,7 +595,10 @@ export class AgentPane {
           const banner = `Claude Code ${m.claude_code_version ?? ''} · ${m.model ?? ''}`;
           if (banner !== this.banner) this.note(banner); // only when it changes (new session or model)
           this.banner = banner;
-          if (Array.isArray(m.slash_commands)) this.composer.setCommands(m.slash_commands);
+          if (Array.isArray(m.slash_commands)) {
+            this.sawInit = true;
+            this.composer.setCommands(m.slash_commands, Array.isArray(m.terminal_slash_commands) ? m.terminal_slash_commands : []);
+          }
         }
         break;
 
@@ -585,7 +670,10 @@ export class AgentPane {
         } else {
           this.append(h('div', { class: 'turn-end' }, `done${secs ? ` · ${secs}s` : ''}`));
         }
-        if (!this.replaying) this.hooks.onTurnEnd();
+        if (!this.replaying) {
+          this.hooks.onTurnEnd();
+          void this.hooks.claude.refreshProbe(true); // usage moved
+        }
         break;
       }
     }

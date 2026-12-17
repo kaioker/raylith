@@ -89,6 +89,7 @@ func NewServer(root, token string, ac AgentConfig) *Server {
 	registerTerm(s)
 	registerGit(s)
 	registerAgent(s)
+	registerClaude(s)
 	return s
 }
 

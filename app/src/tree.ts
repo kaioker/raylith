@@ -225,12 +225,6 @@ export class Tree {
     });
   }
 
-  /** Opens a file from a click, leaving keyboard focus in the explorer
-   *  (arrow keys, F2, Delete) or in a rename box a double-click opened. */
-  private openKeepFocus(path: string) {
-    return this.hooks.open(path, false);
-  }
-
   private async rename(path: string) {
     const row = this.row(path);
     if (!row) return;
@@ -303,12 +297,10 @@ export class Tree {
     for (const e of entries) {
       const pad = { style: `padding-left:${8 + depth * 12}px` };
       if (!e.dir) {
-        const row = h('div', { class: 'tree-row file', ...pad, title: `${e.path}\nDouble-click to rename` }, fileIcon(e.name), h('span', { class: 'tree-name' }, e.name));
+        const row = h('div', { class: 'tree-row file', ...pad, title: `${e.path}\nEnter to open · double-click to rename` }, fileIcon(e.name), h('span', { class: 'tree-name' }, e.name));
         row.dataset.path = e.path;
-        // a plain click opens the file; Shift/Cmd only select; double-click renames
-        row.addEventListener('click', (ev) => {
-          if (this.click(ev, e.path)) void this.openKeepFocus(e.path);
-        });
+        // a click only selects (Enter or right-click > Open opens); double-click renames
+        row.addEventListener('click', (ev) => void this.click(ev, e.path));
         row.addEventListener('dblclick', (ev) => {
           if (!(ev.shiftKey || ev.metaKey || ev.ctrlKey)) void this.rename(e.path);
         });
@@ -320,7 +312,7 @@ export class Tree {
       const isOpen = this.expanded.has(e.path);
       // no caret: the folder icon shows open or closed
       const icon = h('span', { class: 'icon-slot' }, folderIcon(isOpen));
-      const row = h('div', { class: 'tree-row dir', ...pad, title: e.path }, icon, h('span', { class: 'tree-name' }, e.name));
+      const row = h('div', { class: 'tree-row dir', ...pad, title: `${e.path}\nDouble-click to rename` }, icon, h('span', { class: 'tree-name' }, e.name));
       row.dataset.path = e.path;
       const toggle = () => {
         if (this.expanded.has(e.path)) {
@@ -333,9 +325,15 @@ export class Tree {
           this.renderDir(e.path, children, depth + 1);
         }
       };
-      // a plain click selects the folder and opens or closes it; Shift/Cmd only select
+      // a plain click selects the folder and opens or closes it; Shift/Cmd only
+      // select; double-click renames (and undoes its first click's toggle)
       row.addEventListener('click', (ev) => {
-        if (this.click(ev, e.path)) toggle();
+        if (this.click(ev, e.path) && ev.detail < 2) toggle();
+      });
+      row.addEventListener('dblclick', (ev) => {
+        if (ev.shiftKey || ev.metaKey || ev.ctrlKey) return;
+        toggle();
+        void this.rename(e.path);
       });
       row.addEventListener('contextmenu', (ev) => this.onContext(ev, e));
       rows.push(row, children);

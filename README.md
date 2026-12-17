@@ -25,19 +25,22 @@ Raylith Editor (Tauri, macOS / Windows / Linux)
 Claude is the first tab in the editor area and the one you start on; files open in tabs after it. Double-click the empty part of the tab bar for a new file; the first Cmd/Ctrl+S asks for its path in the tab (relative to the project, folders made as needed).
 
 - **Several conversations at once.** Each is its own `claude` process on the host. The title button lists the open ones (a dot shows working or waiting for you, and `+N` counts the others) plus **past conversations** in this folder, read from Claude Code's own session files, which reopen with their messages. **New** starts another without stopping the rest.
-- **Editor context.** The file you last looked at, and your selection in it, go along with your message (the chip above the box; click it to stop sharing). `@` completes files and folders in the project, `/` completes Claude Code's commands, and you can paste or drop images. `Ctrl/Cmd+L` brings the tree's selected files (as `@` mentions) or selected terminal output along.
+- **Editor context.** The file you last looked at, and your selection in it, go along with your message (the chip above the box; click it to stop sharing). `@` completes files and folders in the project, and you can paste or drop images. `Ctrl/Cmd+L` brings the tree's selected files (as `@` mentions) or selected terminal output along.
 - **Edits open as a diff** in "Ask before edits" mode: change the proposed side or undo parts with the arrows, then **Accept** (your version is what gets written) or **Reject**.
 - **Plans and questions.** In Plan mode, Claude's plan arrives as a card: approve and switch to editing automatically or with prompts, or keep planning with feedback. Claude's multiple-choice questions show as buttons.
 - **Rewind.** Hover one of your messages and choose Rewind to restore the code (Claude Code's file checkpoints) and/or the conversation (it forks the session at that point) to before it; the message comes back to the input box.
 - **Thinking.** Claude's thinking streams in while it thinks, then folds to "Thought for Ns" with a one-line preview; click it to read it all. (raylithd asks Claude Code for summarized thinking; without that it arrives empty.)
 - **Mode, model and context.** Pickers under the box change the permission mode and model live; the meter in the header shows how full the context is.
+- **Slash commands.** `/` lists Claude Code's commands for this host (built-ins, your `.claude/commands`, skills and plugins) with a line on what each does, before your first message too. Raylith runs a few itself: `/clear` (new conversation), `/resume` (past ones), `/model opus|sonnet|haiku|default`, `/plan`, `/help`, and `/login` and `/doctor` (in the terminal). The rest, such as `/compact`, `/context`, `/usage`, `/init` and `/code-review`, go to Claude.
+- **Install in one click.** If the host has no Claude Code, the Claude tab offers **Install Claude Code**: it runs Anthropic's installer in the terminal (into your home folder, no sudo), then starts the login with your subscription (`claude auth login --claudeai`) and goes away once you're signed in. A host logged in with an API key gets a warning, because that bills per token.
+- **Status bar.** Along the bottom: the host, git branch and changed files, the conversation's model, mode and context, conversations working or waiting for you, your plan's usage (the fullest limit; click for all of them with reset times), and the Claude Code version and plan. Usage comes from Claude Code's `/usage` (it doesn't call the model or use any of your limit), refreshed after turns and every 5 minutes; limits turn amber at 80% and red at 95%.
 - **One ssh process per session.** It forwards the port and runs the daemon. Closing it stops the daemon, and nothing stays listening.
 - The daemon listens on `127.0.0.1` only and requires a random token per run.
 
 ## Requirements
 
-- On the machine with the code: `git`, `gzip`, and Claude Code (`claude`), logged in once (run `claude` interactively and sign in). Raylith installs `raylithd` itself (see below).
-- On your computer: `ssh` (built into macOS, Linux and Windows 10+) with **key-based auth** to the host. Raylith runs ssh with `BatchMode=yes`, so password prompts fail instead of hanging.
+- On the machine with the code: `git`, `gzip`, and `curl` or `wget`. Raylith installs `raylithd` itself (see below), and Claude Code in one click if it's missing.
+- On your computer: `ssh` (built into macOS, Linux and Windows 10+) to the host. Keys work best; when ssh asks for something (a hardware key touch or PIN, a key passphrase, a password, a new host key) Raylith shows the prompt in its window. Cancel stops that connection attempt. Needs OpenSSH 8.4+ for the prompts.
 - To build: Go 1.22+, Node 20+, Rust (stable) and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
 
 ## Build and run
@@ -47,14 +50,18 @@ cd app
 npm install
 npm run daemon          # builds raylithd: the local sidecar + gzipped builds to install on hosts
 npm run tauri dev       # run the app
-npm run tauri build     # make an installer (.dmg / .msi / .deb / .AppImage)
+npm run build:app       # make an installer (.dmg / .msi / .deb / .AppImage), numbered (below)
 ```
+
+### Version numbers
+
+Same scheme as Reel: **vYY.WW.NN**, the ISO year . ISO week of the year . build number that week. NN goes up on every successful `npm run build:app` (however small the change) and resets to 01 each new week. The last version is kept in `VERSION` at the top of the repo (without the `v`), written only once the build succeeded. The app shows its version next to its name in the top bar; builds made any other way (`npm run tauri dev`, a plain `tauri build`) show `dev`. Installers carry the same number without leading zeros (`26.51.2` for v26.51.02), since their formats need semver.
 
 ### Connecting to a host
 
 Open the app, choose **SSH host**, and pick a host. The list comes from `~/.ssh/config`, with one group per `Include`d file; name a group with a `# Group: Name` line at the top of its file. Then pick the project folder: it autocompletes folders on that host as you type.
 
-On connect, Raylith installs the daemon **inside the project**: connecting to `/srv/site` puts it in `/srv/site/.raylith/raylithd`. It checks `.raylith/version` each time and uploads a new build only when the app's differs (Linux, macOS and FreeBSD on amd64/arm64). `.raylith/` holds a `*` `.gitignore`, so it never shows up as a change, and the file tree hides it. You need write access to the project folder; to use a daemon installed somewhere else instead, fill in **raylithd on the host**.
+On connect, Raylith installs the daemon **inside the project**: connecting to `/srv/site` puts it in `/srv/site/.raylith/raylithd`. It checks `.raylith/version` each time and uploads a new build only when the app's differs (Linux, macOS and FreeBSD on amd64/arm64). `.raylith/` holds a `*` `.gitignore`, so it never shows up as a change, and the file tree hides it. You need write access to the project folder.
 
 ### Disconnecting doesn't stop Claude
 
@@ -73,8 +80,8 @@ cd app && npm run dev
 
 | Path | What |
 |---|---|
-| `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `find.go` (@ file search), `inspect.go` (Inspect, rename, new, trash), `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code sessions), `sessions.go` (rewind, past conversations) |
-| `app/src/` | UI: `agent.ts` (Claude tab), `composer.ts` (message box), `editor.ts` (tabs, Monaco, diffs, edit review), `tree.ts` (explorer and its menu), `icons.ts`, `inspect.ts`, `changes.ts`, `terminal.ts`, `connect.ts`, `styles.css` (Azule theme) |
+| `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `find.go` (@ file search), `inspect.go` (Inspect, rename, new, trash), `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code sessions), `sessions.go` (rewind, past conversations), `claude.go` (install and login state, commands, usage) |
+| `app/src/` | UI: `agent.ts` (Claude tab), `composer.ts` (message box), `editor.ts` (tabs, Monaco, diffs, edit review), `tree.ts` (explorer and its menu), `icons.ts`, `inspect.ts`, `changes.ts`, `terminal.ts`, `connect.ts`, `claude.ts` (install/login card, usage), `statusbar.ts`, `styles.css` (Azule theme) |
 | `app/src-tauri/` | Native shell: `lib.rs` spawns ssh/raylithd and returns the URL + token |
 
 Keys: `Ctrl/Cmd+S` save · `Ctrl/Cmd+L` show Claude (with the tree or terminal selection) · `` Ctrl+` `` toggle terminal · Enter send, Shift+Enter newline. In the tree, a click selects, Shift extends, Cmd/Ctrl adds or removes one, and double-click or Enter opens. Right-click a file or folder for **Inspect** (size, lines, encoding, dates, permissions, symlink target, git status and last commit), Open, Add to Claude, Copy Path, Rename (F2), New File/Folder and Delete (Cmd+Backspace). Delete moves things to `.raylith/trash/<time>/` rather than removing them.

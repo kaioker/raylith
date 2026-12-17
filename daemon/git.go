@@ -81,7 +81,11 @@ func (s *Server) gitStatus(c *Conn, _ json.RawMessage) (any, error) {
 		}
 		changes = append(changes, change{Path: path, Status: st})
 	}
-	return map[string]any{"repo": true, "changes": changes}, nil
+	branch := ""
+	if b, err := s.git("rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+		branch = strings.TrimSpace(string(b)) // "HEAD" when detached
+	}
+	return map[string]any{"repo": true, "changes": changes, "branch": branch}, nil
 }
 
 func (s *Server) gitOriginal(c *Conn, raw json.RawMessage) (any, error) {
