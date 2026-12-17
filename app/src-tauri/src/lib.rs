@@ -3,6 +3,7 @@
 //! bundled sidecar, and hand the WebSocket URL + token to the web UI.
 
 mod askpass;
+mod login_path;
 mod install;
 mod ssh_config;
 
@@ -490,6 +491,7 @@ fn take_open(window: tauri::Window, pending: State<PendingOpen>) -> Option<Strin
 pub fn run() {
     // ssh runs this same binary to ask for a PIN, passphrase or key touch.
     askpass::helper();
+    login_path::adopt(); // ssh/git/claude as in your terminal (security keys need Homebrew's ssh on macOS)
     let mut prompts = askpass::prepare();
     tauri::Builder::default()
         .manage(Sessions::default())

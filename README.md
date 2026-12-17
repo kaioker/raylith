@@ -47,7 +47,7 @@ Claude is the first tab in the editor area and the one you start on; files open 
 ## Requirements
 
 - On the machine with the code: `git`, `gzip`, and `curl` or `wget`. Raylith installs `raylithd` itself (see below), and Claude Code in one click if it's missing.
-- On your computer: `ssh` (built into macOS, Linux and Windows 10+) to the host. Keys work best; when ssh asks for something (a hardware key touch or PIN, a key passphrase, a password, a new host key) Raylith shows the prompt in its window. Cancel stops that connection attempt. Needs OpenSSH 8.4+ for the prompts.
+- On your computer: `ssh` (built into macOS, Linux and Windows 10+) to the host. Keys work best; when ssh asks for something (a hardware key touch or PIN, a key passphrase, a password, a new host key) Raylith shows the prompt in its window. Cancel stops that connection attempt. Needs OpenSSH 8.4+ for the prompts. Raylith runs the same `ssh` your terminal does (it reads your login shell's PATH at startup); on macOS, hardware security keys (`id_ed25519_sk`) need Homebrew's OpenSSH (`brew install openssh`), because the built-in one can't use them and falls back to a password.
 - To build: Go 1.22+, Node 20+, Rust (stable) and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
 
 ## Build and run
