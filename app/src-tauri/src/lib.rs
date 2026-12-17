@@ -185,11 +185,15 @@ fn connect_ssh_blocking(app: &AppHandle, window: &str, host: &str, root: &str) -
     }
     let session = app.state::<Sessions>().get(window);
     let root = if root.is_empty() { "~" } else { root };
+    let cancels = askpass::CANCELS.load(std::sync::atomic::Ordering::Relaxed);
+    let cancelled = |e: String| {
+        if askpass::CANCELS.load(std::sync::atomic::Ordering::Relaxed) != cancels { "Cancelled".to_string() } else { e }
+    };
     // raylithd runs detached, so the tunnel only forwards a port: closing the
     // window or losing the network drops the tunnel, not the daemon or a turn.
-    let i = install::ensure(app, window, host, root)?;
-    let d = install::start_or_reuse(app, window, host, &i)?;
-    let local = forward(host, &d.addr, &session)?;
+    let i = install::ensure(app, window, host, root).map_err(cancelled)?;
+    let d = install::start_or_reuse(app, window, host, &i).map_err(cancelled)?;
+    let local = forward(host, &d.addr, &session).map_err(cancelled)?;
     Ok(Target { url: format!("ws://127.0.0.1:{local}/ws"), token: d.token, root: d.root })
 }
 

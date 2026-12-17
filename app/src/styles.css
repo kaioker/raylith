@@ -146,7 +146,8 @@ button { font: inherit; color: inherit; }
 .split-h { cursor: row-resize; height: 4px; background: var(--bg); }
 
 /* ─── sidebar (nav-side) ─── */
-.sidebar { background: var(--bg); color: var(--ink); display: flex; flex-direction: column; min-height: 0; }
+.sidebar { background: var(--bg); color: var(--ink); display: flex; flex-direction: column; min-height: 0; -webkit-user-select: none; user-select: none; }
+.sidebar input, .sidebar textarea { -webkit-user-select: text; user-select: text; }
 .side-tabs { display: flex; background: var(--surface); }
 .side-tab {
   flex: 1; background: none; border: 0; padding: 9px 0; cursor: pointer;
@@ -169,7 +170,7 @@ button { font: inherit; color: inherit; }
 }
 .tree-row:hover { background: var(--hover); }
 .tree-row.dir { font-weight: 500; }
-.tree-row.selected { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px var(--rim); }
+.tree-row.selected { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .tree:focus { outline: none; }
 .tree:focus .tree-row.selected { background: rgba(0, 135, 130, .32); }
 .caret { display: inline-block; width: 14px; color: var(--ink-disabled); font-size: 10px; }
@@ -196,7 +197,8 @@ button { font: inherit; color: inherit; }
 }
 .tab:hover { background: var(--hover); }
 .tab.active { background: var(--surface); color: var(--ink); border-top-color: var(--accent); }
-.tab.dirty .tab-name::after { content: " ●"; color: var(--accent); }
+.tab.dirty .tab-name { font-style: italic; }
+.tab.dirty .tab-name::after { content: " ●"; color: var(--accent); font-style: normal; }
 .tab.conflict .tab-name::after { content: " ⚠"; color: var(--warning); }
 .tab-close { opacity: .4; padding: 0 4px; }
 .tab-close:hover { opacity: 1; color: var(--danger); }
@@ -395,7 +397,7 @@ button.cchip { cursor: pointer; }
 .ac-item { padding: 5px 10px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ac-item b { color: var(--accent-strong); font-weight: 600; }
 .ac-item:hover { background: var(--hover); }
-.ac-item.active { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.ac-item.active { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .ac-note { padding: 7px 10px; color: var(--ink-2); font: 12px var(--sans); white-space: pre-wrap; }
 
 /* SSH host list: groups come from ~/.ssh/config Include files */
@@ -420,7 +422,7 @@ button.cchip { cursor: pointer; }
   padding: 5px 10px 5px 26px; cursor: pointer;
 }
 .host-row:hover { background: var(--hover); }
-.host-row.selected { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.host-row.selected { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .host-alias { font-size: 14px; color: var(--ink); }
 .host-detail { font: 12px var(--mono); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connect-error:empty { display: none; }
@@ -529,7 +531,7 @@ button.cchip { cursor: pointer; }
 .sshp-input { font: 14px var(--sans); padding: 8px 10px; border: 1px solid var(--border-strong); background: #fff; color: var(--ink); }
 .sshp-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--focus); }
 .sshp-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.sshp-wait { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
+.sshp-wait { flex: 1; display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
 .sshp-pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); animation: sshp-pulse 1.1s ease-in-out infinite; }
 @keyframes sshp-pulse { 50% { opacity: .25; transform: scale(.7); } }
 

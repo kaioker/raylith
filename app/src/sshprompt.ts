@@ -64,7 +64,10 @@ function render(p: Prompt, reply: (p: Prompt, answer: string | null) => void): H
   let body: HTMLElement;
   if (p.kind === 'none') {
     // ssh closes this itself once the key was touched
-    body = h('div', { class: 'sshp-wait' }, h('span', { class: 'sshp-pulse' }), 'Waiting for the key…');
+    body = h('div', { class: 'sshp-actions' },
+      h('div', { class: 'sshp-wait' }, h('span', { class: 'sshp-pulse' }), 'Waiting for the key…'),
+      // Cancel stops this connection attempt
+      h('button', { class: 'btn', type: 'button', onclick: () => reply(p, null) }, 'Cancel'));
   } else if (p.kind === 'confirm' || /\(yes\/no/i.test(p.prompt)) {
     body = h('div', { class: 'sshp-actions' },
       h('button', { class: 'btn', onclick: () => reply(p, 'no') }, 'No'),

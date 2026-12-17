@@ -79,7 +79,7 @@ async function main() {
   };
   const tree = new Tree(rpc, treeEl, {
     root: info.root,
-    open: (p) => editors.open(p),
+    open: (p, focus) => editors.open(p, undefined, focus),
     inspect: (p) => inspect(rpc, p, { open: (q) => editors.open(q), mention }),
     mention,
     moved: (from, to) => editors.moved(from, to),

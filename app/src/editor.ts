@@ -315,6 +315,17 @@ export class Editors {
         },
       }, '×'),
     );
+    // right-click a tab to close it (or the others)
+    file.tab.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation(); // not the tab bar's New Claude / New Document menu
+      const others = [...this.files.keys()].filter((p) => p !== file.path);
+      showMenu(e, [
+        { label: 'Close', run: () => this.close(file.path) },
+        others.length ? { label: 'Close Others', run: () => others.forEach((p) => this.close(p)) } : null,
+        others.length ? { label: 'Close All', run: () => [...others, file.path].forEach((p) => this.close(p)) } : null,
+      ]);
+    });
     this.nameTab(file);
     model.onDidChangeContent(() => this.updateTab(file));
     this.files.set(path, file);
@@ -357,7 +368,8 @@ export class Editors {
     this.contextChanged();
   }
 
-  async open(path: string, line?: number) {
+  /** `focus: false` leaves keyboard focus where it is (opened from an explorer click). */
+  async open(path: string, line?: number, focus = true) {
     const f = await this.load(path);
     if (!f) return;
     this.leaveReview();
@@ -371,7 +383,7 @@ export class Editors {
       this.editor.revealLineInCenter(line);
       this.editor.setPosition({ lineNumber: line, column: 1 });
     }
-    this.editor.focus();
+    if (focus) this.editor.focus();
   }
 
   /** Side-by-side diff of HEAD vs the working file (edits on the right are real edits). */

@@ -23,10 +23,10 @@ use tauri::{AppHandle, Emitter};
 
 const ENV: &str = "RAYLITH_ASKPASS"; // "127.0.0.1:port token"
 
-static PENDING: OnceLock<Mutex<HashMap<u64, Sender<Option<String>>>>> = OnceLock::new();
+static PENDING: OnceLock<Mutex<HashMap<u64, Sender<Reply>>>> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-fn pending() -> &'static Mutex<HashMap<u64, Sender<Option<String>>>> {
+fn pending() -> &'static Mutex<HashMap<u64, Sender<Reply>>> {
     PENDING.get_or_init(Default::default)
 }
 
@@ -50,7 +50,13 @@ pub fn helper() -> bool {
         writeln!(s, "{msg}").ok()?;
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).ok()?;
-        // "+answer" = OK, anything else (or a closed socket) = cancelled
+        // "-" = the user pressed Cancel: stop the ssh that asked, or it would
+        // ask again (three tries by default) and spend PIN or password attempts
+        if line.starts_with('-') {
+            stop_parent();
+            return None;
+        }
+        // "+answer" = OK, anything else (or a closed socket) = no answer
         let answer = line.strip_suffix('\n').unwrap_or(&line).strip_prefix('+')?;
         print!("{answer}\n");
         Some(0)
@@ -58,6 +64,32 @@ pub fn helper() -> bool {
     .unwrap_or(1);
     std::process::exit(code);
 }
+
+/// Ends the ssh that ran this helper (our parent process).
+fn stop_parent() {
+    #[cfg(unix)]
+    {
+        let ppid = std::os::unix::process::parent_id();
+        if ppid > 1 {
+            let _ = std::process::Command::new("kill").args(["-TERM", &ppid.to_string()]).status();
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let me = std::process::id();
+        let ps = format!(
+            "Stop-Process -Force -Id (Get-CimInstance Win32_Process -Filter 'ProcessId={me}').ParentProcessId"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status();
+    }
+}
+
+/// Times the user pressed Cancel; a connect that fails after one says "Cancelled".
+pub static CANCELS: AtomicU64 = AtomicU64::new(0);
 
 /// Opens the prompt listener and points every later ssh at the helper. Call
 /// first thing in `run`, before any other thread exists (it sets env vars).
@@ -108,7 +140,7 @@ fn serve(app: &AppHandle, conn: TcpStream, token: &str) {
     let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
     let answer = loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(a) => break a,
+            Ok(a) => break Some(a),
             Err(RecvTimeoutError::Disconnected) => break None,
             Err(RecvTimeoutError::Timeout) => {
                 let mut b = [0u8; 1];
@@ -122,16 +154,31 @@ fn serve(app: &AppHandle, conn: TcpStream, token: &str) {
     };
     pending().lock().unwrap().remove(&id);
     let _ = app.emit("ssh-prompt-done", id);
-    if let Some(a) = answer {
-        let _ = writeln!(conn, "+{}", a.replace(['\r', '\n'], ""));
+    match answer {
+        Some(Reply::Answer(a)) => {
+            let _ = writeln!(conn, "+{}", a.replace(['\r', '\n'], ""));
+        }
+        Some(Reply::Cancel) => {
+            CANCELS.fetch_add(1, Ordering::Relaxed);
+            let _ = writeln!(conn, "-");
+        }
+        None => {} // ssh already moved on (key touched, helper killed)
     }
+}
+
+enum Reply {
+    Answer(String),
+    Cancel,
 }
 
 /// The window's answer to a prompt: Some(text) for OK, None for Cancel.
 #[tauri::command]
 pub fn ssh_prompt_reply(id: u64, answer: Option<String>) {
     if let Some(tx) = pending().lock().unwrap().remove(&id) {
-        let _ = tx.send(answer);
+        let _ = tx.send(match answer {
+            Some(a) => Reply::Answer(a),
+            None => Reply::Cancel,
+        });
     }
 }
 

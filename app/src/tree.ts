@@ -11,7 +11,8 @@ interface Entry {
 
 export interface TreeHooks {
   root: string; // absolute project path on the host, for Copy Path
-  open(path: string): void;
+  /** focus: false when a click opened it, so focus stays in the explorer. */
+  open(path: string, focus?: boolean): void | Promise<void>;
   inspect(path: string): void;
   mention(paths: string[]): void;
   /** a file or folder moved or went to the trash, so open tabs can follow */
@@ -224,6 +225,12 @@ export class Tree {
     });
   }
 
+  /** Opens a file from a click, leaving keyboard focus in the explorer
+   *  (arrow keys, F2, Delete) or in a rename box a double-click opened. */
+  private openKeepFocus(path: string) {
+    return this.hooks.open(path, false);
+  }
+
   private async rename(path: string) {
     const row = this.row(path);
     if (!row) return;
@@ -296,10 +303,15 @@ export class Tree {
     for (const e of entries) {
       const pad = { style: `padding-left:${8 + depth * 12}px` };
       if (!e.dir) {
-        const row = h('div', { class: 'tree-row file', ...pad, title: `${e.path}\nDouble-click to open` }, fileIcon(e.name), h('span', { class: 'tree-name' }, e.name));
+        const row = h('div', { class: 'tree-row file', ...pad, title: `${e.path}\nDouble-click to rename` }, fileIcon(e.name), h('span', { class: 'tree-name' }, e.name));
         row.dataset.path = e.path;
-        row.addEventListener('click', (ev) => this.click(ev, e.path));
-        row.addEventListener('dblclick', () => this.hooks.open(e.path));
+        // a plain click opens the file; Shift/Cmd only select; double-click renames
+        row.addEventListener('click', (ev) => {
+          if (this.click(ev, e.path)) void this.openKeepFocus(e.path);
+        });
+        row.addEventListener('dblclick', (ev) => {
+          if (!(ev.shiftKey || ev.metaKey || ev.ctrlKey)) void this.rename(e.path);
+        });
         row.addEventListener('contextmenu', (ev) => this.onContext(ev, e));
         rows.push(row);
         continue;
