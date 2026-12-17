@@ -495,3 +495,48 @@ button.cchip { cursor: pointer; }
 .inspect-mono { font: 12px var(--mono); background: var(--active); padding: 1px 5px; word-break: break-all; }
 .inspect-actions { display: flex; gap: 8px; align-items: center; padding-top: 4px; }
 .inspect-actions .spacer { flex: 1; }
+
+/* Host list: This computer first, then ~/.ssh/config; each host's past folders nested under it */
+.hosts { max-height: 520px; }
+.hosts-title { display: flex; align-items: center; justify-content: space-between; }
+.hosts-title > span { letter-spacing: .06em; text-transform: uppercase; font-weight: 600; }
+.gear { background: none; border: 0; padding: 2px; cursor: pointer; color: var(--ink-disabled); display: inline-flex; }
+.gear:hover { color: var(--accent); }
+.host-group .gear { visibility: hidden; margin-left: 4px; }
+.host-group:hover .gear { visibility: visible; }
+.host-row.local { padding-left: 10px; border-bottom: 1px solid var(--border); }
+.mount-row {
+  display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name x" "path x";
+  padding: 3px 6px 3px 40px; cursor: pointer; outline: none;
+}
+.mount-row.local { padding-left: 24px; }
+.mount-row:hover, .mount-row:focus-visible { background: var(--hover); }
+.mount-name { grid-area: name; font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mount-name::before { content: "▪ "; color: var(--accent); }
+.mount-path { grid-area: path; font: 11px var(--mono); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mount-forget {
+  grid-area: x; align-self: center; background: none; border: 0; cursor: pointer;
+  color: var(--ink-disabled); font-size: 16px; line-height: 1; padding: 2px 6px; visibility: hidden;
+}
+.mount-row:hover .mount-forget, .mount-row:focus-within .mount-forget { visibility: visible; }
+.mount-forget:hover { color: var(--danger); }
+
+/* ssh prompts (security key touch/PIN, passphrase, password, host key) */
+.sshp-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); display: grid; place-items: center; z-index: 100; }
+.sshp { width: 440px; max-width: calc(100vw - 40px); background: var(--surface); box-shadow: var(--shadow); padding: 20px 22px; display: flex; flex-direction: column; gap: 12px; border-top: 3px solid var(--accent); }
+.sshp-title { font-size: 16px; font-weight: 600; color: var(--ink); }
+.sshp-text { margin: 0; font: 12px/1.5 var(--mono); color: var(--ink-2); white-space: pre-wrap; word-break: break-word; max-height: 200px; overflow: auto; }
+.sshp-form { display: flex; flex-direction: column; gap: 12px; }
+.sshp-input { font: 14px var(--sans); padding: 8px 10px; border: 1px solid var(--border-strong); background: #fff; color: var(--ink); }
+.sshp-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--focus); }
+.sshp-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.sshp-wait { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
+.sshp-pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); animation: sshp-pulse 1.1s ease-in-out infinite; }
+@keyframes sshp-pulse { 50% { opacity: .25; transform: scale(.7); } }
+
+/* Native window: on macOS the title bar is hidden and the top bar takes its
+   place (traffic lights sit on it), so leave room for them and let it drag. */
+.mac-titlebar .topbar { padding-left: 86px; -webkit-user-select: none; user-select: none; }
+.ac-use { display: flex; gap: 10px; align-items: baseline; border-bottom: 1px solid var(--border); }
+.ac-use-label { font: 600 13px var(--sans); color: var(--accent-strong); }
+.ac-use-path { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }

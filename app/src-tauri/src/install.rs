@@ -37,14 +37,21 @@ pub struct Running {
     pub root: String,
 }
 
-/// ssh for short commands. Shares one connection per host (kept for two
-/// minutes) so listing folders and installing don't redo the handshake.
+/// Where the shared connection's control socket lives (unix only).
+#[cfg(unix)]
+pub const CONTROL_PATH: &str = "ControlPath=/tmp/raylith-%C";
+
+/// ssh for short commands. Shares one connection per host, so listing folders,
+/// installing and the port forward (see `forward` in lib.rs) all ride on a
+/// single login: one security-key touch, one PIN, one password per host.
+/// Prompts reach the window through SSH_ASKPASS (askpass.rs), not BatchMode.
 pub fn ssh_shared(host: &str) -> Command {
     let mut cmd = Command::new("ssh");
-    cmd.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
+    cmd.args(["-T", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
     // Windows' OpenSSH has no connection sharing; it reconnects each time.
+    // The master stays while the tunnel carries a connection, then 10 minutes.
     #[cfg(unix)]
-    cmd.args(["-o", "ControlMaster=auto", "-o", "ControlPath=/tmp/raylith-%C", "-o", "ControlPersist=120"]);
+    cmd.args(["-o", "ControlMaster=auto", "-o", CONTROL_PATH, "-o", "ControlPersist=600"]);
     cmd.arg(host);
     crate::no_window(&mut cmd);
     cmd

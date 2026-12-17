@@ -1,5 +1,6 @@
 import { fileIcon, folderIcon } from './icons';
 import type { Rpc } from './rpc';
+import { showMenu, type MenuItem } from './menu';
 import { basename, dirname, h } from './util';
 
 interface Entry {
@@ -27,7 +28,6 @@ export class Tree {
   private expanded = new Map<string, HTMLElement>(); // folder path -> its children container
   private selected = new Set<string>();
   private anchor: string | null = null; // where a Shift-click range starts
-  private menu: HTMLElement | null = null;
 
   constructor(private rpc: Rpc, private el: HTMLElement, private hooks: TreeHooks) {
     const rootBox = h('div');
@@ -70,8 +70,17 @@ export class Tree {
     return this.rows().find((r) => r.dataset.path === path);
   }
 
+  /** Called whenever the selection changes (the composer shares it with Claude). */
+  onSelection: () => void = () => {};
+  private lastSel = '';
+
   private paint() {
     for (const r of this.rows()) r.classList.toggle('selected', this.selected.has(r.dataset.path!));
+    const now = [...this.selected].sort().join('\0');
+    if (now !== this.lastSel) {
+      this.lastSel = now;
+      this.onSelection();
+    }
   }
 
   /** Updates the selection; true for a plain click. */
@@ -182,56 +191,7 @@ export class Tree {
   }
 
   private showMenu(e: MouseEvent, items: (MenuItem | null)[]) {
-    this.closeMenu();
-    const menu = h('div', { class: 'ctx-menu', role: 'menu' });
-    for (const it of items) {
-      if (!it) {
-        menu.append(h('div', { class: 'ctx-sep' }));
-        continue;
-      }
-      const label = h('span', { class: 'ctx-label' }, it.label);
-      const btn = h('button', { class: `ctx-item${it.danger ? ' danger' : ''}`, role: 'menuitem' }, label, it.keys ? h('span', { class: 'ctx-keys' }, it.keys) : null);
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        // a destructive item asks once more, in place
-        if (it.confirm && !btn.classList.contains('armed')) {
-          btn.classList.add('armed');
-          label.textContent = `${it.confirm}?`;
-          return;
-        }
-        this.closeMenu();
-        it.run();
-      });
-      menu.append(btn);
-    }
-    document.body.append(menu);
-    const r = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(4, Math.min(e.clientX, window.innerWidth - r.width - 4))}px`;
-    menu.style.top = `${Math.max(4, Math.min(e.clientY, window.innerHeight - r.height - 4))}px`;
-    this.menu = menu;
-    const away = (ev: Event) => {
-      if (ev instanceof KeyboardEvent ? ev.key === 'Escape' : !menu.contains(ev.target as Node)) this.closeMenu();
-    };
-    setTimeout(() => {
-      if (this.menu !== menu) return;
-      window.addEventListener('mousedown', away, true);
-      window.addEventListener('keydown', away, true);
-      window.addEventListener('blur', away);
-    });
-    this.menuOff = () => {
-      window.removeEventListener('mousedown', away, true);
-      window.removeEventListener('keydown', away, true);
-      window.removeEventListener('blur', away);
-    };
-  }
-
-  private menuOff: (() => void) | null = null;
-
-  private closeMenu() {
-    this.menuOff?.();
-    this.menuOff = null;
-    this.menu?.remove();
-    this.menu = null;
+    showMenu(e, items);
   }
 
   // ---- file operations ----------------------------------------------------
@@ -396,14 +356,6 @@ export class Tree {
       if (box) this.renderDir(d, box, d === '' ? 0 : d.split('/').length);
     }
   }
-}
-
-interface MenuItem {
-  label: string;
-  keys?: string;
-  danger?: boolean;
-  confirm?: string; // asks again with this text before running
-  run: () => void;
 }
 
 export function copy(text: string) {

@@ -5,6 +5,7 @@ export interface Target {
   token: string;
   label: string; // shown in the title bar, also keys saved sessions
   root: string; // absolute project path on the host
+  openFile?: string; // a file to open once connected (relative to root)
 }
 
 const isTauri = '__TAURI_INTERNALS__' in window;
@@ -25,10 +26,11 @@ interface SshGroup {
 /**
  * Autocomplete for a folder path: lists the folders in the part typed so far
  * (via the list_dirs command, on the SSH host or this computer) and filters by
- * the last segment. Arrows move, Tab/Enter go into a folder, Esc closes.
+ * the last segment. Arrows move, Tab/Enter go into a folder, Esc closes. The
+ * first entry, "Use this directory", picks the folder being listed and connects.
  * One listing per folder is cached, so typing more letters costs nothing.
  */
-function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | null | undefined): HTMLElement {
+function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | null | undefined, use: () => void): HTMLElement {
   const menu = h('div', { class: 'ac-menu', hidden: true });
   const wrap = h('div', { class: 'ac' }, input, menu);
   const cache = new Map<string, Promise<string[]>>();
@@ -58,6 +60,20 @@ function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | nul
     if (!items.length) return close();
     menu.replaceChildren(
       ...items.map((name, i) =>
+        i === 0
+          ? h(
+              'div',
+              {
+                class: `ac-item ac-use${i === active ? ' active' : ''}`,
+                onmousedown: (e: Event) => {
+                  e.preventDefault();
+                  accept(0);
+                },
+              },
+              h('span', { class: 'ac-use-label' }, 'Use this directory'),
+              h('span', { class: 'ac-use-path' }, base || '~/'),
+            )
+          :
         h(
           'div',
           {
@@ -100,12 +116,14 @@ function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | nul
     }
     if (mine !== seq || document.activeElement !== input) return;
     const p = partial.toLowerCase();
-    items = names
+    let folders = names
       .filter((n) => n.toLowerCase().startsWith(p) && (p.startsWith('.') || !n.startsWith('.')))
       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }))
       .slice(0, 300);
-    if (items.length === 1 && items[0] === partial) items = []; // already typed in full
-    active = items.length ? 0 : -1;
+    if (folders.length === 1 && folders[0] === partial) folders = []; // already typed in full
+    items = ['', ...folders]; // [0] = "Use this directory"
+    // after a slash the folder itself is the likely pick; while typing a name, the match
+    active = partial && folders.length ? 1 : 0;
     base = dir;
     render(partial);
   };
@@ -114,6 +132,12 @@ function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | nul
     timer = setTimeout(update, 120);
   };
   const accept = (i: number) => {
+    if (i === 0) {
+      input.value = base || '~/';
+      close();
+      use();
+      return;
+    }
     input.value = base + items[i] + '/';
     input.dispatchEvent(new Event('input')); // lists the folder just entered
     input.setSelectionRange(input.value.length, input.value.length);
@@ -140,6 +164,41 @@ function folderAutocomplete(input: HTMLInputElement, hostFor: () => string | nul
   return wrap;
 }
 
+/** A folder connected to before, on a host or this computer ("mount point"). */
+interface Recent {
+  mode: 'ssh' | 'local';
+  host: string; // '' for this computer
+  root: string; // absolute path, as raylithd resolved it
+  at: number; // last connected, ms
+}
+
+const RECENT_KEY = 'raylith.recent';
+
+function loadRecent(): Recent[] {
+  const list: Recent[] = JSON.parse(localStorage.getItem(RECENT_KEY) ?? 'null') ?? [];
+  if (!localStorage.getItem(RECENT_KEY)) {
+    // first run: bring over the one folder remembered per host before this list existed
+    const old: Record<string, string> = JSON.parse(localStorage.getItem('raylith.folders') ?? '{}');
+    for (const [host, root] of Object.entries(old)) if (host && root) list.push({ mode: 'ssh', host, root, at: 0 });
+  }
+  // one entry per folder: /srv/site and /srv/site/ are the same place
+  const out: Recent[] = [];
+  for (const r of list.sort((a, b) => b.at - a.at)) {
+    r.root = trimSlash(r.root);
+    if (!out.some((x) => sameRecent(x, r))) out.push(r);
+  }
+  return out;
+}
+
+// keeps / and C:\\ as they are
+const trimSlash = (p: string) => (p.length <= 1 || /^[A-Za-z]:[\\/]?$/.test(p) ? p : p.replace(/[\\/]+$/, '') || p.slice(0, 1));
+
+function saveRecent(list: Recent[]) {
+  localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+}
+
+const sameRecent = (a: Recent, b: Recent) => a.mode === b.mode && a.host === b.host && a.root === b.root;
+
 const hostDetail = (x: SshHost) =>
   `${x.user ? x.user + '@' : ''}${x.hostname ?? (x.user ? x.alias : '')}${x.port && x.port !== '22' ? ':' + x.port : ''}`;
 
@@ -161,125 +220,225 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
     const field = (label: string, input: HTMLElement, hint?: string) =>
       h('label', { class: 'field' }, h('span', {}, label), input, hint ? h('small', {}, hint) : null);
 
-    const mode = h('select', {}, h('option', { value: 'ssh' }, 'SSH host'), h('option', { value: 'local' }, 'This computer'));
-    mode.value = saved.mode ?? 'ssh';
-    const host = h('input', { placeholder: 'user@devbox  or a Host from ~/.ssh/config', value: saved.host ?? '' });
+    // 'local' = This computer (the first row of the host list), else the Host field
+    let mode: 'ssh' | 'local' = saved.mode === 'local' ? 'local' : 'ssh';
+    const host = h('input', { placeholder: 'user@devbox, a Host from ~/.ssh/config, or pick one', value: mode === 'ssh' ? saved.host ?? '' : '' });
     const folder = h('input', { placeholder: '~/code/myproject', value: saved.folder ?? '' });
-    // Empty = install raylithd into <project>/.raylith on the host (the old default path is migrated)
-    const daemon = h('input', {
-      placeholder: 'automatic: <project folder>/.raylith/raylithd',
-      value: !saved.daemon || saved.daemon === '~/.local/bin/raylithd' ? '' : saved.daemon,
-    });
     const wsUrl = h('input', { placeholder: 'ws://127.0.0.1:PORT/ws', value: saved.wsUrl ?? '' });
     const token = h('input', { placeholder: 'token printed by raylithd' });
-    const sshFields = h('div', {}, field('Host', host), field('raylithd on the host', daemon, 'Leave empty: Raylith installs and updates it in the project'));
     const go = h('button', { class: 'btn primary', type: 'submit' }, 'Connect');
 
-    // ---- SSH host list (Tauri only) -------------------------------------
-    // Like VS Code's Remote-SSH list, grouped by the file each host comes from.
-    // Click picks a host (and the folder last used on it), double-click connects.
+    // ---- host list (Tauri only) ------------------------------------------
+    // This computer first, then ~/.ssh/config grouped by the file each host
+    // comes from (like VS Code's Remote-SSH list). Under every host, the
+    // folders connected to there before: click one to connect, × to forget it.
+    // Click a host to pick it, double-click to connect to its last folder.
     let groups: SshGroup[] = [];
+    let recent = loadRecent();
     const collapsed = new Set<string>(JSON.parse(localStorage.getItem('raylith.collapsedGroups') ?? '[]'));
     const folders: Record<string, string> = JSON.parse(localStorage.getItem('raylith.folders') ?? '{}');
-    const filter = h('input', { class: 'host-filter', placeholder: 'Filter hosts', spellcheck: 'false' });
+    const filter = h('input', { class: 'host-filter', placeholder: 'Filter hosts and folders', spellcheck: 'false' });
     const hostList = h('div', { class: 'host-list' });
-    const hostPanel = h('div', { class: 'hosts', hidden: true }, h('div', { class: 'hosts-head' }, h('span', {}, 'SSH hosts'), filter), hostList);
+    // The gear: open the ssh config in Raylith itself, on this computer.
+    const editConfig = async (file?: string) => {
+      err.textContent = '';
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const c = await invoke<{ root: string; file: string }>('ssh_config_file', { file: file ?? null });
+        const res = await invoke<{ url: string; token: string; root: string }>('connect_local', { root: c.root });
+        window.removeEventListener('focus', loadHosts);
+        resolve({ ...res, label: res.root, openFile: c.file });
+      } catch (e) {
+        err.textContent = String(e);
+      }
+    };
+    const gear = (title: string, file?: string) =>
+      h('button', {
+        type: 'button',
+        class: 'gear',
+        title,
+        innerHTML:
+          '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M9.1 1l.4 1.9c.4.1.8.3 1.1.5l1.7-1 1.3 1.3-1 1.7c.2.3.4.7.5 1.1L15 6.9v1.9l-1.9.4c-.1.4-.3.8-.5 1.1l1 1.7-1.3 1.3-1.7-1c-.3.2-.7.4-1.1.5L9.1 15H7.2l-.4-1.9c-.4-.1-.8-.3-1.1-.5l-1.7 1-1.3-1.3 1-1.7c-.2-.3-.4-.7-.5-1.1L1 8.8V6.9l1.9-.4c.1-.4.3-.8.5-1.1l-1-1.7 1.3-1.3 1.7 1c.3-.2.7-.4 1.1-.5L6.9 1h2.2zM8 5.5a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8z"/></svg>',
+        onclick: (e: Event) => {
+          e.stopPropagation();
+          void editConfig(file);
+        },
+      });
+    const hostPanel = h(
+      'div',
+      { class: 'hosts' },
+      h('div', { class: 'hosts-head' }, h('div', { class: 'hosts-title' }, h('span', {}, 'Hosts'), gear('Edit ~/.ssh/config')), filter),
+      hostList,
+    );
 
-    const pick = (alias: string) => {
+    // The folder belongs to the host: a new host brings its last folder, or none.
+    const key = () => (mode === 'local' ? '' : host.value.trim());
+    let folderHost = key();
+    const hostChanged = () => {
+      const k = key();
+      if (k === folderHost) return;
+      folderHost = k;
+      const last = recent.find((r) => r.mode === mode && r.host === k);
+      folder.value = last?.root ?? (k ? folders[k] : undefined) ?? '';
+    };
+    const pick = (m: 'ssh' | 'local', alias: string) => {
+      mode = m;
       host.value = alias;
-      if (folders[alias]) folder.value = folders[alias];
+      hostChanged();
       renderHosts();
       folder.focus();
     };
-    const visible = () => {
-      const q = filter.value.trim().toLowerCase();
-      return groups
-        .map((g) => ({ g, hosts: g.hosts.filter((x) => !q || [x.alias, x.hostname, x.user].some((v) => v?.toLowerCase().includes(q))) }))
-        .filter((v) => v.hosts.length);
+    const connectTo = (r: Recent) => {
+      mode = r.mode;
+      host.value = r.host;
+      folder.value = r.root;
+      folderHost = key();
+      renderHosts();
+      form.requestSubmit();
     };
+    const forget = (r: Recent) => {
+      recent = recent.filter((x) => !sameRecent(x, r));
+      saveRecent(recent);
+      renderHosts();
+    };
+
+    const mountRows = (m: 'ssh' | 'local', alias: string, q: string) =>
+      recent
+        .filter((r) => r.mode === m && r.host === alias && (!q || r.root.toLowerCase().includes(q) || alias.toLowerCase().includes(q)))
+        .map((r) => {
+          const name = r.root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || r.root;
+          return h(
+            'div',
+            {
+              class: `mount-row${m === 'local' ? ' local' : ''}`,
+              role: 'button',
+              tabindex: '0',
+              title: `Connect to ${alias || 'this computer'}: ${r.root}`,
+              onclick: () => connectTo(r),
+              onkeydown: (e: KeyboardEvent) => {
+                if (e.key === 'Enter') connectTo(r);
+              },
+            },
+            h('span', { class: 'mount-name' }, name),
+            h('span', { class: 'mount-path' }, r.root),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'mount-forget',
+                title: 'Forget this folder (nothing on the host is touched)',
+                onclick: (e: Event) => {
+                  e.stopPropagation();
+                  forget(r);
+                },
+              },
+              '×',
+            ),
+          );
+        });
+
+    const hostRow = (m: 'ssh' | 'local', alias: string, label: string, detail: string, q: string): HTMLElement[] => {
+      const mounts = mountRows(m, alias, q);
+      const hit = !q || label.toLowerCase().includes(q) || detail.toLowerCase().includes(q) || mounts.length > 0;
+      if (!hit) return [];
+      const selected = mode === m && (m === 'local' || alias === host.value.trim());
+      return [
+        h(
+          'button',
+          {
+            type: 'button',
+            class: `host-row${m === 'local' ? ' local' : ''}${selected ? ' selected' : ''}`,
+            title: detail ? `${label}  (${detail})` : label,
+            onclick: () => pick(m, alias),
+            ondblclick: () => {
+              pick(m, alias);
+              form.requestSubmit();
+            },
+          },
+          h('span', { class: 'host-alias' }, label),
+          detail ? h('span', { class: 'host-detail' }, detail) : null,
+        ),
+        ...mounts,
+      ];
+    };
+
     const renderHosts = () => {
-      const q = filter.value.trim();
-      const rows: HTMLElement[] = [];
-      for (const { g, hosts } of visible()) {
-        const open = !!q || !collapsed.has(g.file);
+      const q = filter.value.trim().toLowerCase();
+      const rows: HTMLElement[] = [...hostRow('local', '', 'This computer', '', q)];
+      const listed = new Set<string>();
+      const section = (name: string, file: string | null, hosts: { alias: string; detail: string }[]) => {
+        const inner = hosts.flatMap((x) => hostRow('ssh', x.alias, x.alias, x.detail, q));
+        if (!inner.length) return;
+        const id = file ?? name;
+        const open = !!q || !collapsed.has(id);
         rows.push(
           h(
-            'button',
+            'div',
             {
-              type: 'button',
               class: 'host-group',
-              title: g.file,
+              role: 'button',
+              tabindex: '0',
+              title: file ?? name,
               onclick: () => {
-                collapsed.has(g.file) ? collapsed.delete(g.file) : collapsed.add(g.file);
+                collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id);
                 localStorage.setItem('raylith.collapsedGroups', JSON.stringify([...collapsed]));
                 renderHosts();
               },
             },
             h('span', { class: 'caret' }, open ? '▾' : '▸'),
-            h('span', { class: 'host-group-name' }, g.name),
+            h('span', { class: 'host-group-name' }, name),
             h('span', { class: 'count' }, String(hosts.length)),
+            file ? gear(`Edit ${file}`, file) : null,
           ),
         );
-        if (!open) continue;
-        for (const x of hosts) {
-          const detail = hostDetail(x);
-          rows.push(
-            h(
-              'button',
-              {
-                type: 'button',
-                class: `host-row${x.alias === host.value.trim() ? ' selected' : ''}`,
-                title: detail ? `${x.alias}  (${detail})` : x.alias,
-                onclick: () => pick(x.alias),
-                ondblclick: () => {
-                  pick(x.alias);
-                  form.requestSubmit();
-                },
-              },
-              h('span', { class: 'host-alias' }, x.alias),
-              detail ? h('span', { class: 'host-detail' }, detail) : null,
-            ),
-          );
-        }
+        if (open) rows.push(...inner);
+      };
+      for (const g of groups) {
+        g.hosts.forEach((x) => listed.add(x.alias));
+        section(g.name, g.file, g.hosts.map((x) => ({ alias: x.alias, detail: hostDetail(x) })));
       }
-      hostList.replaceChildren(...(rows.length ? rows : [h('div', { class: 'empty' }, q ? 'No matching hosts.' : 'No hosts in ~/.ssh/config.')]));
+      // hosts typed by hand (not in ~/.ssh/config) that have folders
+      const others = [...new Set(recent.filter((r) => r.mode === 'ssh' && !listed.has(r.host)).map((r) => r.host))];
+      if (others.length) section('Other hosts', null, others.map((alias) => ({ alias, detail: '' })));
+      hostList.replaceChildren(...(rows.length ? rows : [h('div', { class: 'empty' }, 'No matching hosts.')]));
     };
     filter.oninput = renderHosts;
     filter.onkeydown = (e) => {
       if (e.key !== 'Enter') return;
       e.preventDefault(); // pick the first match instead of submitting
-      const first = visible()[0]?.hosts[0];
-      if (first) pick(first.alias);
+      const first = hostList.querySelector<HTMLElement>('.host-row:not(.local), .mount-row');
+      first?.click();
     };
-    host.addEventListener('input', renderHosts);
-
-    const sync = () => {
-      sshFields.hidden = mode.value !== 'ssh';
-      hostPanel.hidden = mode.value !== 'ssh' || !groups.length;
-      form.classList.toggle('with-hosts', !hostPanel.hidden);
-    };
-    mode.onchange = sync;
+    host.addEventListener('input', () => {
+      if (mode === 'local' && host.value.trim()) mode = 'ssh'; // typing a host leaves This computer
+      renderHosts();
+    });
+    host.addEventListener('change', hostChanged);
 
     const form = h(
       'form',
-      { class: 'connect' },
+      { class: `connect${isTauri ? ' with-hosts' : ''}` },
       h('h1', {}, 'Connect'),
       h('p', { class: 'muted' }, 'Claude Code, a file tree and an editor, on any machine you can SSH to.'),
       h(
         'div',
         { class: 'connect-grid' },
-        hostPanel,
+        isTauri ? hostPanel : null,
         h(
           'div',
           { class: 'connect-fields' },
           ...(isTauri
             ? [
-                field('Where', mode),
-                sshFields,
+                // raylithd is installed and updated in <project>/.raylith automatically
+                field('Host', host, 'Empty with This computer picked: runs here'),
                 field(
                   'Project folder',
-                  // null = this computer; undefined = SSH mode with no host yet (no listing)
-                  folderAutocomplete(folder, () => (mode.value === 'ssh' ? host.value.trim() || undefined : null)),
+                  // null = this computer; undefined = SSH with no host yet (no listing)
+                  folderAutocomplete(
+                    folder,
+                    () => (mode === 'ssh' ? host.value.trim() || undefined : null),
+                    () => form.requestSubmit(),
+                  ),
                   'Type to browse folders on the host',
                 ),
               ]
@@ -294,16 +453,19 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
         ),
       ),
     );
-    sync();
-    if (isTauri) {
+    const loadHosts = () =>
       import('@tauri-apps/api/core')
         .then(({ invoke }) => invoke<SshGroup[]>('ssh_hosts'))
         .then((g) => {
           groups = g;
           renderHosts();
-          sync();
         })
         .catch((e) => console.warn('could not read ~/.ssh/config', e));
+    if (isTauri) {
+      renderHosts();
+      void loadHosts();
+      // back from editing ~/.ssh/config: pick up the changes
+      window.addEventListener('focus', loadHosts);
     }
     let stopProgress: (() => void) | null = null;
     form.onsubmit = async (e) => {
@@ -317,23 +479,23 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
           const { invoke } = await import('@tauri-apps/api/core');
           const { listen } = await import('@tauri-apps/api/event');
           stopProgress = await listen<string>('connect-progress', (ev) => (status.textContent = ev.payload));
-          localStorage.setItem('raylith.connect', JSON.stringify({ mode: mode.value, host: host.value, folder: folder.value, daemon: daemon.value }));
-          if (mode.value === 'ssh' && host.value.trim()) {
-            folders[host.value.trim()] = folder.value.trim();
-            localStorage.setItem('raylith.folders', JSON.stringify(folders));
-          }
+          if (mode === 'ssh' && !host.value.trim()) throw new Error('Pick a host, or This computer.');
+          localStorage.setItem('raylith.connect', JSON.stringify({ mode, host: host.value, folder: folder.value }));
           const res = await invoke<{ url: string; token: string; root: string }>(
-            mode.value === 'ssh' ? 'connect_ssh' : 'connect_local',
-            mode.value === 'ssh' ? { host: host.value.trim(), root: folder.value.trim(), daemonPath: daemon.value.trim() } : { root: folder.value.trim() },
+            mode === 'ssh' ? 'connect_ssh' : 'connect_local',
+            mode === 'ssh' ? { host: host.value.trim(), root: folder.value.trim() } : { root: folder.value.trim() },
           );
-          t = { ...res, label: mode.value === 'ssh' ? `${host.value.trim()}:${res.root}` : res.root };
+          const r: Recent = { mode, host: mode === 'ssh' ? host.value.trim() : '', root: trimSlash(res.root), at: Date.now() };
+          saveRecent([r, ...loadRecent().filter((x) => !sameRecent(x, r))].slice(0, 100));
+          t = { ...res, label: mode === 'ssh' ? `${host.value.trim()}:${res.root}` : res.root };
+          window.removeEventListener('focus', loadHosts);
         } else {
           localStorage.setItem('raylith.connect', JSON.stringify({ wsUrl: wsUrl.value }));
           t = { url: wsUrl.value.trim(), token: token.value.trim(), label: wsUrl.value.trim(), root: '' };
         }
         resolve(t);
       } catch (ex) {
-        err.textContent = String(ex);
+        err.textContent = ex instanceof Error ? ex.message : String(ex);
         go.disabled = false;
         go.textContent = 'Connect';
       } finally {
@@ -346,7 +508,11 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
       h(
         'div',
         { class: 'connect-wrap' },
-        h('header', { class: 'topbar nav-top' }, h('div', { class: 'brand' }, h('span', { class: 'brand-mark' }), 'Raylith Editor')),
+        h(
+          'header',
+          { class: 'topbar nav-top', 'data-tauri-drag-region': '' },
+          h('div', { class: 'brand', 'data-tauri-drag-region': '' }, h('span', { class: 'brand-mark', 'data-tauri-drag-region': '' }), 'Raylith Editor'),
+        ),
         h('div', { class: 'connect-body' }, form),
       ),
     );

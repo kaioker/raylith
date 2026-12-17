@@ -273,6 +273,9 @@ func (s *Server) fsTrash(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := ensureRaylithDir(filepath.Join(s.root, ".raylith")); err != nil {
+		return nil, err
+	}
 	dest := filepath.Join(s.root, ".raylith", "trash", time.Now().Format("2006-01-02_15-04-05.000"))
 	moved := []string{}
 	for _, rel := range p.Paths {

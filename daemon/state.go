@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -20,6 +21,21 @@ type stateInfo struct {
 	Busy  bool   `json:"busy"` // a Claude turn is running: replacing this daemon would kill it
 }
 
+// ensureRaylithDir creates a project's .raylith folder with a "*" .gitignore,
+// so Raylith's own files (trash, state, log, the daemon) never show up as
+// changes in the user's repo. The SSH installer writes the same file; this
+// covers local mode and anything else that creates the folder first.
+func ensureRaylithDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	gi := filepath.Join(dir, ".gitignore")
+	if _, err := os.Stat(gi); os.IsNotExist(err) {
+		return os.WriteFile(gi, []byte("*\n"), 0o644)
+	}
+	return nil
+}
+
 func (s *Server) writeState() {
 	s.smu.Lock()
 	defer s.smu.Unlock()
@@ -27,6 +43,9 @@ func (s *Server) writeState() {
 		return
 	}
 	s.state.Busy = s.agent.AnyBusy()
+	if dir := filepath.Dir(s.state.path); filepath.Base(dir) == ".raylith" {
+		ensureRaylithDir(dir)
+	}
 	b, _ := json.Marshal(s.state)
 	tmp := s.state.path + ".tmp"
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {

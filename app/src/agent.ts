@@ -57,6 +57,8 @@ interface Hooks {
   onTurnEnd: () => void;
   editorContext: () => EditorContext | null;
   onEditorContext: (cb: () => void) => void;
+  treeSelection: () => string[];
+  onTreeSelection: (cb: () => void) => void;
   review: (r: Review) => void;
   closeReview: (id: string) => void;
   onState: (state: 'waiting' | 'busy' | 'idle') => void; // for the Claude tab
@@ -124,6 +126,8 @@ export class AgentPane {
       root: hooks.root,
       editorContext: hooks.editorContext,
       onEditorContext: hooks.onEditorContext,
+      treeSelection: hooks.treeSelection,
+      onTreeSelection: hooks.onTreeSelection,
       send: (out) => this.send(out),
       setMode: (mode) => this.configure({ mode }),
       setModel: (model) => this.configure({ model }),
@@ -243,7 +247,7 @@ export class AgentPane {
     this.refreshHeader();
   }
 
-  private newConversation() {
+  newConversation() {
     if (!this.userBubbles.size) return this.focus(); // already empty
     this.showEmpty();
     this.focus();

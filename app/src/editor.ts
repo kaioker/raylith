@@ -6,6 +6,8 @@ import HtmlWorker from 'monaco-editor/language/html/html.worker?worker';
 import TsWorker from 'monaco-editor/language/typescript/ts.worker?worker';
 import type { Rpc } from './rpc';
 import type { EditorContext, Review } from './agent';
+import { showMenu } from './menu';
+import { looksLikeSshConfig, registerSshConfig, SSH_CONFIG } from './sshconfig';
 import { basename, h } from './util';
 
 self.MonacoEnvironment = {
@@ -36,6 +38,7 @@ for (const d of [monaco.typescript.typescriptDefaults, monaco.typescript.javascr
   d.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
 }
 
+registerSshConfig();
 monaco.editor.defineTheme('azule', {
   base: 'vs',
   inherit: true,
@@ -45,6 +48,15 @@ monaco.editor.defineTheme('azule', {
     { token: 'string', foreground: '8a4b00' },
     { token: 'number', foreground: '9a2a1f' },
     { token: 'type', foreground: '005f8a' },
+    // ssh config (sshconfig.ts)
+    { token: 'keyword.block', foreground: '00706c', fontStyle: 'bold' },
+    { token: 'host.pattern', foreground: '005f8a', fontStyle: 'bold' },
+    { token: 'host.wildcard', foreground: 'b06d00', fontStyle: 'bold' },
+    { token: 'attribute', foreground: '2f5d9b' },
+    { token: 'constant', foreground: '7a3e9d' },
+    { token: 'variable', foreground: 'b06d00' },
+    { token: 'operator', foreground: 'c22a1f' },
+    { token: 'invalid', foreground: 'c22a1f', fontStyle: 'underline' },
   ],
   colors: {
     'editor.background': '#e4e8eb',
@@ -123,6 +135,7 @@ export class Editors {
   private contextListeners: (() => void)[] = [];
   private untitledCount = 0;
   onShowClaude: () => void = () => {};
+  onNewClaude: () => void = () => {};
 
   // edit proposals from Claude waiting for your decision (newest shown first)
   private reviews = new Map<string, Review>();
@@ -149,9 +162,17 @@ export class Editors {
     this.claudeDot = h('span', { class: 'sdot' });
     this.claudeTab = h('div', { class: 'tab claude-tab', title: 'Claude (Cmd/Ctrl+L)', onclick: () => this.showClaude() }, this.claudeDot, h('span', { class: 'tab-name' }, 'Claude'));
     tabsEl.append(this.claudeTab);
-    // double-click the empty part of the tab bar for a new file, like VS Code
+    // double-click the empty part of the tab bar for a new Claude conversation;
+    // right-click anywhere on it for New Claude / New Document
     tabsEl.addEventListener('dblclick', (e) => {
-      if (e.target === tabsEl) this.newFile();
+      if (e.target === tabsEl) this.newClaude();
+    });
+    tabsEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      showMenu(e, [
+        { label: 'New Claude', run: () => this.newClaude() },
+        { label: 'New Document', run: () => this.newFile() },
+      ]);
     });
     this.reviewBar = h('div', { class: 'review-bar', hidden: true });
     diffEl.parentElement!.prepend(this.reviewBar);
@@ -164,6 +185,12 @@ export class Editors {
     this.claudeEl.hidden = mode !== 'claude';
     if (mode !== 'diff' || !this.reviewing) this.reviewBar.hidden = true;
     this.claudeTab.classList.toggle('active', mode === 'claude');
+  }
+
+  /** A fresh conversation in the Claude tab (the others keep running). */
+  newClaude() {
+    this.showClaude();
+    this.onNewClaude();
   }
 
   showClaude() {
@@ -260,7 +287,10 @@ export class Editors {
       alert(`${path} is ${res.binary ? 'a binary file' : 'too large'} (${res.size} bytes) and can't be edited here.`);
       return null;
     }
-    const model = monaco.editor.createModel(res.content, languageFor(path), monaco.Uri.from({ scheme: 'file', path: '/' + path }));
+    let lang = languageFor(path);
+    // Monaco calls any file named `config` ini; an ssh config wins when it reads like one
+    if ((lang === 'plaintext' || lang === 'ini') && looksLikeSshConfig(path, res.content)) lang = SSH_CONFIG;
+    const model = monaco.editor.createModel(res.content, lang, monaco.Uri.from({ scheme: 'file', path: '/' + path }));
     return this.addTab(path, model);
   }
 

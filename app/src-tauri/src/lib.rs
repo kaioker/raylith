@@ -2,6 +2,7 @@
 //! a remote host through the system `ssh` (with a port forward) or locally as a
 //! bundled sidecar, and hand the WebSocket URL + token to the web UI.
 
+mod askpass;
 mod install;
 mod ssh_config;
 
@@ -15,8 +16,32 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, RunEvent, State};
 
+/// What keeps the current connection's tunnel open: a child (local raylithd,
+/// or a dedicated ssh -L on Windows) or a forward on the shared ssh master.
 #[derive(Default)]
-struct Session(Mutex<Option<Child>>);
+struct Session(Mutex<Option<Child>>, Mutex<Option<MuxForward>>);
+
+#[cfg_attr(not(unix), allow(dead_code))] // Windows has no shared master
+struct MuxForward {
+    host: String,
+    spec: String,
+}
+
+impl Session {
+    /// Closes whatever the previous connection left open.
+    fn close(&self) {
+        if let Some(mut c) = self.0.lock().unwrap().take() {
+            let _ = c.kill();
+        }
+        #[cfg(unix)]
+        if let Some(f) = self.1.lock().unwrap().take() {
+            let mut cmd = Command::new("ssh");
+            cmd.args(["-o", install::CONTROL_PATH, "-O", "cancel", "-L", &f.spec, &f.host]);
+            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            let _ = cmd.status();
+        }
+    }
+}
 
 #[derive(Serialize)]
 struct Target {
@@ -117,79 +142,75 @@ pub(crate) fn remote_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Starts raylithd on `host` through one ssh process that also forwards its port.
-/// With no daemon path, first installs it into <root>/.raylith (see install.rs).
+/// Installs raylithd into <root>/.raylith on `host` (see install.rs), starts
+/// it detached (or reuses the one running there) and forwards its port.
 /// Runs off the main thread so the window stays responsive during an upload.
 #[tauri::command]
-async fn connect_ssh(app: AppHandle, host: String, root: String, daemon_path: String) -> Result<Target, String> {
-    tauri::async_runtime::spawn_blocking(move || connect_ssh_blocking(&app, host.trim(), root.trim(), daemon_path.trim()))
+async fn connect_ssh(app: AppHandle, host: String, root: String) -> Result<Target, String> {
+    tauri::async_runtime::spawn_blocking(move || connect_ssh_blocking(&app, host.trim(), root.trim()))
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn connect_ssh_blocking(app: &AppHandle, host: &str, root: &str, daemon_path: &str) -> Result<Target, String> {
+fn connect_ssh_blocking(app: &AppHandle, host: &str, root: &str) -> Result<Target, String> {
     if host.is_empty() {
         return Err("enter a host".into());
     }
     let session = app.state::<Session>();
     let root = if root.is_empty() { "~" } else { root };
-    if daemon_path.is_empty() {
-        // The normal path: raylithd lives in <root>/.raylith and runs detached,
-        // so this ssh only forwards a port. Closing the window or losing the
-        // network drops the tunnel, not the daemon or a running Claude turn.
-        let i = install::ensure(app, host, root)?;
-        let d = install::start_or_reuse(app, host, &i)?;
-        let local = forward(host, &d.addr, &session)?;
-        return Ok(Target { url: format!("ws://127.0.0.1:{local}/ws"), token: d.token, root: d.root });
-    }
-    // A custom daemon path: run it inside this ssh session (it stops on disconnect).
-    let (root, daemon) = (root.to_string(), daemon_path.to_string());
-    let mut last_err = String::new();
-    // The remote port is picked here so a single ssh process can both forward
-    // it and run the daemon; retry if it happens to be taken on the host.
-    for attempt in 0..3 {
-        let local = free_port()?;
-        let remote = 20000 + ((std::process::id() as u32 * 7919 + local as u32 * 31 + attempt * 104729) % 40000) as u16;
-        let mut cmd = Command::new("ssh");
-        cmd.args([
-            "-T",
-            "-o", "BatchMode=yes",
-            "-o", "ExitOnForwardFailure=yes",
-            "-o", "ServerAliveInterval=15",
-            "-o", "ServerAliveCountMax=3",
-            "-L", &format!("127.0.0.1:{local}:127.0.0.1:{remote}"),
-            host,
-            &format!(
-                "{} -root {} -listen 127.0.0.1:{} -exit-on-stdin-close",
-                remote_quote(&daemon),
-                remote_quote(&root),
-                remote
-            ),
-        ]);
-        match spawn_and_wait(cmd, &session) {
-            Ok(r) => {
-                return Ok(Target { url: format!("ws://127.0.0.1:{local}/ws"), token: r.token, root: r.root });
-            }
-            Err(e) => {
-                last_err = e;
-                if !last_err.contains("address already in use") {
-                    break;
-                }
-            }
-        }
-    }
-    Err(last_err)
+    // raylithd runs detached, so the tunnel only forwards a port: closing the
+    // window or losing the network drops the tunnel, not the daemon or a turn.
+    let i = install::ensure(app, host, root)?;
+    let d = install::start_or_reuse(app, host, &i)?;
+    let local = forward(host, &d.addr, &session)?;
+    Ok(Target { url: format!("ws://127.0.0.1:{local}/ws"), token: d.token, root: d.root })
 }
 
-/// Opens `ssh -N -L` from a free local port to `remote_addr` (127.0.0.1:port on
-/// the host) and waits until the tunnel accepts connections. The ssh process is
-/// the session: it is killed on the next connect or when the app quits.
+/// Forwards a free local port to `remote_addr` (127.0.0.1:port on the host)
+/// and waits until it accepts connections.
+///
+/// On macOS/Linux the forward is added to the shared ssh master that install
+/// and the folder listing already logged in with, so a hardware key is touched
+/// once per connect, not twice. It is cancelled on the next connect or on
+/// quit; the master then exits on its own after ControlPersist.
+#[cfg(unix)]
+fn forward(host: &str, remote_addr: &str, session: &Session) -> Result<u16, String> {
+    session.close();
+    // Make sure the master is up (normally it already is, from install).
+    let out = install::ssh_shared(host).arg("true").stdin(Stdio::null()).output().map_err(|e| format!("could not run ssh: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("ssh to {host} failed: {}", err.trim()));
+    }
+    let local = free_port()?;
+    let spec = format!("127.0.0.1:{local}:{remote_addr}");
+    let mut cmd = Command::new("ssh");
+    cmd.args(["-o", install::CONTROL_PATH, "-O", "forward", "-L", &spec, host]);
+    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("could not run ssh: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("could not forward a port to {host}: {}", err.trim()));
+    }
+    *session.1.lock().unwrap() = Some(MuxForward { host: host.to_string(), spec });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], local).into(), Duration::from_millis(200)).is_err() {
+        if std::time::Instant::now() > deadline {
+            session.close();
+            return Err(format!("timed out opening the ssh tunnel to {host}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(local)
+}
+
+/// Windows' OpenSSH can't share connections: the tunnel is its own `ssh -N -L`
+/// process (one more login), killed on the next connect or when the app quits.
+#[cfg(not(unix))]
 fn forward(host: &str, remote_addr: &str, session: &Session) -> Result<u16, String> {
     let local = free_port()?;
     let mut cmd = Command::new("ssh");
     cmd.args([
         "-T", "-N",
-        "-o", "BatchMode=yes",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=3",
@@ -319,18 +340,66 @@ fn ssh_hosts() -> Vec<ssh_config::SshGroup> {
     ssh_config::load()
 }
 
+#[derive(Serialize)]
+struct ConfigFile {
+    root: String, // folder to open: ~/.ssh, or the file's own folder outside it
+    file: String, // the file, relative to root
+}
+
+/// Where ~/.ssh/config (or one of its Include'd files, as `ssh_hosts` lists
+/// them) is, for the hosts list's gear, which opens it in Raylith itself.
+/// Creates ~/.ssh/config if it doesn't exist yet.
+#[tauri::command]
+fn ssh_config_file(file: Option<String>) -> Result<ConfigFile, String> {
+    let home = ssh_config::home();
+    let dir = home.join(".ssh");
+    let main = dir.join("config");
+    let path = match file {
+        None => main.clone(),
+        // only files the host list came from, not any path the page names
+        Some(f) if ssh_config::load().iter().any(|g| g.file == f) => match f.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None => PathBuf::from(f),
+        },
+        Some(f) => return Err(format!("{f} is not part of ~/.ssh/config")),
+    };
+    if path == main && !main.exists() {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::write(&main, "# Hosts for ssh and Raylith Editor. Example:\n#\n# Host devbox\n#   HostName devbox.example.com\n#   User me\n").map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    let root = if path.starts_with(&dir) { dir } else { path.parent().map(PathBuf::from).unwrap_or(dir) };
+    let rel = path.strip_prefix(&root).map_err(|e| e.to_string())?;
+    Ok(ConfigFile {
+        root: root.to_string_lossy().into_owned(),
+        file: rel.to_string_lossy().replace('\\', "/"),
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // ssh runs this same binary to ask for a PIN, passphrase or key touch.
+    askpass::helper();
+    let mut prompts = askpass::prepare();
     tauri::Builder::default()
         .manage(Session::default())
-        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs])
+        .setup(move |app| {
+            if let Some((listener, token)) = prompts.take() {
+                askpass::serve_on(app.handle(), listener, token);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs, ssh_config_file, askpass::ssh_prompt_reply])
         .build(tauri::generate_context!())
         .expect("error while building Raylith Editor")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                if let Some(mut c) = app.state::<Session>().0.lock().unwrap().take() {
-                    let _ = c.kill();
-                }
+                app.state::<Session>().close();
             }
         });
 }

@@ -23,6 +23,8 @@ interface Opts {
   root: string;
   editorContext: () => EditorContext | null;
   onEditorContext: (cb: () => void) => void;
+  treeSelection: () => string[]; // explorer selection, folders end with /
+  onTreeSelection: (cb: () => void) => void;
   send: (out: Outgoing) => Promise<boolean>;
   setMode: (mode: string) => void;
   setModel: (model: string) => void;
@@ -53,6 +55,7 @@ export class Composer {
   private images: { mediaType: string; data: string }[] = [];
   private commands: string[] = [];
   private shareEditor = localStorage.getItem('raylith.shareEditor') !== 'off';
+  private shareTree = true; // turned off by clicking the chip, back on when the selection changes
   private menu: { items: MenuItem[]; index: number; start: number } | null = null;
   private findSeq = 0;
 
@@ -105,6 +108,10 @@ export class Composer {
       }
     });
     this.opts.onEditorContext(debounce(() => this.renderChips(), 100));
+    this.opts.onTreeSelection(() => {
+      this.shareTree = true;
+      this.renderChips();
+    });
     this.renderChips();
   }
 
@@ -165,9 +172,31 @@ export class Composer {
     return c.selection.start === c.selection.end ? `${c.path}:${c.selection.start}` : `${c.path}:${c.selection.start}-${c.selection.end}`;
   }
 
+  /** Explorer selection worth sharing: not just the file already open in the editor. */
+  private treeFiles(): string[] {
+    const sel = this.opts.treeSelection();
+    const open = this.opts.editorContext()?.path;
+    return sel.length === 1 && sel[0] === open ? [] : sel;
+  }
+
+  private treeLabel(sel: string[]) {
+    return sel.length === 1 ? sel[0] : `${sel.length} items`;
+  }
+
   private renderChips() {
     const c = this.opts.editorContext();
     const chips: HTMLElement[] = [];
+    const sel = this.treeFiles();
+    if (sel.length) {
+      chips.push(h('button', {
+        class: `cchip from-tree${this.shareTree ? '' : ' off'}`,
+        title: (this.shareTree ? 'Claude sees what you selected in the explorer. Click to stop sharing it.\n\n' : 'Not shared with Claude. Click to share your explorer selection.\n\n') + sel.join('\n'),
+        onclick: () => {
+          this.shareTree = !this.shareTree;
+          this.renderChips();
+        },
+      }, h('span', { class: 'cchip-kind' }, 'selected'), this.treeLabel(sel)));
+    }
     if (c) {
       chips.push(h('button', {
         class: `cchip from-editor${this.shareEditor ? '' : ' off'}`,
@@ -216,6 +245,12 @@ export class Composer {
         parts.push(`<ide_opened_file>The user opened the file ${abs} in the IDE. This may or may not be related to the current task.</ide_opened_file>`);
       }
       labels.push(this.editorLabel(c));
+    }
+    const sel = this.shareTree ? this.treeFiles() : [];
+    if (sel.length) {
+      const base = this.opts.root.replace(/\/$/, '');
+      parts.push(`<ide_selected_files>The user selected these in the file explorer:\n${sel.map((p) => `- ${base}/${p}`).join('\n')}\n\nThis may or may not be related to the current task.</ide_selected_files>`);
+      labels.push(this.treeLabel(sel));
     }
     for (const s of this.snippets) {
       parts.push(`<ide_attachment label="${s.label}">\n${s.text}\n</ide_attachment>`);

@@ -1,0 +1,150 @@
+//! ssh prompts shown in the app window, so hardware security keys (touch and
+//! PIN), passphrase-protected keys, passwords and new host keys all work.
+//!
+//! Every ssh this app runs gets SSH_ASKPASS pointing at this same executable.
+//! When ssh needs something it runs us with the prompt as argv[1]; we see
+//! RAYLITH_ASKPASS in the environment, act as a tiny helper (`helper` below),
+//! and ask the running app over a localhost socket. The app shows the prompt in
+//! the window (`ssh-prompt` event) and answers through `ssh_prompt_reply`.
+//!
+//! Touch requests ("Confirm user presence for key ...") come with
+//! SSH_ASKPASS_PROMPT=none: ssh only wants a notice up while it waits, and
+//! kills the helper once the key was touched, which closes the notice.
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+
+const ENV: &str = "RAYLITH_ASKPASS"; // "127.0.0.1:port token"
+
+static PENDING: OnceLock<Mutex<HashMap<u64, Sender<Option<String>>>>> = OnceLock::new();
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+fn pending() -> &'static Mutex<HashMap<u64, Sender<Option<String>>>> {
+    PENDING.get_or_init(Default::default)
+}
+
+#[derive(Serialize, Clone)]
+struct Prompt {
+    id: u64,
+    prompt: String,
+    /// "none": a notice (touch your key), no answer; "confirm": yes/no; "": text
+    kind: String,
+}
+
+/// Run as the askpass helper if ssh started us as one. Returns false otherwise.
+pub fn helper() -> bool {
+    let Ok(env) = std::env::var(ENV) else { return false };
+    let prompt = std::env::args().nth(1).unwrap_or_default();
+    let kind = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
+    let code = (|| -> Option<i32> {
+        let (addr, token) = env.split_once(' ')?;
+        let mut s = TcpStream::connect(addr).ok()?;
+        let msg = serde_json::json!({ "token": token, "prompt": prompt, "kind": kind });
+        writeln!(s, "{msg}").ok()?;
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).ok()?;
+        // "+answer" = OK, anything else (or a closed socket) = cancelled
+        let answer = line.strip_suffix('\n').unwrap_or(&line).strip_prefix('+')?;
+        print!("{answer}\n");
+        Some(0)
+    })()
+    .unwrap_or(1);
+    std::process::exit(code);
+}
+
+/// Opens the prompt listener and points every later ssh at the helper. Call
+/// first thing in `run`, before any other thread exists (it sets env vars).
+pub fn prepare() -> Option<(TcpListener, String)> {
+    let listener = TcpListener::bind("127.0.0.1:0").ok()?;
+    let addr = listener.local_addr().ok()?;
+    let exe = std::env::current_exe().ok()?;
+    let token = token();
+    // SSH_ASKPASS_REQUIRE=force: use the helper even without DISPLAY (OpenSSH 8.4+).
+    std::env::set_var("SSH_ASKPASS", exe);
+    std::env::set_var("SSH_ASKPASS_REQUIRE", "force");
+    std::env::set_var(ENV, format!("{addr} {token}"));
+    Some((listener, token))
+}
+
+/// Answers helpers on the listener from `prepare`, through the window.
+pub fn serve_on(app: &AppHandle, listener: TcpListener, token: String) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let (app, token) = (app.clone(), token.clone());
+            std::thread::spawn(move || serve(&app, conn, &token));
+        }
+    });
+}
+
+fn serve(app: &AppHandle, conn: TcpStream, token: &str) {
+    let mut reader = BufReader::new(conn.try_clone().unwrap());
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else { return };
+    if msg["token"].as_str() != Some(token) {
+        return;
+    }
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::channel();
+    pending().lock().unwrap().insert(id, tx);
+    let p = Prompt {
+        id,
+        prompt: msg["prompt"].as_str().unwrap_or("").to_string(),
+        kind: msg["kind"].as_str().unwrap_or("").to_string(),
+    };
+    let _ = app.emit("ssh-prompt", p);
+    // Wait for the answer, or for ssh to kill the helper (touch done, timeout).
+    let mut conn = conn;
+    let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
+    let answer = loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(a) => break a,
+            Err(RecvTimeoutError::Disconnected) => break None,
+            Err(RecvTimeoutError::Timeout) => {
+                let mut b = [0u8; 1];
+                match conn.read(&mut b) {
+                    Ok(0) => break None, // helper gone
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                    _ => break None,
+                }
+            }
+        }
+    };
+    pending().lock().unwrap().remove(&id);
+    let _ = app.emit("ssh-prompt-done", id);
+    if let Some(a) = answer {
+        let _ = writeln!(conn, "+{}", a.replace(['\r', '\n'], ""));
+    }
+}
+
+/// The window's answer to a prompt: Some(text) for OK, None for Cancel.
+#[tauri::command]
+pub fn ssh_prompt_reply(id: u64, answer: Option<String>) {
+    if let Some(tx) = pending().lock().unwrap().remove(&id) {
+        let _ = tx.send(answer);
+    }
+}
+
+/// 128 random bits from the OS hash seed sources (no extra crate needed).
+fn token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::new();
+    for i in 0..2u64 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(i ^ std::process::id() as u64);
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}

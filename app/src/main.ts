@@ -6,11 +6,15 @@ import { Editors } from './editor';
 import { inspect } from './inspect';
 import { Rpc } from './rpc';
 import type { Terminal } from '@xterm/xterm';
+import { installSshPrompts } from './sshprompt';
 import { startTerminal } from './terminal';
 import { Tree } from './tree';
 import { debounce, h, splitter } from './util';
 
 document.documentElement.dataset.theme = 'azule';
+// In the app on macOS the title bar is hidden and the top bar stands in for it.
+if ('__TAURI_INTERNALS__' in window && /Mac/.test(navigator.platform)) document.documentElement.classList.add('mac-titlebar');
+void installSshPrompts();
 const app = document.getElementById('root')!;
 
 async function main() {
@@ -50,11 +54,11 @@ async function main() {
   const lost = h('div', { class: 'lost', hidden: true }, h('div', {}, 'Connection lost.'), h('small', {}, 'Claude keeps working on the host. Reconnect to pick up where it is.'), h('button', { class: 'btn primary', onclick: () => location.reload() }, 'Reconnect'));
   const topbar = h(
     'header',
-    { class: 'topbar nav-top' },
-    h('div', { class: 'brand' }, h('span', { class: 'brand-mark' }), 'Raylith Editor'),
-    h('span', { class: 'top-label', title: info.root }, `${info.hostname} · ${info.root}`),
-    h('span', { class: 'spacer' }),
-    h('span', { class: 'conn-dot' }, info.os),
+    { class: 'topbar nav-top', 'data-tauri-drag-region': '' },
+    h('div', { class: 'brand', 'data-tauri-drag-region': '' }, h('span', { class: 'brand-mark', 'data-tauri-drag-region': '' }), 'Raylith Editor'),
+    h('span', { class: 'top-label', title: info.root, 'data-tauri-drag-region': '' }, `${info.hostname} · ${info.root}`),
+    h('span', { class: 'spacer', 'data-tauri-drag-region': '' }),
+    h('span', { class: 'conn-dot', 'data-tauri-drag-region': '' }, info.os),
   );
   app.replaceChildren(h('div', { class: 'app' }, topbar, shell), lost);
 
@@ -102,11 +106,19 @@ async function main() {
     onTurnEnd: () => changes.refresh(),
     editorContext: () => editors.context(),
     onEditorContext: (cb) => editors.onContext(cb),
+    treeSelection: () => tree.selection(),
+    onTreeSelection: (cb) => {
+      const prev = tree.onSelection;
+      tree.onSelection = () => (prev(), cb());
+    },
     review: (r) => editors.review(r),
     closeReview: (id) => editors.closeReview(id),
     onState: (state) => editors.setClaudeState(state),
   });
   editors.onShowClaude = () => agent.focus();
+  editors.onNewClaude = () => agent.newConversation();
+  // the connect screen's gear: open ~/.ssh/config (plain text) right away
+  if (target.openFile) void editors.open(target.openFile);
 
   const refreshChanges = debounce(() => changes.refresh(), 400);
   rpc.on('fs.changed', ({ paths }: { paths: string[] }) => {
