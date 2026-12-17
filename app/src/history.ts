@@ -131,8 +131,10 @@ export class History {
   private selected = '';
   private loaded = false;
 
-  constructor(private rpc: Rpc, el: HTMLElement, private onDiff: (path: string, parent: string, hash: string, old: string) => void) {
-    el.replaceChildren(this.list, this.detail);
+  /** The graph goes in `el`; a clicked commit's details in `detailEl` (pinned under the list). */
+  constructor(private rpc: Rpc, el: HTMLElement, detailEl: HTMLElement, private onDiff: (path: string, parent: string, hash: string, old: string) => void) {
+    el.replaceChildren(this.list);
+    detailEl.replaceChildren(this.detail);
   }
 
   /** Loads the graph if it's showing (or when `force`). */

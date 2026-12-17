@@ -43,11 +43,15 @@ async function main() {
   // ---- layout ------------------------------------------------------------
   const filesTab = h('button', { class: 'side-tab active' }, 'Files');
   const changesTab = h('button', { class: 'side-tab' }, 'Changes');
-  const historyTab = h('button', { class: 'side-tab', title: 'Commits on every branch' }, 'History');
   const treeEl = h('div', { class: 'side-body tree' });
-  const changesEl = h('div', { class: 'side-body changes', hidden: true });
-  const historyEl = h('div', { class: 'side-body history', hidden: true });
-  const sidebar = h('aside', { class: 'sidebar nav-side' }, h('div', { class: 'side-tabs' }, filesTab, changesTab, historyTab), treeEl, changesEl, historyEl);
+  // Changes: GitHub, then uncommitted files, then the commit graph; a clicked commit's details pin to the bottom
+  const changedHead = h('div', { class: 'git-head' }, 'Changes');
+  const changesList = h('div');
+  const historyList = h('div');
+  const historyDetail = h('div', { class: 'git-detail' });
+  const gitScroll = h('div', { class: 'git-scroll' });
+  const changesEl = h('div', { class: 'side-body changes', hidden: true }, gitScroll, historyDetail);
+  const sidebar = h('aside', { class: 'sidebar nav-side' }, h('div', { class: 'side-tabs' }, filesTab, changesTab), treeEl, changesEl);
 
   const tabsEl = h('div', { class: 'tabs' });
   const editorEl = h('div', { class: 'editor' });
@@ -80,7 +84,8 @@ async function main() {
   const css = document.documentElement.style;
   let w0 = 0;
   splitter(v1, () => (w0 = sidebar.offsetWidth), (dx) => css.setProperty('--side-w', `${Math.max(140, w0 + dx)}px`));
-  splitter(hSplit, () => (w0 = termBox.offsetHeight), (_dx, dy) => css.setProperty('--term-h', `${Math.max(60, w0 - dy)}px`));
+  // dragging stops where the CSS max-height does, so the handle doesn't run ahead of the terminal
+  splitter(hSplit, () => (w0 = termBox.offsetHeight), (_dx, dy) => css.setProperty('--term-h', `${Math.max(60, Math.min(center.clientHeight - 300, w0 - dy))}px`));
 
   const shellReady = startTerminal(rpc, termEl);
   shellReady.catch(() => {}); // reported below
@@ -113,32 +118,31 @@ async function main() {
       void statusbar.refreshGit();
     },
   });
-  const changes = new Changes(rpc, changesEl, (p) => editors.showDiff(p), github.el);
-  const history = new History(rpc, historyEl, (p, parent, hash, old) => editors.showCommitDiff(p, parent, hash, old));
+  const changes = new Changes(rpc, changesList, (p) => editors.showDiff(p));
+  const history = new History(rpc, historyList, historyDetail, (p, parent, hash, old) => editors.showCommitDiff(p, parent, hash, old));
+  gitScroll.append(github.el, changedHead, changesList, h('div', { class: 'git-head' }, 'History'), historyList);
   changes.onCount = (n) => {
     changesTab.textContent = n ? `Changes (${n})` : 'Changes';
+    changedHead.textContent = n ? `Changes · ${n}` : 'Changes';
     statusbar.setChanges(n);
   };
 
-  const showSide = (which: 'files' | 'changes' | 'history') => {
+  const showSide = (which: 'files' | 'changes') => {
     filesTab.classList.toggle('active', which === 'files');
     changesTab.classList.toggle('active', which === 'changes');
-    historyTab.classList.toggle('active', which === 'history');
     treeEl.hidden = which !== 'files';
     changesEl.hidden = which !== 'changes';
-    historyEl.hidden = which !== 'history';
     if (which === 'changes') {
       changes.refresh();
       void github.refresh();
+      void history.refresh(true);
     }
-    if (which === 'history') void history.refresh(true);
   };
   filesTab.onclick = () => showSide('files');
   changesTab.onclick = () => showSide('changes');
-  historyTab.onclick = () => showSide('history');
   // commits, branch switches and pulls made outside Raylith show up when you come back
   window.addEventListener('focus', () => {
-    if (!historyEl.hidden) void history.refresh(true);
+    if (!changesEl.hidden) void history.refresh(true);
   });
 
   const agent = new AgentPane(rpc, agentEl, {

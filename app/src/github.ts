@@ -188,7 +188,7 @@ export class GitHubCard {
       : !p
         ? h('p', { class: 'gh-note' }, 'Looking at what the first commit would include…')
         : h('div', { class: 'gh-preview' },
-            h('div', { class: 'gh-note' }, `First commit: ${p.files.toLocaleString()} files${p.bytes ? `, ${mb(p.bytes)}` : ''}${p.warnings.length ? '. These look like they don’t belong on GitHub; ticked ones are left out (added to .gitignore):' : '.'}`),
+            h('div', { class: 'gh-note' }, `First commit: ${p.files.toLocaleString()} file${p.files === 1 ? '' : 's'}${p.bytes ? `, ${mb(p.bytes)}` : ''}${p.warnings.length ? '. These look like they don’t belong on GitHub; ticked ones are left out (added to .gitignore):' : '.'}`),
             ...p.warnings.map((w) =>
               h('label', { class: 'gh-warn', title: w.path },
                 h('input', { type: 'checkbox', checked: this.exclude.has(w.path), disabled: !!w.block, onchange: (e: Event) => ((e.target as HTMLInputElement).checked ? this.exclude.add(w.path) : this.exclude.delete(w.path)) }),
