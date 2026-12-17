@@ -3,6 +3,11 @@ import { h } from './util';
 
 // Renders Claude Code's stream-json output (forwarded raw by raylithd as
 // "agent" events) and sends messages, permission answers and interrupts.
+//
+// raylithd keeps running when the app disconnects, so on start the pane
+// attaches: the daemon replies with the conversation so far (replayed through
+// the same renderers), then streams new events. Your own messages come back as
+// "agent.user" events, so every window on the project shows them.
 
 interface Status {
   running: boolean;
@@ -31,6 +36,7 @@ export class AgentPane {
   private turnStart = 0;
   private banner = ''; // last "Claude Code x · model · mode" line shown; the CLI resends it every turn
   private lastText = ''; // last assistant text block, so an error result doesn't repeat it
+  private replaying = false; // rendering history from agent.attach
 
   constructor(private rpc: Rpc, root: HTMLElement, private hooks: Hooks) {
     this.statusEl = h('span', { class: 'agent-status' }, 'idle');
@@ -54,21 +60,64 @@ export class AgentPane {
       h('div', { class: 'agent-compose' }, this.input),
     );
 
-    rpc.on('agent', (m) => this.onMessage(m));
-    rpc.on('agent.status', (s) => this.onStatus(s));
-    rpc.on('agent.exit', (e) => {
-      if (e.error && !/signal: killed/.test(e.error)) {
-        this.append(h('div', { class: 'msg error' }, h('b', {}, 'claude exited: '), e.error, e.stderr ? h('pre', {}, e.stderr.trim()) : null));
-      }
-    });
-    rpc.on('agent.permission.resolved', (r) => this.resolvePermission(r.requestId, r.allow));
+    const handlers: Record<string, (data: any) => void> = {
+      agent: (m) => this.onMessage(m),
+      'agent.user': (u) => this.append(h('div', { class: 'msg user' }, u.text)),
+      'agent.status': (st) => this.onStatus(st),
+      'agent.exit': (e) => this.onExit(e),
+      'agent.permission.resolved': (r) => this.resolvePermission(r.requestId, r.allow),
+      'agent.reset': () => this.clear(),
+    };
+    for (const [name, fn] of Object.entries(handlers)) rpc.on(name, fn);
+    this.attach(handlers);
+  }
 
-    const saved = localStorage.getItem(hooks.sessionKey);
-    if (saved) {
-      rpc.call<Status>('agent.resume', { sessionId: saved }).then((s) => {
-        if (s.sessionId === saved) this.note(`Continuing your last conversation (earlier messages aren't shown). Click New to start fresh.`);
-      });
+  private async attach(handlers: Record<string, (data: any) => void>) {
+    let res: { status: Status; history: { event: string; data: any }[]; truncated: boolean };
+    try {
+      res = await this.rpc.call('agent.attach');
+    } catch {
+      return; // an older raylithd without attach: it broadcasts to everyone anyway
     }
+    this.clear();
+    this.replaying = true;
+    if (res.truncated) this.note('Earlier messages were trimmed.');
+    for (const ev of res.history) {
+      try {
+        handlers[ev.event]?.(ev.data);
+      } catch (e) {
+        console.error('replay', ev, e);
+      }
+    }
+    this.replaying = false;
+    this.onStatus(res.status);
+    if (res.history.length) {
+      this.log.scrollTop = this.log.scrollHeight;
+      if (res.status.busy) this.note('Claude kept working while you were away; still going.');
+      this.hooks.onTurnEnd();
+      return;
+    }
+    // Fresh daemon: resume the last conversation from Claude Code's own session store.
+    const saved = localStorage.getItem(this.hooks.sessionKey);
+    if (saved) {
+      const st = await this.rpc.call<Status>('agent.resume', { sessionId: saved });
+      if (st.sessionId === saved) this.note(`Continuing your last conversation (earlier messages aren't shown). Click New to start fresh.`);
+    }
+  }
+
+  private onExit(e: { error?: string; stderr?: string }) {
+    if (e.error && !/signal: killed/.test(e.error)) {
+      this.append(h('div', { class: 'msg error' }, h('b', {}, 'claude exited: '), e.error, e.stderr ? h('pre', {}, e.stderr.trim()) : null));
+    }
+  }
+
+  private clear() {
+    this.log.replaceChildren();
+    this.toolCards.clear();
+    this.permCards.clear();
+    this.live = null;
+    this.banner = '';
+    this.lastText = '';
   }
 
   focus() {
@@ -78,8 +127,7 @@ export class AgentPane {
   private async send() {
     const text = this.input.value.trim();
     if (!text) return;
-    this.input.value = '';
-    this.append(h('div', { class: 'msg user' }, text));
+    this.input.value = ''; // the daemon echoes it back as agent.user
     try {
       await this.rpc.call('agent.send', { text });
     } catch (e) {
@@ -88,20 +136,16 @@ export class AgentPane {
   }
 
   private async newSession() {
-    await this.rpc.call('agent.new');
+    await this.rpc.call('agent.new'); // the daemon sends agent.reset to every window
     localStorage.removeItem(this.hooks.sessionKey);
-    this.log.replaceChildren();
-    this.toolCards.clear();
-    this.permCards.clear();
-    this.live = null;
-    this.banner = '';
-    this.lastText = '';
+    this.clear();
   }
 
   private onStatus(s: Status) {
     if (s.sessionId) localStorage.setItem(this.hooks.sessionKey, s.sessionId);
     this.stopBtn.hidden = !s.busy;
-    this.statusEl.textContent = s.busy ? 'working…' : 'idle';
+    // a permission card still open (e.g. replayed after a reconnect) means Claude waits on you
+    this.statusEl.textContent = !s.busy ? 'idle' : this.permCards.size ? 'waiting for you' : 'working…';
     this.statusEl.classList.toggle('busy', s.busy);
     if (s.busy && !this.turnStart) this.turnStart = Date.now();
   }
@@ -183,7 +227,8 @@ export class AgentPane {
 
       case 'result': {
         this.live = null;
-        const secs = this.turnStart ? ((Date.now() - this.turnStart) / 1000).toFixed(1) : null;
+        // duration_ms is right for replayed turns too; the local timer is a fallback
+        const secs = typeof m.duration_ms === 'number' ? (m.duration_ms / 1000).toFixed(1) : this.turnStart && !this.replaying ? ((Date.now() - this.turnStart) / 1000).toFixed(1) : null;
         this.turnStart = 0;
         if (m.is_error || (m.subtype && m.subtype !== 'success')) {
           // Errors such as an expired login arrive as subtype "success" with is_error set,
@@ -196,7 +241,7 @@ export class AgentPane {
         } else {
           this.append(h('div', { class: 'turn-end' }, `done${secs ? ` · ${secs}s` : ''}`));
         }
-        this.hooks.onTurnEnd();
+        if (!this.replaying) this.hooks.onTurnEnd();
         break;
       }
     }

@@ -43,6 +43,48 @@ type Agent struct {
 	busy      bool
 	pending   map[string]json.RawMessage // permission request id -> tool input
 	stderr    *tailBuffer
+
+	// The conversation so far, replayed to clients that attach later (the
+	// daemon keeps running after the app disconnects). hmu also orders every
+	// agent event against those snapshots. Lock order: hmu, then mu; so never
+	// call emit while holding mu.
+	hmu       sync.Mutex
+	history   []event
+	truncated bool
+}
+
+const maxHistory = 20000 // events; partial-text deltas are not kept
+
+// emit sends an agent event to attached clients, keeping it for replay if keep.
+func (a *Agent) emit(name string, data any, keep bool) {
+	a.hmu.Lock()
+	defer a.hmu.Unlock()
+	ev := event{Event: name, Data: data}
+	if keep {
+		if len(a.history) >= maxHistory {
+			a.history = append(a.history[:0], a.history[len(a.history)/10:]...)
+			a.truncated = true
+		}
+		a.history = append(a.history, ev)
+	}
+	a.srv.broadcastAttached(ev)
+}
+
+// attach subscribes c to agent events and sends the reply to request id: the
+// status and the conversation so far, atomically with respect to new events.
+func (a *Agent) attach(c *Conn, id int64) {
+	a.hmu.Lock()
+	defer a.hmu.Unlock()
+	history := make([]event, len(a.history))
+	copy(history, a.history)
+	a.srv.mu.Lock()
+	c.attached = true
+	a.srv.mu.Unlock()
+	c.send(response{ID: id, Result: map[string]any{
+		"status":    a.Status(),
+		"history":   history,
+		"truncated": a.truncated,
+	}})
 }
 
 func NewAgent(s *Server, cfg AgentConfig) *Agent {
@@ -75,7 +117,8 @@ func (a *Agent) statusLocked() AgentStatus {
 }
 
 func (a *Agent) broadcastStatus() {
-	a.srv.Broadcast("agent.status", a.Status())
+	a.emit("agent.status", a.Status(), false)
+	a.srv.writeState() // records busy, so the app won't replace a daemon mid-turn
 }
 
 // childEnv strips API credentials so claude falls back to its own login
@@ -97,7 +140,7 @@ func (a *Agent) childEnv() []string {
 
 // startLocked launches claude. Caller holds a.mu.
 func (a *Agent) startLocked() error {
-	bin, err := exec.LookPath(a.cfg.Bin)
+	bin, err := findClaude(a.cfg.Bin)
 	if err != nil {
 		return errors.New("claude CLI not found on this host: install Claude Code and run `claude` once to log in")
 	}
@@ -162,7 +205,7 @@ func (a *Agent) readLoop(cmd *exec.Cmd, stdout io.Reader, stderr *tailBuffer) {
 		msg = err.Error()
 	}
 	log.Printf("claude exited: %v", err)
-	a.srv.Broadcast("agent.exit", map[string]any{"error": msg, "stderr": stderr.String()})
+	a.emit("agent.exit", map[string]any{"error": msg, "stderr": stderr.String()}, true)
 	a.broadcastStatus()
 }
 
@@ -200,7 +243,8 @@ func (a *Agent) onLine(line []byte) {
 	}
 	a.mu.Unlock()
 
-	a.srv.Broadcast("agent", json.RawMessage(line))
+	// Partial text deltas are only for live typing; the final message replaces them.
+	a.emit("agent", json.RawMessage(line), head.Type != "stream_event")
 	if statusChanged {
 		a.broadcastStatus()
 	}
@@ -233,6 +277,10 @@ func (a *Agent) handleSend(c *Conn, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
+	a.mu.Unlock()
+	// Every client (and a later reconnect) shows the message, not just the sender.
+	a.emit("agent.user", map[string]any{"text": p.Text}, true)
+	a.mu.Lock()
 	err = a.writeLocked(map[string]any{
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": p.Text},
@@ -255,9 +303,9 @@ func (a *Agent) handlePermission(c *Conn, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	input, ok := a.pending[p.RequestID]
 	if !ok {
+		a.mu.Unlock()
 		return nil, errors.New("that permission request is no longer pending")
 	}
 	delete(a.pending, p.RequestID)
@@ -279,9 +327,10 @@ func (a *Agent) handlePermission(c *Conn, raw json.RawMessage) (any, error) {
 			"response":   decision,
 		},
 	})
+	a.mu.Unlock()
 	if err == nil {
 		// let every client clear its prompt card
-		a.srv.Broadcast("agent.permission.resolved", map[string]any{"requestId": p.RequestID, "allow": p.Allow})
+		a.emit("agent.permission.resolved", map[string]any{"requestId": p.RequestID, "allow": p.Allow}, true)
 	}
 	return nil, err
 }
@@ -338,6 +387,10 @@ func (a *Agent) handleNew(c *Conn, _ json.RawMessage) (any, error) {
 	a.mu.Lock()
 	a.sessionID = ""
 	a.mu.Unlock()
+	a.hmu.Lock()
+	a.history, a.truncated = nil, false
+	a.hmu.Unlock()
+	a.emit("agent.reset", nil, false) // other clients clear their conversation too
 	a.broadcastStatus()
 	return nil, nil
 }

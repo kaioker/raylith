@@ -13,8 +13,28 @@ use std::process::{Command, Stdio};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub struct Installed {
-    pub root: String,   // the project folder as an absolute path on the host
-    pub daemon: String, // <root>/.raylith/raylithd
+    pub root: String,    // the project folder as an absolute path on the host
+    pub daemon: String,  // <root>/.raylith/raylithd
+    pub version: String, // build id of that file, also written to .raylith/version
+}
+
+/// <root>/.raylith/daemon.json, written by a running raylithd (-state).
+#[derive(serde::Deserialize, Debug)]
+struct DaemonState {
+    pid: u32,
+    addr: String,
+    token: String,
+    #[serde(default)]
+    tag: String,
+    #[serde(default)]
+    busy: bool,
+}
+
+/// A raylithd listening on the host: where (host-side 127.0.0.1:port) and its token.
+pub struct Running {
+    pub addr: String,
+    pub token: String,
+    pub root: String,
 }
 
 /// ssh for short commands. Shares one connection per host (kept for two
@@ -131,8 +151,65 @@ pub fn ensure(app: &AppHandle, host: &str, root: &str) -> Result<Installed, Stri
         )
         .map_err(|e| format!("could not install raylithd in {abs}/.raylith on {host}: {e}"))?;
     }
+    Ok(Installed { daemon: format!("{abs}/.raylith/raylithd"), root: abs, version })
+}
+
+/// Connects to the raylithd already running for this project, or starts one.
+///
+/// The daemon runs detached (-detach), so it outlives the SSH session: a Claude
+/// turn keeps going after the app disconnects, and the next connect lands back
+/// in the same conversation. An outdated daemon is replaced only while it is
+/// idle; one that is mid-turn is kept until a later connect.
+pub fn start_or_reuse(app: &AppHandle, host: &str, i: &Installed) -> Result<Running, String> {
+    let progress = |msg: String| {
+        let _ = app.emit("connect-progress", msg);
+    };
+    let dir = crate::remote_quote(&format!("{}/.raylith", i.root));
+    // Running = the pid in daemon.json is alive and really is a raylithd.
+    let probe = run(
+        host,
+        &format!(
+            "cd {dir} 2>/dev/null && [ -f daemon.json ] && pid=$(sed -n 's/.*\"pid\":\\([0-9]*\\).*/\\1/p' daemon.json) \
+             && [ -n \"$pid\" ] && kill -0 \"$pid\" 2>/dev/null && ps -p \"$pid\" -o args= 2>/dev/null | grep -q raylithd \
+             && {{ echo @@running; cat daemon.json; }} || echo @@none"
+        ),
+        None,
+    )?;
+    let state = probe
+        .lines()
+        .skip_while(|l| *l != "@@running")
+        .nth(1)
+        .and_then(|l| serde_json::from_str::<DaemonState>(l).ok());
+
+    if let Some(st) = state {
+        if st.tag == i.version || st.busy {
+            progress(if st.busy {
+                format!("Reattaching on {host}: Claude is still working…")
+            } else {
+                format!("Reattaching to raylithd on {host}…")
+            });
+            return Ok(Running { addr: st.addr, token: st.token, root: i.root.clone() });
+        }
+        progress(format!("Restarting raylithd on {host} with the new version…"));
+        run(host, &format!("kill {pid}; for n in 1 2 3 4 5 6 7 8 9 10; do kill -0 {pid} 2>/dev/null || break; sleep 0.3; done; true", pid = st.pid), None)?;
+    }
+
     progress(format!("Starting raylithd on {host}…"));
-    Ok(Installed { daemon: format!("{abs}/.raylith/raylithd"), root: abs })
+    let root = crate::remote_quote(&i.root);
+    let out = run(
+        host,
+        &format!(
+            "{daemon} -root {root} -listen 127.0.0.1:0 -state {state} -tag {tag} -idle-exit 12h -detach",
+            daemon = crate::remote_quote(&i.daemon),
+            state = crate::remote_quote(&format!("{}/.raylith/daemon.json", i.root)),
+            tag = i.version,
+        ),
+        None,
+    )
+    .map_err(|e| format!("raylithd did not start on {host}: {e}"))?;
+    let line = out.lines().rev().find(|l| l.trim_start().starts_with('{')).ok_or_else(|| format!("raylithd did not start on {host}:\n{out}"))?;
+    let ready: crate::Ready = serde_json::from_str(line).map_err(|e| format!("unexpected answer from raylithd: {e}\n{line}"))?;
+    Ok(Running { addr: ready.addr, token: ready.token, root: ready.root })
 }
 
 #[cfg(test)]

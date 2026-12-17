@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -17,6 +18,10 @@ import (
 //   client -> daemon  {"id": 1, "method": "fs.read", "params": {...}}
 //   daemon -> client  {"id": 1, "result": ...} | {"id": 1, "error": "..."}
 //   daemon -> client  {"event": "fs.changed", "data": ...}   (pushed, broadcast)
+//
+// Agent events ("agent", "agent.status", ...) go only to connections that
+// called agent.attach, which first returns the conversation so far: the daemon
+// outlives app connections, so a client that reconnects can catch up.
 
 type request struct {
 	ID     int64           `json:"id"`
@@ -46,6 +51,9 @@ type Server struct {
 
 	mu    sync.Mutex
 	conns map[*Conn]struct{}
+
+	smu   sync.Mutex // guards state and its file
+	state stateInfo
 }
 
 type Conn struct {
@@ -55,6 +63,8 @@ type Conn struct {
 
 	tmu   sync.Mutex
 	terms map[int]*Term
+
+	attached bool // receives agent events (set by agent.attach, under srv.mu)
 }
 
 var upgrader = websocket.Upgrader{
@@ -98,9 +108,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	log.Printf("client connected (%s)", r.RemoteAddr)
 
-	// Tell the new client where the agent stands.
-	c.send(event{Event: "agent.status", Data: s.agent.Status()})
-
 	defer func() {
 		s.mu.Lock()
 		delete(s.conns, c)
@@ -117,6 +124,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// Keystrokes and resizes must stay in order and are cheap: run inline.
 		// Everything else (disk, git, agent) runs concurrently.
+		if req.Method == "agent.attach" {
+			s.agent.attach(c, req.ID) // replies itself, in order with agent events
+			continue
+		}
 		if req.Method == "term.input" || req.Method == "term.resize" {
 			c.dispatch(req)
 		} else {
@@ -145,6 +156,8 @@ func (c *Conn) dispatch(req request) {
 func (c *Conn) send(v any) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	// A stalled client must not hold up the agent (events are sent in order under a lock).
+	c.ws.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	if err := c.ws.WriteJSON(v); err != nil {
 		c.ws.Close()
 	}
@@ -163,8 +176,25 @@ func (s *Server) Broadcast(name string, data any) {
 	}
 }
 
+// broadcastAttached pushes an agent event to the connections that attached.
+// Callers hold agent.hmu, which keeps events in order with history snapshots.
+func (s *Server) broadcastAttached(ev event) {
+	s.mu.Lock()
+	conns := make([]*Conn, 0, len(s.conns))
+	for c := range s.conns {
+		if c.attached {
+			conns = append(conns, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		c.send(ev)
+	}
+}
+
 func (s *Server) Shutdown() {
 	s.agent.Stop()
+	s.removeState()
 	s.mu.Lock()
 	for c := range s.conns {
 		c.closeTerms()

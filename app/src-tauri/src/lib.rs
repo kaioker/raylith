@@ -27,10 +27,10 @@ struct Target {
 
 /// The single JSON line raylithd prints on stdout once it is listening.
 #[derive(Deserialize)]
-struct Ready {
-    addr: String,
-    token: String,
-    root: String,
+pub(crate) struct Ready {
+    pub addr: String,
+    pub token: String,
+    pub root: String,
 }
 
 pub(crate) fn no_window(cmd: &mut Command) {
@@ -133,12 +133,17 @@ fn connect_ssh_blocking(app: &AppHandle, host: &str, root: &str, daemon_path: &s
     }
     let session = app.state::<Session>();
     let root = if root.is_empty() { "~" } else { root };
-    let (root, daemon) = if daemon_path.is_empty() {
+    if daemon_path.is_empty() {
+        // The normal path: raylithd lives in <root>/.raylith and runs detached,
+        // so this ssh only forwards a port. Closing the window or losing the
+        // network drops the tunnel, not the daemon or a running Claude turn.
         let i = install::ensure(app, host, root)?;
-        (i.root, i.daemon)
-    } else {
-        (root.to_string(), daemon_path.to_string())
-    };
+        let d = install::start_or_reuse(app, host, &i)?;
+        let local = forward(host, &d.addr, &session)?;
+        return Ok(Target { url: format!("ws://127.0.0.1:{local}/ws"), token: d.token, root: d.root });
+    }
+    // A custom daemon path: run it inside this ssh session (it stops on disconnect).
+    let (root, daemon) = (root.to_string(), daemon_path.to_string());
     let mut last_err = String::new();
     // The remote port is picked here so a single ssh process can both forward
     // it and run the daemon; retry if it happens to be taken on the host.
@@ -174,6 +179,59 @@ fn connect_ssh_blocking(app: &AppHandle, host: &str, root: &str, daemon_path: &s
         }
     }
     Err(last_err)
+}
+
+/// Opens `ssh -N -L` from a free local port to `remote_addr` (127.0.0.1:port on
+/// the host) and waits until the tunnel accepts connections. The ssh process is
+/// the session: it is killed on the next connect or when the app quits.
+fn forward(host: &str, remote_addr: &str, session: &Session) -> Result<u16, String> {
+    let local = free_port()?;
+    let mut cmd = Command::new("ssh");
+    cmd.args([
+        "-T", "-N",
+        "-o", "BatchMode=yes",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=3",
+        // its own connection, never a shared one (forwards on a shared master outlive us)
+        "-o", "ControlMaster=no",
+        "-o", "ControlPath=none",
+        "-L", &format!("127.0.0.1:{local}:{remote_addr}"),
+        host,
+    ]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    no_window(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| format!("could not run ssh: {e}"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            let mut err = String::new();
+            if let Some(mut e) = child.stderr.take() {
+                use std::io::Read;
+                let _ = e.read_to_string(&mut err);
+            }
+            return Err(format!("ssh tunnel to {host} closed: {}", err.trim()));
+        }
+        if std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], local).into(), Duration::from_millis(200)).is_ok() {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            return Err(format!("timed out opening the ssh tunnel to {host}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if let Some(err) = child.stderr.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                eprintln!("[ssh {local}] {line}");
+            }
+        });
+    }
+    if let Some(mut old) = session.0.lock().unwrap().replace(child) {
+        let _ = old.kill();
+    }
+    Ok(local)
 }
 
 /// raylithd ships next to the app binary (Tauri externalBin), or is found on PATH.

@@ -1,0 +1,76 @@
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"os"
+	"time"
+)
+
+// stateInfo is what the app reads from <project>/.raylith/daemon.json to find
+// a daemon that is already running and connect to it instead of starting one.
+// Written as one line, mode 0600 (it holds the token).
+type stateInfo struct {
+	path  string
+	Pid   int    `json:"pid"`
+	Addr  string `json:"addr"`
+	Token string `json:"token"`
+	Tag   string `json:"tag"`
+	Root  string `json:"root"`
+	Busy  bool   `json:"busy"` // a Claude turn is running: replacing this daemon would kill it
+}
+
+func (s *Server) writeState() {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	if s.state.path == "" {
+		return
+	}
+	s.state.Busy = s.agent.Status().Busy
+	b, _ := json.Marshal(s.state)
+	tmp := s.state.path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		log.Printf("state file: %v", err)
+		return
+	}
+	if err := os.Rename(tmp, s.state.path); err != nil {
+		log.Printf("state file: %v", err)
+	}
+}
+
+func (s *Server) removeState() {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	if s.state.path == "" {
+		return
+	}
+	// Only remove it if it is still ours (a newer daemon may have replaced it).
+	if b, err := os.ReadFile(s.state.path); err == nil {
+		var cur stateInfo
+		if json.Unmarshal(b, &cur) == nil && cur.Pid != s.state.Pid {
+			return
+		}
+	}
+	os.Remove(s.state.path)
+}
+
+// watchIdle calls quit once there have been no clients and no running Claude
+// turn for the whole of idle.
+func (s *Server) watchIdle(idle time.Duration, quit func()) {
+	var since time.Time
+	for range time.Tick(30 * time.Second) {
+		s.mu.Lock()
+		clients := len(s.conns)
+		s.mu.Unlock()
+		if clients > 0 || s.agent.Status().Busy {
+			since = time.Time{}
+			continue
+		}
+		if since.IsZero() {
+			since = time.Now()
+		} else if time.Since(since) >= idle {
+			quit()
+			return
+		}
+	}
+}

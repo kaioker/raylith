@@ -46,7 +46,7 @@ async function main() {
   const v1 = h('div', { class: 'split-v' });
   const v2 = h('div', { class: 'split-v' });
   const shell = h('div', { class: 'shell' }, sidebar, v1, center, v2, agentEl);
-  const lost = h('div', { class: 'lost', hidden: true }, h('div', {}, 'Connection lost.'), h('button', { class: 'btn primary', onclick: () => location.reload() }, 'Reconnect'));
+  const lost = h('div', { class: 'lost', hidden: true }, h('div', {}, 'Connection lost.'), h('small', {}, 'Claude keeps working on the host. Reconnect to pick up where it is.'), h('button', { class: 'btn primary', onclick: () => location.reload() }, 'Reconnect'));
   const topbar = h(
     'header',
     { class: 'topbar nav-top' },
