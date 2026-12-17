@@ -104,9 +104,10 @@ fn version_of(bytes: &[u8]) -> String {
     format!("{:016x}-{}", h.finish(), bytes.len())
 }
 
-pub fn ensure(app: &AppHandle, host: &str, root: &str) -> Result<Installed, String> {
+pub fn ensure(app: &AppHandle, window: &str, host: &str, root: &str) -> Result<Installed, String> {
+    // progress goes only to the window that is connecting
     let progress = |msg: String| {
-        let _ = app.emit("connect-progress", msg);
+        let _ = app.emit_to(window, "connect-progress", msg);
     };
     progress(format!("Checking {host}…"));
 
@@ -167,9 +168,9 @@ pub fn ensure(app: &AppHandle, host: &str, root: &str) -> Result<Installed, Stri
 /// turn keeps going after the app disconnects, and the next connect lands back
 /// in the same conversation. An outdated daemon is replaced only while it is
 /// idle; one that is mid-turn is kept until a later connect.
-pub fn start_or_reuse(app: &AppHandle, host: &str, i: &Installed) -> Result<Running, String> {
+pub fn start_or_reuse(app: &AppHandle, window: &str, host: &str, i: &Installed) -> Result<Running, String> {
     let progress = |msg: String| {
-        let _ = app.emit("connect-progress", msg);
+        let _ = app.emit_to(window, "connect-progress", msg);
     };
     let dir = crate::remote_quote(&format!("{}/.raylith", i.root));
     // Running = the pid in daemon.json is alive and really is a raylithd.

@@ -12,7 +12,9 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, RunEvent, State};
 
@@ -26,6 +28,30 @@ struct MuxForward {
     host: String,
     spec: String,
 }
+
+/// One Session per window, so each window can be connected somewhere else.
+#[derive(Default)]
+struct Sessions(Mutex<HashMap<String, Arc<Session>>>);
+
+impl Sessions {
+    fn get(&self, window: &str) -> Arc<Session> {
+        self.0.lock().unwrap().entry(window.to_string()).or_default().clone()
+    }
+    fn close(&self, window: &str) {
+        if let Some(s) = self.0.lock().unwrap().remove(window) {
+            s.close();
+        }
+    }
+    fn close_all(&self) {
+        for (_, s) in self.0.lock().unwrap().drain() {
+            s.close();
+        }
+    }
+}
+
+/// What a new window should do first (a folder to open), by window label.
+#[derive(Default)]
+struct PendingOpen(Mutex<HashMap<String, String>>);
 
 impl Session {
     /// Closes whatever the previous connection left open.
@@ -146,22 +172,23 @@ pub(crate) fn remote_quote(s: &str) -> String {
 /// it detached (or reuses the one running there) and forwards its port.
 /// Runs off the main thread so the window stays responsive during an upload.
 #[tauri::command]
-async fn connect_ssh(app: AppHandle, host: String, root: String) -> Result<Target, String> {
-    tauri::async_runtime::spawn_blocking(move || connect_ssh_blocking(&app, host.trim(), root.trim()))
+async fn connect_ssh(app: AppHandle, window: tauri::Window, host: String, root: String) -> Result<Target, String> {
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || connect_ssh_blocking(&app, &label, host.trim(), root.trim()))
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn connect_ssh_blocking(app: &AppHandle, host: &str, root: &str) -> Result<Target, String> {
+fn connect_ssh_blocking(app: &AppHandle, window: &str, host: &str, root: &str) -> Result<Target, String> {
     if host.is_empty() {
         return Err("enter a host".into());
     }
-    let session = app.state::<Session>();
+    let session = app.state::<Sessions>().get(window);
     let root = if root.is_empty() { "~" } else { root };
     // raylithd runs detached, so the tunnel only forwards a port: closing the
     // window or losing the network drops the tunnel, not the daemon or a turn.
-    let i = install::ensure(app, host, root)?;
-    let d = install::start_or_reuse(app, host, &i)?;
+    let i = install::ensure(app, window, host, root)?;
+    let d = install::start_or_reuse(app, window, host, &i)?;
     let local = forward(host, &d.addr, &session)?;
     Ok(Target { url: format!("ws://127.0.0.1:{local}/ws"), token: d.token, root: d.root })
 }
@@ -270,7 +297,8 @@ fn local_daemon() -> PathBuf {
 }
 
 #[tauri::command]
-fn connect_local(root: String, session: State<Session>) -> Result<Target, String> {
+fn connect_local(root: String, window: tauri::Window, sessions: State<Sessions>) -> Result<Target, String> {
+    let session = sessions.get(window.label());
     let mut root = if root.is_empty() { "~".to_string() } else { root };
     if let Some(rest) = root.strip_prefix('~') {
         let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
@@ -381,25 +409,59 @@ fn ssh_config_file(file: Option<String>) -> Result<ConfigFile, String> {
     })
 }
 
+static NEXT_WINDOW: AtomicU32 = AtomicU32::new(2);
+
+/// Opens another window (a connect screen of its own), offset from the one
+/// asking. `open` is handed to the new window (see `take_open`): JSON for a
+/// host or folder to pick or connect to right away.
+#[tauri::command]
+async fn new_window(app: AppHandle, window: tauri::Window, open: Option<String>) -> Result<(), String> {
+    let mut conf = app.config().app.windows.first().cloned().ok_or("no window config")?;
+    conf.label = format!("w{}", NEXT_WINDOW.fetch_add(1, Ordering::Relaxed));
+    if let Some(o) = open {
+        app.state::<PendingOpen>().0.lock().unwrap().insert(conf.label.clone(), o);
+    }
+    let mut b = tauri::WebviewWindowBuilder::from_config(&app, &conf).map_err(|e| e.to_string())?;
+    if let (Ok(pos), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
+        let p = pos.to_logical::<f64>(scale);
+        b = b.position(p.x + 28.0, p.y + 28.0);
+    }
+    b.build().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What `new_window` was asked to open in this window, once.
+#[tauri::command]
+fn take_open(window: tauri::Window, pending: State<PendingOpen>) -> Option<String> {
+    pending.0.lock().unwrap().remove(window.label())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // ssh runs this same binary to ask for a PIN, passphrase or key touch.
     askpass::helper();
     let mut prompts = askpass::prepare();
     tauri::Builder::default()
-        .manage(Session::default())
+        .manage(Sessions::default())
+        .manage(PendingOpen::default())
         .setup(move |app| {
             if let Some((listener, token)) = prompts.take() {
                 askpass::serve_on(app.handle(), listener, token);
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs, ssh_config_file, askpass::ssh_prompt_reply])
+        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs, ssh_config_file, new_window, take_open, askpass::ssh_prompt_reply])
+        .on_window_event(|window, event| {
+            // a closed window drops its tunnel (the daemon and Claude keep running)
+            if let tauri::WindowEvent::Destroyed = event {
+                window.app_handle().state::<Sessions>().close(window.label());
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building Raylith Editor")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                app.state::<Session>().close();
+                app.state::<Sessions>().close_all();
             }
         });
 }

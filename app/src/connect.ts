@@ -1,4 +1,5 @@
 import { h } from './util';
+import { newWindow, newWindowButton, newWindowKeys, takeOpen, wantsNewWindow } from './windows';
 
 export interface Target {
   url: string; // ws://127.0.0.1:PORT/ws
@@ -313,8 +314,8 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
               class: `mount-row${m === 'local' ? ' local' : ''}`,
               role: 'button',
               tabindex: '0',
-              title: `Connect to ${alias || 'this computer'}: ${r.root}`,
-              onclick: () => connectTo(r),
+              title: `Connect to ${alias || 'this computer'}: ${r.root}\n${newWindowKeys.startsWith('⌘') ? '⌘' : 'Ctrl'}-click: in a new window`,
+              onclick: (e: MouseEvent) => (wantsNewWindow(e) ? void newWindow({ mode: r.mode, host: r.host, root: r.root }) : connectTo(r)),
               onkeydown: (e: KeyboardEvent) => {
                 if (e.key === 'Enter') connectTo(r);
               },
@@ -349,8 +350,9 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
             type: 'button',
             class: `host-row${m === 'local' ? ' local' : ''}${selected ? ' selected' : ''}`,
             title: detail ? `${label}  (${detail})` : label,
-            onclick: () => pick(m, alias),
-            ondblclick: () => {
+            onclick: (e: MouseEvent) => (wantsNewWindow(e) ? void newWindow({ mode: m, host: alias, root: '' }) : pick(m, alias)),
+            ondblclick: (e: MouseEvent) => {
+              if (wantsNewWindow(e)) return;
               pick(m, alias);
               form.requestSubmit();
             },
@@ -464,6 +466,12 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
     if (isTauri) {
       renderHosts();
       void loadHosts();
+      // opened with Cmd-click on a host or folder: pick it, or connect right away
+      void takeOpen().then((o) => {
+        if (!o) return;
+        if (o.root) connectTo({ ...o, at: 0 });
+        else pick(o.mode, o.host);
+      });
       // back from editing ~/.ssh/config: pick up the changes
       window.addEventListener('focus', loadHosts);
     }
@@ -477,8 +485,9 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
         let t: Target;
         if (isTauri) {
           const { invoke } = await import('@tauri-apps/api/core');
-          const { listen } = await import('@tauri-apps/api/event');
-          stopProgress = await listen<string>('connect-progress', (ev) => (status.textContent = ev.payload));
+          const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+          // only this window's connect (other windows may be connecting too)
+          stopProgress = await getCurrentWebviewWindow().listen<string>('connect-progress', (ev) => (status.textContent = ev.payload));
           if (mode === 'ssh' && !host.value.trim()) throw new Error('Pick a host, or This computer.');
           localStorage.setItem('raylith.connect', JSON.stringify({ mode, host: host.value, folder: folder.value }));
           const res = await invoke<{ url: string; token: string; root: string }>(
@@ -511,7 +520,9 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
         h(
           'header',
           { class: 'topbar nav-top', 'data-tauri-drag-region': '' },
-          h('div', { class: 'brand', 'data-tauri-drag-region': '' }, h('span', { class: 'brand-mark', 'data-tauri-drag-region': '' }), 'Raylith Editor'),
+          h('div', { class: 'brand', 'data-tauri-drag-region': '' }, 'Raylith Editor'),
+          h('span', { class: 'spacer', 'data-tauri-drag-region': '' }),
+          isTauri ? newWindowButton() : null,
         ),
         h('div', { class: 'connect-body' }, form),
       ),

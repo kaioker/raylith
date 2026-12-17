@@ -253,7 +253,7 @@ export class Tree {
     const target = this.expanded.get(dir);
     if (!target) return;
     const depth = dir === '' ? 0 : dir.split('/').length;
-    const ghost = h('div', { class: 'tree-row editing ghost', style: `padding-left:${8 + depth * 12}px` }, h('span', { class: 'caret' }), folder ? folderIcon(false) : fileIcon(''));
+    const ghost = h('div', { class: 'tree-row editing ghost', style: `padding-left:${8 + depth * 12}px` }, folder ? folderIcon(false) : fileIcon(''));
     target.prepend(ghost);
     ghost.scrollIntoView({ block: 'nearest' });
     const name = await this.nameBox(ghost, '', false);
@@ -296,7 +296,7 @@ export class Tree {
     for (const e of entries) {
       const pad = { style: `padding-left:${8 + depth * 12}px` };
       if (!e.dir) {
-        const row = h('div', { class: 'tree-row file', ...pad, title: `${e.path}\nDouble-click to open` }, h('span', { class: 'caret' }), fileIcon(e.name), h('span', { class: 'tree-name' }, e.name));
+        const row = h('div', { class: 'tree-row file', ...pad, title: `${e.path}\nDouble-click to open` }, fileIcon(e.name), h('span', { class: 'tree-name' }, e.name));
         row.dataset.path = e.path;
         row.addEventListener('click', (ev) => this.click(ev, e.path));
         row.addEventListener('dblclick', () => this.hooks.open(e.path));
@@ -306,19 +306,17 @@ export class Tree {
       }
       const children = h('div');
       const isOpen = this.expanded.has(e.path);
-      const caret = h('span', { class: 'caret' }, isOpen ? '▾' : '▸');
+      // no caret: the folder icon shows open or closed
       const icon = h('span', { class: 'icon-slot' }, folderIcon(isOpen));
-      const row = h('div', { class: 'tree-row dir', ...pad, title: e.path }, caret, icon, h('span', { class: 'tree-name' }, e.name));
+      const row = h('div', { class: 'tree-row dir', ...pad, title: e.path }, icon, h('span', { class: 'tree-name' }, e.name));
       row.dataset.path = e.path;
       const toggle = () => {
         if (this.expanded.has(e.path)) {
           this.collapse(e.path);
           children.replaceChildren();
-          caret.textContent = '▸';
           icon.replaceChildren(folderIcon(false));
         } else {
           this.expanded.set(e.path, children);
-          caret.textContent = '▾';
           icon.replaceChildren(folderIcon(true));
           this.renderDir(e.path, children, depth + 1);
         }

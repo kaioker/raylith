@@ -4,6 +4,7 @@
    Layers are separated by the next layer's colour rather than a border colour.
    Teal (#008782) is the single accent. */
 :root[data-theme="azule"] {
+  --rim: #e4e8eb; /* light grey edge that sets solid teal apart from the greys */
   --bg:        #a1acb0;
   --surface:   #e4e8eb;
   --surface-2: #e4e8eb;
@@ -107,7 +108,7 @@ button { font: inherit; color: inherit; }
   cursor: pointer;
 }
 .btn:hover { background: var(--hover); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 0 0 1px var(--rim); }
 .btn.primary:hover { background: var(--accent-strong); }
 .btn.small { padding: 2px 10px; font-size: 12px; }
 .btn.ghost { background: transparent; border-color: var(--border-strong); }
@@ -127,7 +128,6 @@ button { font: inherit; color: inherit; }
   padding: 0 18px;
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; }
-.brand-mark { width: 22px; height: 22px; background: var(--accent); transform: rotate(45deg) scale(.75); }
 .top-label { color: var(--ink-2); font-size: 13px; padding: 4px 10px; background: var(--surface-2); }
 .conn-dot { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
 .conn-dot::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
@@ -159,7 +159,6 @@ button { font: inherit; color: inherit; }
   padding: 3px 8px; cursor: pointer; white-space: nowrap; overflow: hidden;
   font-size: 13px; color: var(--ink); display: flex; align-items: center; gap: 5px;
 }
-.tree-row .caret { flex: none; width: 10px; }
 .tree-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .icon-slot { display: inline-flex; flex: none; }
 .ficon { width: 16px; height: 16px; flex: none; display: block; }
@@ -170,7 +169,7 @@ button { font: inherit; color: inherit; }
 }
 .tree-row:hover { background: var(--hover); }
 .tree-row.dir { font-weight: 500; }
-.tree-row.selected { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.tree-row.selected { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px var(--rim); }
 .tree:focus { outline: none; }
 .tree:focus .tree-row.selected { background: rgba(0, 135, 130, .32); }
 .caret { display: inline-block; width: 14px; color: var(--ink-disabled); font-size: 10px; }
@@ -274,7 +273,7 @@ button { font: inherit; color: inherit; }
 @keyframes pulse { 50% { opacity: .3; } }
 .agent-log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .msg { padding: 10px 12px; white-space: pre-wrap; word-wrap: break-word; background: var(--surface); }
-.msg.user { background: var(--accent); color: #fff; align-self: flex-end; max-width: 88%; }
+.msg.user { background: var(--accent); color: #fff; align-self: flex-end; max-width: 88%; box-shadow: 0 0 0 1px var(--rim); }
 .msg.assistant code { font: 12px var(--mono); background: var(--active); padding: 1px 4px; }
 .msg pre, .msg .code {
   font: 12px/1.5 var(--mono); background: #272727; color: #e4e8eb; padding: 8px 10px;
@@ -540,3 +539,5 @@ button.cchip { cursor: pointer; }
 .ac-use { display: flex; gap: 10px; align-items: baseline; border-bottom: 1px solid var(--border); }
 .ac-use-label { font: 600 13px var(--sans); color: var(--accent-strong); }
 .ac-use-path { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }
+.top-btn { display: inline-flex; align-items: center; padding: 4px 6px; color: var(--ink-2); }
+.top-btn:hover { color: var(--ink); background: var(--hover); }

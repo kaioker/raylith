@@ -7,6 +7,7 @@ import { inspect } from './inspect';
 import { Rpc } from './rpc';
 import type { Terminal } from '@xterm/xterm';
 import { installSshPrompts } from './sshprompt';
+import { installNewWindowShortcut, newWindowButton } from './windows';
 import { startTerminal } from './terminal';
 import { Tree } from './tree';
 import { debounce, h, splitter } from './util';
@@ -15,6 +16,7 @@ document.documentElement.dataset.theme = 'azule';
 // In the app on macOS the title bar is hidden and the top bar stands in for it.
 if ('__TAURI_INTERNALS__' in window && /Mac/.test(navigator.platform)) document.documentElement.classList.add('mac-titlebar');
 void installSshPrompts();
+installNewWindowShortcut();
 const app = document.getElementById('root')!;
 
 async function main() {
@@ -55,9 +57,10 @@ async function main() {
   const topbar = h(
     'header',
     { class: 'topbar nav-top', 'data-tauri-drag-region': '' },
-    h('div', { class: 'brand', 'data-tauri-drag-region': '' }, h('span', { class: 'brand-mark', 'data-tauri-drag-region': '' }), 'Raylith Editor'),
+    h('div', { class: 'brand', 'data-tauri-drag-region': '' }, 'Raylith Editor'),
     h('span', { class: 'top-label', title: info.root, 'data-tauri-drag-region': '' }, `${info.hostname} · ${info.root}`),
     h('span', { class: 'spacer', 'data-tauri-drag-region': '' }),
+    newWindowButton(),
     h('span', { class: 'conn-dot', 'data-tauri-drag-region': '' }, info.os),
   );
   app.replaceChildren(h('div', { class: 'app' }, topbar, shell), lost);
