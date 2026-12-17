@@ -81,13 +81,14 @@ var upgrader = websocket.Upgrader{
 func NewServer(root, token string, ac AgentConfig) *Server {
 	s := &Server{root: root, token: token, conns: map[*Conn]struct{}{}}
 	s.agent = NewAgents(s, ac)
-	s.watcher = StartWatcher(s)
+	s.watcher = StartWatcher(s, raiseFileLimit())
 	s.handlers = map[string]handler{
 		"info": s.handleInfo,
 	}
 	registerFS(s)
 	registerTerm(s)
 	registerGit(s)
+	registerGitHub(s)
 	registerAgent(s)
 	registerClaude(s)
 	return s

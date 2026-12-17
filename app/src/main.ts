@@ -11,6 +11,8 @@ import { versionLabel } from './version';
 import { type Shell, startTerminal } from './terminal';
 import { ClaudeHost } from './claude';
 import { StatusBar } from './statusbar';
+import { GitHubCard } from './github';
+import { History } from './history';
 import { Tree } from './tree';
 import { debounce, h, splitter } from './util';
 
@@ -41,9 +43,11 @@ async function main() {
   // ---- layout ------------------------------------------------------------
   const filesTab = h('button', { class: 'side-tab active' }, 'Files');
   const changesTab = h('button', { class: 'side-tab' }, 'Changes');
+  const historyTab = h('button', { class: 'side-tab', title: 'Commits on every branch' }, 'History');
   const treeEl = h('div', { class: 'side-body tree' });
   const changesEl = h('div', { class: 'side-body changes', hidden: true });
-  const sidebar = h('aside', { class: 'sidebar nav-side' }, h('div', { class: 'side-tabs' }, filesTab, changesTab), treeEl, changesEl);
+  const historyEl = h('div', { class: 'side-body history', hidden: true });
+  const sidebar = h('aside', { class: 'sidebar nav-side' }, h('div', { class: 'side-tabs' }, filesTab, changesTab, historyTab), treeEl, changesEl, historyEl);
 
   const tabsEl = h('div', { class: 'tabs' });
   const editorEl = h('div', { class: 'editor' });
@@ -80,6 +84,11 @@ async function main() {
 
   const shellReady = startTerminal(rpc, termEl);
   shellReady.catch(() => {}); // reported below
+  const runInTerminal = async (cmd: string) => {
+    termBox.hidden = hSplit.hidden = false;
+    const sh = await shellReady;
+    await sh.run(cmd);
+  };
 
   // ---- components --------------------------------------------------------
   const editors = new Editors(rpc, tabsEl, editorEl, diffEl, agentEl);
@@ -95,21 +104,42 @@ async function main() {
     moved: (from, to) => editors.moved(from, to),
     error: (msg) => alert(msg),
   });
-  const changes = new Changes(rpc, changesEl, (p) => editors.showDiff(p));
+  const github = new GitHubCard(rpc, {
+    hostName: info.hostname,
+    runInTerminal: (cmd) => runInTerminal(cmd),
+    published: () => {
+      void changes.refresh();
+      void history.refresh(true);
+      void statusbar.refreshGit();
+    },
+  });
+  const changes = new Changes(rpc, changesEl, (p) => editors.showDiff(p), github.el);
+  const history = new History(rpc, historyEl, (p, parent, hash, old) => editors.showCommitDiff(p, parent, hash, old));
   changes.onCount = (n) => {
     changesTab.textContent = n ? `Changes (${n})` : 'Changes';
     statusbar.setChanges(n);
   };
 
-  const showSide = (which: 'files' | 'changes') => {
+  const showSide = (which: 'files' | 'changes' | 'history') => {
     filesTab.classList.toggle('active', which === 'files');
     changesTab.classList.toggle('active', which === 'changes');
+    historyTab.classList.toggle('active', which === 'history');
     treeEl.hidden = which !== 'files';
     changesEl.hidden = which !== 'changes';
-    if (which === 'changes') changes.refresh();
+    historyEl.hidden = which !== 'history';
+    if (which === 'changes') {
+      changes.refresh();
+      void github.refresh();
+    }
+    if (which === 'history') void history.refresh(true);
   };
   filesTab.onclick = () => showSide('files');
   changesTab.onclick = () => showSide('changes');
+  historyTab.onclick = () => showSide('history');
+  // commits, branch switches and pulls made outside Raylith show up when you come back
+  window.addEventListener('focus', () => {
+    if (!historyEl.hidden) void history.refresh(true);
+  });
 
   const agent = new AgentPane(rpc, agentEl, {
     root: info.root,
@@ -119,7 +149,11 @@ async function main() {
       showSide('changes');
       editors.showDiff(p);
     },
-    onTurnEnd: () => changes.refresh(),
+    onTurnEnd: () => {
+      changes.refresh();
+      void history.refresh();
+      void statusbar.refreshGit();
+    },
     editorContext: () => editors.context(),
     onEditorContext: (cb) => editors.onContext(cb),
     treeSelection: () => tree.selection(),
@@ -132,11 +166,7 @@ async function main() {
     onState: (state) => editors.setClaudeState(state),
     claude,
     hostName: info.hostname,
-    runInTerminal: async (cmd) => {
-      termBox.hidden = hSplit.hidden = false;
-      const sh = await shellReady;
-      await sh.run(cmd);
-    },
+    runInTerminal,
     onSummary: (s) => statusbar.setAgents(s),
   });
   void claude.start();

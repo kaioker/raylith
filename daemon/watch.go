@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -21,35 +24,86 @@ type Watcher struct {
 	mu      sync.Mutex
 	pending map[string]struct{}
 	timer   *time.Timer
+
+	amu    sync.Mutex
+	budget int  // descriptors still free for watching (kqueue needs one per file)
+	full   bool // ran out: folders past this point don't refresh live
 }
 
-func StartWatcher(s *Server) *Watcher {
+// build output and caches: huge, machine-written, not worth watching
+var unwatchedNames = map[string]bool{
+	".build": true, "DerivedData": true, "Pods": true, ".gradle": true, ".terraform": true,
+	".tox": true, ".mypy_cache": true, ".pytest_cache": true, ".ruff_cache": true, "venv": true,
+	".nuxt": true, ".svelte-kit": true, ".turbo": true, ".parcel-cache": true, ".angular": true,
+	"bower_components": true, ".dart_tool": true, ".pub-cache": true, ".zig-cache": true, "zig-out": true,
+}
+
+// kqueue (macOS, BSD) holds an open descriptor for every file in a watched
+// folder; inotify (Linux) and Windows need one handle per folder.
+var perFileWatch = runtime.GOOS == "darwin" || strings.HasSuffix(runtime.GOOS, "bsd")
+
+func StartWatcher(s *Server, fileLimit uint64) *Watcher {
 	fw, err := fsnotify.NewWatcher()
 	if err != nil {
 		log.Printf("file watching disabled: %v", err)
 		return nil
 	}
-	w := &Watcher{srv: s, w: fw, pending: map[string]struct{}{}}
-	w.addTree(s.root)
-	go w.loop()
+	// leave room for the server, terminals, Claude and git
+	budget := int(fileLimit) - 512
+	if fileLimit > 4096 {
+		budget = int(fileLimit) * 3 / 4
+	}
+	w := &Watcher{srv: s, w: fw, pending: map[string]struct{}{}, budget: budget}
+	go func() {
+		w.addTree(s.root)
+		w.loop()
+	}()
 	return w
 }
 
-// fsnotify is not recursive on any OS, so add every folder ourselves.
+// fsnotify is not recursive on any OS, so add every folder ourselves, until
+// the descriptor budget or the system's watch limit runs out.
 func (w *Watcher) addTree(dir string) {
+	w.amu.Lock()
+	defer w.amu.Unlock()
+	if w.full {
+		return
+	}
 	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
+		if err != nil || !d.IsDir() || w.full {
+			if w.full {
+				return filepath.SkipAll
+			}
 			return nil
 		}
-		if p != dir && ignoredNames[d.Name()] {
+		if p != dir && (ignoredNames[d.Name()] || unwatchedNames[d.Name()]) {
 			return filepath.SkipDir
+		}
+		cost := 1
+		if perFileWatch {
+			if ents, err := os.ReadDir(p); err == nil {
+				cost += len(ents)
+			}
+		}
+		if cost > w.budget {
+			w.stop(p, "too many files to watch")
+			return filepath.SkipAll
 		}
 		if err := w.w.Add(p); err != nil {
-			log.Printf("watch %s: %v", p, err)
-			return filepath.SkipDir
+			if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOSPC) {
+				w.stop(p, err.Error())
+				return filepath.SkipAll
+			}
+			return filepath.SkipDir // unreadable folder: skip it quietly
 		}
+		w.budget -= cost
 		return nil
 	})
+}
+
+func (w *Watcher) stop(at, why string) {
+	w.full = true
+	log.Printf("file watching stopped at %s (%s): edits in folders past it won't refresh by themselves", w.srv.wirePath(at), why)
 }
 
 func (w *Watcher) loop() {
@@ -65,6 +119,10 @@ func (w *Watcher) loop() {
 			if ev.Has(fsnotify.Create) {
 				if st, err := os.Stat(ev.Name); err == nil && st.IsDir() {
 					w.addTree(ev.Name)
+				} else if perFileWatch {
+					w.amu.Lock()
+					w.budget-- // kqueue opens the new file too
+					w.amu.Unlock()
 				}
 			}
 			w.queue(ev.Name)
@@ -83,7 +141,7 @@ func (w *Watcher) ignored(p string) bool {
 		return true
 	}
 	for _, part := range strings.Split(rel, "/") {
-		if ignoredNames[part] {
+		if ignoredNames[part] || unwatchedNames[part] {
 			return true
 		}
 	}

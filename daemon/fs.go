@@ -29,6 +29,7 @@ func registerFS(s *Server) {
 	s.handlers["fs.write"] = s.fsWrite
 	s.handlers["fs.find"] = s.fsFind
 	registerFileOps(s)
+	s.handlers["fs.upload"] = s.fsUpload
 }
 
 // resolve maps a wire path to an absolute path, refusing anything that

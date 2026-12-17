@@ -153,10 +153,24 @@ fn spawn_and_wait(mut cmd: Command, session: &Session) -> Result<Ready, String> 
         Err(e) => {
             let _ = child.kill();
             std::thread::sleep(Duration::from_millis(200));
-            let tail = err_tail.lock().unwrap().trim().to_string();
+            let tail = short_tail(&err_tail.lock().unwrap());
             Err(if tail.is_empty() { e } else { format!("{e}\n\n{tail}") })
         }
     }
+}
+
+/// The last few lines of raylithd's log, each kept short, for an error message.
+fn short_tail(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let skipped = lines.len().saturating_sub(4);
+    let mut out: Vec<String> = lines[skipped..]
+        .iter()
+        .map(|l| if l.chars().count() > 220 { format!("{}…", l.chars().take(220).collect::<String>()) } else { l.to_string() })
+        .collect();
+    if skipped > 0 {
+        out.insert(0, format!("({skipped} earlier lines in the log)"));
+    }
+    out.join("\n")
 }
 
 /// Quote for the remote shell. Single quotes work in sh/bash/zsh; a home-relative
@@ -446,6 +460,21 @@ fn disconnect(window: tauri::Window, sessions: State<Sessions>) {
 
 /// This build's version (vYY.WW.NN without the v), or "dev" for a build not
 /// made by scripts/build.mjs.
+/// Opens an https link in the system browser (the GitHub page of a project).
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c == '"') {
+        return Err("not an https link".into());
+    }
+    #[cfg(target_os = "macos")]
+    let r = Command::new("open").arg(&url).spawn();
+    #[cfg(target_os = "windows")]
+    let r = Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = Command::new("xdg-open").arg(&url).spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn app_version() -> &'static str {
     option_env!("RAYLITH_VERSION").unwrap_or("dev")
@@ -471,7 +500,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs, ssh_config_file, new_window, take_open, app_version, disconnect, askpass::ssh_prompt_reply])
+        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs, ssh_config_file, new_window, take_open, app_version, open_url, disconnect, askpass::ssh_prompt_reply])
         .on_window_event(|window, event| {
             // a closed window drops its tunnel (the daemon and Claude keep running)
             if let tauri::WindowEvent::Destroyed = event {

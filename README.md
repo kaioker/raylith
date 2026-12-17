@@ -25,7 +25,7 @@ Raylith Editor (Tauri, macOS / Windows / Linux)
 Claude is the first tab in the editor area and the one you start on; files open in tabs after it. Double-click the empty part of the tab bar for a new file; the first Cmd/Ctrl+S asks for its path in the tab (relative to the project, folders made as needed).
 
 - **Several conversations at once.** Each is its own `claude` process on the host. The title button lists the open ones (a dot shows working or waiting for you, and `+N` counts the others) plus **past conversations** in this folder, read from Claude Code's own session files, which reopen with their messages. **New** starts another without stopping the rest.
-- **Editor context.** The file you last looked at, and your selection in it, go along with your message (the chip above the box; click it to stop sharing). `@` completes files and folders in the project, and you can paste or drop images. `Ctrl/Cmd+L` brings the tree's selected files (as `@` mentions) or selected terminal output along.
+- **Editor context.** The file you last looked at, and your selection in it, go along with your message (the chip above the box; click it to stop sharing). `@` completes files and folders in the project, and you can paste images. Drop files onto the Claude tab to attach them: images go along with your message, anything else (a PDF, a log, a whole folder) is uploaded to `.raylith/attachments/` on the host and @-mentioned so Claude reads it there. `Ctrl/Cmd+L` brings the tree's selected files (as `@` mentions) or selected terminal output along.
 - **Edits open as a diff** in "Ask before edits" mode: change the proposed side or undo parts with the arrows, then **Accept** (your version is what gets written) or **Reject**.
 - **Plans and questions.** In Plan mode, Claude's plan arrives as a card: approve and switch to editing automatically or with prompts, or keep planning with feedback. Claude's multiple-choice questions show as buttons.
 - **Rewind.** Hover one of your messages and choose Rewind to restore the code (Claude Code's file checkpoints) and/or the conversation (it forks the session at that point) to before it; the message comes back to the input box.
@@ -36,6 +36,13 @@ Claude is the first tab in the editor area and the one you start on; files open 
 - **Status bar.** Along the bottom: the host, git branch and changed files, the conversation's model, mode and context, conversations working or waiting for you, your plan's usage (the fullest limit; click for all of them with reset times), and the Claude Code version and plan. Usage comes from Claude Code's `/usage` (it doesn't call the model or use any of your limit), refreshed after turns and every 5 minutes; limits turn amber at 80% and red at 95%.
 - **One ssh process per session.** It forwards the port and runs the daemon. Closing it stops the daemon, and nothing stays listening.
 - The daemon listens on `127.0.0.1` only and requires a random token per run.
+
+### Files, git and GitHub
+
+- **Drop files from your computer onto the file tree** to upload them to the host: onto a folder, onto a file (its folder), or onto empty space (the project folder). Folders keep their structure; large files go up in pieces with a progress bar; Raylith asks before replacing anything.
+- **Changes** lists what differs from the last commit. A project that isn't on GitHub yet gets **Publish to GitHub…**: pick a name and Private or Public, and Raylith makes it a git repository with a first commit (after showing what that would upload; `.env` files, keys, `node_modules` and files over GitHub's limits are left out and added to `.gitignore` unless you tick them back in), creates the GitHub repository and pushes. It uses the GitHub CLI (`gh`) on the host, signed in to your account, and offers to install it and sign you in (in the terminal) if needed. Once published, the top of Changes links to the repository.
+- **History** shows the commits of every branch as a graph, with branch and tag labels. Click a commit for its message and files, and a file for what that commit changed in it.
+- **Tabs** close like Chrome's: after you close one with its ×, the next tab's × slides under the pointer until the pointer leaves the tab bar, so you can close several in a row.
 
 ## Requirements
 
@@ -80,8 +87,8 @@ cd app && npm run dev
 
 | Path | What |
 |---|---|
-| `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `find.go` (@ file search), `inspect.go` (Inspect, rename, new, trash), `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code sessions), `sessions.go` (rewind, past conversations), `claude.go` (install and login state, commands, usage) |
-| `app/src/` | UI: `agent.ts` (Claude tab), `composer.ts` (message box), `editor.ts` (tabs, Monaco, diffs, edit review), `tree.ts` (explorer and its menu), `icons.ts`, `inspect.ts`, `changes.ts`, `terminal.ts`, `connect.ts`, `claude.ts` (install/login card, usage), `statusbar.ts`, `styles.css` (Azule theme) |
+| `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `find.go` (@ file search), `inspect.go` (Inspect, rename, new, trash), `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code sessions), `sessions.go` (rewind, past conversations), `claude.go` (install and login state, commands, usage), `github.go` (Publish to GitHub), `upload.go` (dropped files) |
+| `app/src/` | UI: `agent.ts` (Claude tab), `composer.ts` (message box), `editor.ts` (tabs, Monaco, diffs, edit review), `tree.ts` (explorer and its menu), `icons.ts`, `inspect.ts`, `changes.ts`, `terminal.ts`, `connect.ts`, `claude.ts` (install/login card, usage), `statusbar.ts`, `github.ts`, `history.ts` (commit graph), `upload.ts`, `styles.css` (Azule theme) |
 | `app/src-tauri/` | Native shell: `lib.rs` spawns ssh/raylithd and returns the URL + token |
 
 Keys: `Ctrl/Cmd+S` save · `Ctrl/Cmd+L` show Claude (with the tree or terminal selection) · `` Ctrl+` `` toggle terminal · Enter send, Shift+Enter newline. In the tree, a click selects, Shift extends, Cmd/Ctrl adds or removes one, and double-click or Enter opens. Right-click a file or folder for **Inspect** (size, lines, encoding, dates, permissions, symlink target, git status and last commit), Open, Add to Claude, Copy Path, Rename (F2), New File/Folder and Delete (Cmd+Backspace). Delete moves things to `.raylith/trash/<time>/` rather than removing them.

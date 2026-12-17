@@ -140,16 +140,6 @@ export class Composer {
         files.forEach((f) => this.addImage(f));
       }
     });
-    this.el.addEventListener('dragover', (e) => {
-      if ([...(e.dataTransfer?.items ?? [])].some((i) => i.type.startsWith('image/'))) e.preventDefault();
-    });
-    this.el.addEventListener('drop', (e) => {
-      const files = [...(e.dataTransfer?.files ?? [])].filter((f) => f.type.startsWith('image/'));
-      if (files.length) {
-        e.preventDefault();
-        files.forEach((f) => this.addImage(f));
-      }
-    });
     this.opts.onEditorContext(debounce(() => this.renderChips(), 100));
     this.opts.onTreeSelection(() => {
       this.shareTree = true;
@@ -288,7 +278,7 @@ export class Composer {
     this.chips.hidden = !chips.length;
   }
 
-  private async addImage(file: File) {
+  async addImage(file: File) {
     try {
       this.images.push(await loadImage(file));
       this.renderChips();

@@ -88,7 +88,7 @@ export class StatusBar {
     this.render();
   }
 
-  private async refreshGit() {
+  async refreshGit() {
     try {
       const st = await this.rpc.call<{ repo: boolean; branch?: string; changes: unknown[] }>('git.status');
       this.branch = st.repo ? st.branch || '' : '';

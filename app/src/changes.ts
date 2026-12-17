@@ -13,7 +13,10 @@ export class Changes {
   count = 0;
   onCount: (n: number) => void = () => {};
 
-  constructor(private rpc: Rpc, private el: HTMLElement, private onDiff: (path: string) => void) {
+  private list = h('div', { class: 'change-list' });
+
+  constructor(private rpc: Rpc, el: HTMLElement, private onDiff: (path: string) => void, top?: HTMLElement) {
+    el.replaceChildren(...(top ? [top] : []), this.list);
     this.refresh();
   }
 
@@ -22,20 +25,20 @@ export class Changes {
     try {
       res = await this.rpc.call('git.status');
     } catch (e) {
-      this.el.replaceChildren(h('div', { class: 'empty' }, String(e)));
+      this.list.replaceChildren(h('div', { class: 'empty' }, String(e)));
       return;
     }
     this.count = res.changes.length;
     this.onCount(this.count);
     if (!res.repo) {
-      this.el.replaceChildren(h('div', { class: 'empty' }, 'Not a git repository: the diff view needs git.'));
+      this.list.replaceChildren(h('div', { class: 'empty' }, 'Not a git repository yet, so there are no changes to show.'));
       return;
     }
     if (!res.changes.length) {
-      this.el.replaceChildren(h('div', { class: 'empty' }, 'No changes since the last commit.'));
+      this.list.replaceChildren(h('div', { class: 'empty' }, 'No changes since the last commit.'));
       return;
     }
-    this.el.replaceChildren(
+    this.list.replaceChildren(
       ...res.changes.map((c) =>
         h(
           'div',

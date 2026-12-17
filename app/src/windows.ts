@@ -67,3 +67,10 @@ export function disconnectButton(hasUnsaved: () => boolean, leaving: () => void)
       '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" d="M6.5 4.5H3.5v8h3M10 5.5l3 3-3 3M13 8.5H6.5"/></svg>',
   });
 }
+
+/** Opens an https link in the system browser. */
+export async function openUrl(url: string) {
+  if (!isTauri) return void window.open(url, '_blank', 'noopener');
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('open_url', { url });
+}

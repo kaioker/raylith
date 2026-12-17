@@ -2,6 +2,7 @@ import type { Rpc } from './rpc';
 import { h } from './util';
 import { type ClaudeHost, setupCard } from './claude';
 import type { AgentSummary } from './statusbar';
+import { droppedFiles, hasFiles, upload } from './upload';
 import { Composer, type Outgoing } from './composer';
 
 // The Claude pane: several conversations ("sessions") at once, each its own
@@ -147,6 +148,7 @@ export class AgentPane {
     };
     hooks.claude.onChange(probeCommands);
     this.composer.setCommands([]);
+    this.dropAttachments(root);
     root.append(
       h('div', { class: 'pane-header agent-header' }, sessionBtn, this.statusEl, h('span', { class: 'spacer' }), this.meter, this.stopBtn, newBtn),
       this.menu,
@@ -388,6 +390,60 @@ export class AgentPane {
     } catch (e) {
       this.append(h('div', { class: 'msg error' }, `Couldn't change that: ${(e as Error).message}`));
     }
+  }
+
+  // ---- drop files on the pane to attach them -------------------------------
+
+  /**
+   * Images go along as images; anything else (PDFs, logs, a folder) is
+   * uploaded to .raylith/attachments on the host and @-mentioned, so Claude
+   * reads it there. Files dragged from the tree are just mentioned.
+   */
+  private dropAttachments(root: HTMLElement) {
+    const overlay = h('div', { class: 'drop-overlay', hidden: true }, h('div', {}, 'Drop to attach'), h('small', {}, 'Images go along with your message; other files upload to the host for Claude to read.'));
+    root.append(overlay);
+    let depth = 0;
+    root.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      depth++;
+      overlay.hidden = false;
+    });
+    root.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      if (--depth <= 0) {
+        depth = 0;
+        overlay.hidden = true;
+      }
+    });
+    root.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = 'copy';
+    });
+    root.addEventListener('drop', async (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      overlay.hidden = true;
+      const { files, tops } = await droppedFiles(e.dataTransfer!);
+      // a lone image (or several) rides along as an image block
+      const images = files.filter((f) => !f.rel.includes('/') && /^image\/(png|jpeg|gif|webp)$/.test(f.file.type));
+      images.forEach((f) => void this.composer.addImage(f.file));
+      const rest = files.filter((f) => !images.includes(f));
+      if (rest.length) {
+        const d = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const dir = `.raylith/attachments/${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+        // no spaces: an @mention ends at the first one
+        const safe = (s: string) => s.replace(/\s+/g, '-');
+        const done = await upload(this.rpc, rest.map((f) => ({ ...f, rel: f.rel.split('/').map(safe).join('/') })), dir, { ask: false });
+        if (done?.length) {
+          const restTops = tops.filter((t) => rest.some((f) => f.rel === t || f.rel.startsWith(t + '/')));
+          this.composer.mention(restTops.map((t) => `${dir}/${safe(t)}`));
+        }
+      }
+      this.composer.focus();
+    });
   }
 
   // ---- commands Raylith handles itself -----------------------------------

@@ -24,6 +24,7 @@
           "y": 24
         },
         "theme": "Dark",
+        "dragDropEnabled": false,
         "backgroundColor": "#272727"
       }
     ],

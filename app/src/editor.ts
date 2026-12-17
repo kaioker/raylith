@@ -130,6 +130,7 @@ export class Editors {
   private editor: monaco.editor.IStandaloneCodeEditor;
   private diff: monaco.editor.IStandaloneDiffEditor;
   private diffOriginal: monaco.editor.ITextModel | null = null;
+  private diffPast: monaco.editor.ITextModel | null = null; // a commit's side, in History diffs
   private claudeTab: HTMLElement;
   private claudeDot: HTMLElement;
   private contextListeners: (() => void)[] = [];
@@ -311,7 +312,7 @@ export class Editors {
         title: 'Close',
         onclick: (e: Event) => {
           e.stopPropagation();
-          this.close(file.path);
+          this.closeFromX(file);
         },
       }, '×'),
     );
@@ -403,7 +404,26 @@ export class Editors {
     }
     this.diffOriginal?.dispose();
     this.diffOriginal = monaco.editor.createModel(orig.content, languageFor(path));
+    this.diff.updateOptions({ readOnly: false });
     this.diff.setModel({ original: this.diffOriginal, modified });
+    this.diffPast?.dispose();
+    this.diffPast = null;
+    this.showMode('diff');
+  }
+
+  /** What one commit did to a file (read-only): its parent's version vs its own. Paths are from the repository's top. */
+  async showCommitDiff(path: string, parent: string, hash: string, oldPath = '') {
+    this.leaveReview();
+    const at = (rev: string, p: string) =>
+      rev ? this.rpc.call<{ exists: boolean; content: string }>('git.fileAt', { rev, path: p }) : Promise.resolve({ exists: false, content: '' });
+    const [before, after] = await Promise.all([at(parent, oldPath || path), at(hash, path)]);
+    this.setActive(null);
+    const old = [this.diffOriginal, this.diffPast];
+    this.diffOriginal = monaco.editor.createModel(before.content, languageFor(oldPath || path));
+    this.diffPast = monaco.editor.createModel(after.content, languageFor(path));
+    this.diff.updateOptions({ readOnly: true });
+    this.diff.setModel({ original: this.diffOriginal, modified: this.diffPast });
+    old.forEach((m) => m?.dispose());
     this.showMode('diff');
   }
 
@@ -472,6 +492,30 @@ export class Editors {
     this.updateTab(f);
     this.contextChanged();
     this.editor.focus();
+  }
+
+  /**
+   * Closing with the × works like Chrome: until the pointer leaves the tab bar,
+   * tabs keep their places and the ones after the closed tab take its width,
+   * so the next tab's × slides in under the pointer and you can keep clicking.
+   */
+  private closeFromX(f: OpenFile) {
+    const tabs = [...this.tabsEl.querySelectorAll<HTMLElement>('.tab')];
+    const i = tabs.indexOf(f.tab);
+    const w = f.tab.getBoundingClientRect().width;
+    if (!this.tabsEl.classList.contains('closing')) {
+      tabs.forEach((t) => (t.style.width = `${t.getBoundingClientRect().width}px`)); // freeze where they are
+      this.tabsEl.classList.add('closing');
+      const release = () => {
+        this.tabsEl.classList.remove('closing');
+        this.tabsEl.querySelectorAll<HTMLElement>('.tab').forEach((t) => (t.style.width = ''));
+      };
+      this.tabsEl.addEventListener('mouseleave', release, { once: true });
+    }
+    tabs.slice(i + 1).forEach((t) => {
+      if (!t.classList.contains('claude-tab')) t.style.width = `${w}px`;
+    });
+    this.close(f.path);
   }
 
   close(path: string) {

@@ -1,5 +1,6 @@
 import { fileIcon, folderIcon } from './icons';
 import type { Rpc } from './rpc';
+import { droppedFiles, hasFiles, upload } from './upload';
 import { showMenu, type MenuItem } from './menu';
 import { basename, dirname, h } from './util';
 
@@ -35,6 +36,7 @@ export class Tree {
     el.append(rootBox);
     el.tabIndex = 0;
     el.addEventListener('keydown', (e) => this.onKey(e));
+    this.dropUploads();
     // right-click on empty space: new file/folder at the top
     el.addEventListener('contextmenu', (e) => {
       if ((e.target as HTMLElement).closest('.tree-row')) return;
@@ -350,6 +352,64 @@ export class Tree {
     for (const p of [...this.expanded.keys()]) {
       if (p === path || p.startsWith(path + '/')) this.expanded.delete(p);
     }
+  }
+
+  // ---- drop files from your computer to upload them -----------------------
+
+  /** The folder a drop at this point goes into: a folder row, a file's folder, or the top. */
+  private dropDir(target: EventTarget | null): string {
+    const row = (target as HTMLElement | null)?.closest<HTMLElement>('.tree-row:not(.ghost)');
+    if (!row) return '';
+    const p = row.dataset.path!;
+    return row.classList.contains('dir') ? p : dirname(p);
+  }
+
+  private dropUploads() {
+    let mark: HTMLElement | null = null;
+    const clear = () => {
+      mark?.classList.remove('drop-target');
+      this.el.classList.remove('drop-root');
+      mark = null;
+    };
+    this.el.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = 'copy';
+      const dir = this.dropDir(e.target);
+      const row = dir ? this.row(dir) ?? null : null;
+      if (row === mark && this.el.classList.contains('drop-root') === !dir) return;
+      clear();
+      mark = row;
+      mark?.classList.add('drop-target');
+      this.el.classList.toggle('drop-root', !dir);
+      this.el.title = `Drop to upload into ${dir || 'the project folder'}`;
+    });
+    this.el.addEventListener('dragleave', (e) => {
+      if (!this.el.contains(e.relatedTarget as Node | null)) {
+        clear();
+        this.el.title = '';
+      }
+    });
+    this.el.addEventListener('drop', async (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      const dir = this.dropDir(e.target);
+      clear();
+      this.el.title = '';
+      const { files, tops } = await droppedFiles(e.dataTransfer!);
+      const done = await upload(this.rpc, files, dir);
+      if (!done?.length) return;
+      if (dir && !this.expanded.has(dir)) {
+        this.row(dir)?.click(); // show where they went
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      this.refresh(done);
+      this.selected = new Set(tops.map((t) => (dir ? `${dir}/${t}` : t)));
+      setTimeout(() => {
+        this.paint();
+        this.row([...this.selected][0])?.scrollIntoView({ block: 'nearest' });
+      }, 300);
+    });
   }
 
   /** Re-list every expanded folder that contains a changed path. */
