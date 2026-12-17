@@ -73,6 +73,8 @@ interface Hooks {
 
 const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
 
+/** New conversations start in Auto: Claude decides what needs asking. */
+export const DEFAULT_MODE = 'auto';
 export const MODES: [string, string][] = [
   ['default', 'Ask before edits'],
   ['acceptEdits', 'Edit automatically'],

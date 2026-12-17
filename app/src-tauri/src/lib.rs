@@ -476,6 +476,21 @@ fn open_url(url: String) -> Result<(), String> {
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Who and where "This computer" is, shown like an ssh host's user@hostname.
+#[tauri::command]
+fn local_identity() -> String {
+    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+    let host = std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().trim_end_matches(".local").to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .unwrap_or_else(|| "localhost".into());
+    if user.is_empty() { host } else { format!("{user}@{host}") }
+}
+
 #[tauri::command]
 fn app_version() -> &'static str {
     option_env!("RAYLITH_VERSION").unwrap_or("dev")
@@ -502,7 +517,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs, ssh_config_file, new_window, take_open, app_version, open_url, disconnect, askpass::ssh_prompt_reply])
+        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs, ssh_config_file, new_window, take_open, app_version, local_identity, open_url, disconnect, askpass::ssh_prompt_reply])
         .on_window_event(|window, event| {
             // a closed window drops its tunnel (the daemon and Claude keep running)
             if let tauri::WindowEvent::Destroyed = event {

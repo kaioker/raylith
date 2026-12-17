@@ -2,6 +2,7 @@ import { MODELS, MODES, type SessionInfo } from './agent';
 import { type ClaudeHost, type LimitWindow, usesSubscription } from './claude';
 import type { Rpc } from './rpc';
 import { debounce, h } from './util';
+import { openUrl } from './windows';
 
 /** What the agent pane reports for the status bar. */
 export interface AgentSummary {
@@ -9,6 +10,9 @@ export interface AgentSummary {
   working: number;
   waiting: number;
 }
+
+const PLAN_URL = 'https://claude.ai/settings/billing';
+const USAGE_URL = 'https://claude.ai/settings/usage';
 
 // rate_limit_info window keys -> the line /usage prints for them
 const WINDOW_LABEL: Record<string, string> = {
@@ -50,7 +54,7 @@ export class StatusBar {
   constructor(private rpc: Rpc, private host: ClaudeHost, hostLabel: string, private showClaude: () => void) {
     this.conn = h('span', { class: 'sb-item sb-conn', title: 'Connected' }, h('span', { class: 'sb-dot ok' }), hostLabel);
     this.git = h('span', { class: 'sb-item', hidden: true });
-    this.claude = h('button', { class: 'sb-item sb-btn', onclick: () => this.showClaude() });
+    this.claude = h('button', { class: 'sb-item sb-btn', onclick: () => this.openPlan() });
     this.conv = h('span', { class: 'sb-item', hidden: true });
     this.ctx = h('span', { class: 'sb-item', hidden: true });
     this.usage = h('button', { class: 'sb-item sb-btn', hidden: true, onclick: (e: Event) => (e.stopPropagation(), this.togglePop()) });
@@ -143,8 +147,8 @@ export class StatusBar {
       this.claude.textContent = `Claude ${s.version ?? ''} · ${plan}`;
       if (!usesSubscription(s)) this.claude.classList.add('bad');
       this.claude.title = usesSubscription(s)
-        ? `Claude Code ${s.version ?? ''} on this host, using your ${plan} subscription`
-        : `Claude Code here is logged in with ${s.authMethod}: usage is billed per token, not your subscription`;
+        ? `Claude Code ${s.version ?? ''} on this host, using your ${plan} subscription.\nClick to see your plan on claude.ai`
+        : `Claude Code here is logged in with ${s.authMethod}: usage is billed per token, not your subscription.\nClick to see billing in the Claude Console`;
     }
 
     // the conversation on screen
@@ -194,6 +198,13 @@ export class StatusBar {
     }
   }
 
+  /** Your plan on Anthropic's site when Claude is set up here; the setup card when it isn't. */
+  private openPlan() {
+    const s = this.host.status;
+    if (!s?.installed || !s.loggedIn) return this.showClaude();
+    void openUrl(usesSubscription(s) ? PLAN_URL : 'https://console.anthropic.com/settings/billing');
+  }
+
   private renderPop() {
     const p = this.host.probe;
     const ago = p ? Math.max(0, Math.round((Date.now() - p.at) / 60000)) : null;
@@ -206,6 +217,7 @@ export class StatusBar {
       h('div', { class: 'sb-pop-foot' },
         this.host.probeError ? h('span', { class: 'sb-bad' }, this.host.probeError) : h('span', { class: 'sb-muted' }, ago === null ? 'Checking…' : ago === 0 ? 'Updated just now' : `Updated ${ago} min ago`),
         h('span', { class: 'spacer' }),
+        h('button', { class: 'btn small ghost', title: 'Your usage on claude.ai', onclick: () => void openUrl(USAGE_URL) }, 'claude.ai ↗'),
         h('button', { class: 'btn small ghost', onclick: () => void this.host.refreshProbe(true) }, 'Refresh')),
     );
   }

@@ -541,12 +541,10 @@ button.cchip { cursor: pointer; }
 .gear:hover { color: var(--accent); }
 .host-group .gear { visibility: hidden; margin-left: 4px; }
 .host-group:hover .gear { visibility: visible; }
-.host-row.local { padding-left: 10px; border-bottom: 1px solid var(--border); }
 .mount-row {
   display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name x" "path x";
   padding: 3px 6px 3px 40px; cursor: pointer; outline: none;
 }
-.mount-row.local { padding-left: 24px; }
 .mount-row:hover, .mount-row:focus-visible { background: var(--hover); }
 .mount-name { grid-area: name; font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mount-name::before { content: "▪ "; color: var(--accent); }

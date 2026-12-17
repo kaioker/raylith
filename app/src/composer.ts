@@ -1,6 +1,6 @@
 import type { Rpc } from './rpc';
 import type { EditorContext, SessionInfo } from './agent';
-import { MODELS, MODES } from './agent';
+import { DEFAULT_MODE, MODELS, MODES } from './agent';
 import { basename, debounce, dirname, h } from './util';
 
 // The message box under the Claude pane, with what the VS Code extension
@@ -113,7 +113,12 @@ export class Composer {
     this.modeSel = h('select', { class: 'compose-select', title: 'Permission mode: what Claude may do without asking' },
       ...MODES.map(([v, l]) => h('option', { value: v }, l)));
     this.modelSel = h('select', { class: 'compose-select', title: 'Model' }, ...MODELS.map(([v, l]) => h('option', { value: v }, l)));
-    this.modeSel.value = localStorage.getItem('raylith.mode') ?? 'default';
+    // Auto is the default; a choice saved before that became the default moves to it once
+    if (!localStorage.getItem('raylith.mode.auto')) {
+      localStorage.setItem('raylith.mode', DEFAULT_MODE);
+      localStorage.setItem('raylith.mode.auto', '1');
+    }
+    this.modeSel.value = localStorage.getItem('raylith.mode') ?? DEFAULT_MODE;
     this.modelSel.value = localStorage.getItem('raylith.model') ?? '';
     this.modeSel.onchange = () => {
       localStorage.setItem('raylith.mode', this.modeSel.value);
@@ -174,7 +179,7 @@ export class Composer {
       pick(this.modeSel, s.mode || 'default', MODES);
       pick(this.modelSel, s.model || '', MODELS);
     } else {
-      this.modeSel.value = localStorage.getItem('raylith.mode') ?? 'default';
+      this.modeSel.value = localStorage.getItem('raylith.mode') ?? DEFAULT_MODE;
       this.modelSel.value = localStorage.getItem('raylith.model') ?? '';
     }
   }

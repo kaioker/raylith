@@ -236,6 +236,7 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
     // folders connected to there before: click one to connect, × to forget it.
     // Click a host to pick it, double-click to connect to its last folder.
     let groups: SshGroup[] = [];
+    let localId = ''; // you@this-machine, the address line under This computer
     let recent = loadRecent();
     const collapsed = new Set<string>(JSON.parse(localStorage.getItem('raylith.collapsedGroups') ?? '[]'));
     const folders: Record<string, string> = JSON.parse(localStorage.getItem('raylith.folders') ?? '{}');
@@ -367,10 +368,11 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
 
     const renderHosts = () => {
       const q = filter.value.trim().toLowerCase();
-      const rows: HTMLElement[] = [...hostRow('local', '', 'This computer', '', q)];
+      const rows: HTMLElement[] = [];
       const listed = new Set<string>();
-      const section = (name: string, file: string | null, hosts: { alias: string; detail: string }[]) => {
-        const inner = hosts.flatMap((x) => hostRow('ssh', x.alias, x.alias, x.detail, q));
+      // This computer comes first, in a group of its own, laid out like any ssh host
+      const section = (name: string, file: string | null, hosts: { alias: string; detail: string }[], m: 'ssh' | 'local' = 'ssh') => {
+        const inner = hosts.flatMap((x) => hostRow(m, x.alias, m === 'local' ? 'This computer' : x.alias, x.detail, q));
         if (!inner.length) return;
         const id = file ?? name;
         const open = !!q || !collapsed.has(id);
@@ -396,6 +398,7 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
         );
         if (open) rows.push(...inner);
       };
+      section('Local', null, [{ alias: '', detail: localId }], 'local');
       for (const g of groups) {
         g.hosts.forEach((x) => listed.add(x.alias));
         section(g.name, g.file, g.hosts.map((x) => ({ alias: x.alias, detail: hostDetail(x) })));
@@ -409,7 +412,7 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
     filter.onkeydown = (e) => {
       if (e.key !== 'Enter') return;
       e.preventDefault(); // pick the first match instead of submitting
-      const first = hostList.querySelector<HTMLElement>('.host-row:not(.local), .mount-row');
+      const first = hostList.querySelector<HTMLElement>('.host-row, .mount-row');
       first?.click();
     };
     host.addEventListener('input', () => {
@@ -458,7 +461,13 @@ export function chooseTarget(root: HTMLElement): Promise<Target> {
     );
     const loadHosts = () =>
       import('@tauri-apps/api/core')
-        .then(({ invoke }) => invoke<SshGroup[]>('ssh_hosts'))
+        .then(({ invoke }) => {
+          void invoke<string>('local_identity').then((id) => {
+            localId = id;
+            renderHosts();
+          });
+          return invoke<SshGroup[]>('ssh_hosts');
+        })
         .then((g) => {
           groups = g;
           renderHosts();
