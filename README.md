@@ -22,7 +22,7 @@ Raylith Editor (Tauri, macOS / Windows / Linux)
 
 ### The Claude tab
 
-Claude is the first tab in the editor area and the one you start on; files open in tabs after it.
+Claude is the first tab in the editor area and the one you start on; files open in tabs after it. Double-click the empty part of the tab bar for a new file; the first Cmd/Ctrl+S asks for its path in the tab (relative to the project, folders made as needed).
 
 - **Several conversations at once.** Each is its own `claude` process on the host. The title button lists the open ones (a dot shows working or waiting for you, and `+N` counts the others) plus **past conversations** in this folder, read from Claude Code's own session files, which reopen with their messages. **New** starts another without stopping the rest.
 - **Editor context.** The file you last looked at, and your selection in it, go along with your message (the chip above the box; click it to stop sharing). `@` completes files and folders in the project, `/` completes Claude Code's commands, and you can paste or drop images. `Ctrl/Cmd+L` brings the tree's selected files (as `@` mentions) or selected terminal output along.

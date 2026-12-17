@@ -97,6 +97,12 @@ interface OpenFile {
   conflict: boolean; // changed on disk while we had unsaved edits
   tab: HTMLElement;
   view: monaco.editor.ICodeEditorViewState | null;
+  untitled?: string; // a new buffer not saved anywhere yet: its tab name ("Untitled-1")
+}
+
+/** The tab name of a file. */
+function tabName(f: OpenFile) {
+  return f.untitled ?? basename(f.path);
 }
 
 type Mode = 'edit' | 'diff' | 'claude';
@@ -115,6 +121,7 @@ export class Editors {
   private claudeTab: HTMLElement;
   private claudeDot: HTMLElement;
   private contextListeners: (() => void)[] = [];
+  private untitledCount = 0;
   onShowClaude: () => void = () => {};
 
   // edit proposals from Claude waiting for your decision (newest shown first)
@@ -142,6 +149,10 @@ export class Editors {
     this.claudeDot = h('span', { class: 'sdot' });
     this.claudeTab = h('div', { class: 'tab claude-tab', title: 'Claude (Cmd/Ctrl+L)', onclick: () => this.showClaude() }, this.claudeDot, h('span', { class: 'tab-name' }, 'Claude'));
     tabsEl.append(this.claudeTab);
+    // double-click the empty part of the tab bar for a new file, like VS Code
+    tabsEl.addEventListener('dblclick', (e) => {
+      if (e.target === tabsEl) this.newFile();
+    });
     this.reviewBar = h('div', { class: 'review-bar', hidden: true });
     diffEl.parentElement!.prepend(this.reviewBar);
     this.showMode('claude');
@@ -180,7 +191,7 @@ export class Editors {
   /** The file you last looked at, and your selection in it. */
   context(): EditorContext | null {
     const f = this.lastFile ? this.files.get(this.lastFile) : undefined;
-    if (!f) return null;
+    if (!f || f.untitled) return null;
     let selection: EditorContext['selection'] = null;
     const sel = this.editor.getModel() === f.model ? this.editor.getSelection() : null;
     if (sel && !sel.isEmpty()) {
@@ -250,33 +261,52 @@ export class Editors {
       return null;
     }
     const model = monaco.editor.createModel(res.content, languageFor(path), monaco.Uri.from({ scheme: 'file', path: '/' + path }));
+    return this.addTab(path, model);
+  }
+
+  private addTab(path: string, model: monaco.editor.ITextModel, untitled?: string): OpenFile {
     const file: OpenFile = {
       path,
       model,
       savedVersion: model.getAlternativeVersionId(),
       conflict: false,
       view: null,
-      tab: h(
-        'div',
-        { class: 'tab', title: path, onclick: () => this.open(path) },
-        h('span', { class: 'tab-name' }, basename(path)),
-        h('span', {
-          class: 'tab-close',
-          title: 'Close',
-          onclick: (e: Event) => {
-            e.stopPropagation();
-            this.close(path);
-          },
-        }, '×'),
-      ),
+      untitled,
+      tab: h('div', { class: 'tab', onclick: () => this.open(file.path) }),
     };
+    file.tab.append(
+      h('span', { class: 'tab-name' }),
+      h('span', {
+        class: 'tab-close',
+        title: 'Close',
+        onclick: (e: Event) => {
+          e.stopPropagation();
+          this.close(file.path);
+        },
+      }, '×'),
+    );
+    this.nameTab(file);
     model.onDidChangeContent(() => this.updateTab(file));
     this.files.set(path, file);
     this.tabsEl.append(file.tab);
     return file;
   }
 
+  private nameTab(f: OpenFile) {
+    f.tab.querySelector('.tab-name')!.textContent = tabName(f);
+    f.tab.title = f.untitled ? `${f.untitled} (not saved yet; Cmd/Ctrl+S to pick a name)` : f.path;
+  }
+
+  /** A new, empty, unsaved file in its own tab. */
+  newFile() {
+    const name = `Untitled-${++this.untitledCount}`;
+    const key = `untitled:${this.untitledCount}`; // never a project path: those have no ':' prefix like this
+    this.addTab(key, monaco.editor.createModel('', 'plaintext'), name);
+    this.open(key);
+  }
+
   private isDirty(f: OpenFile) {
+    if (f.untitled) return f.model.getValueLength() > 0; // an empty new file closes without asking
     return f.model.getAlternativeVersionId() !== f.savedVersion;
   }
 
@@ -339,6 +369,7 @@ export class Editors {
     if (!path) return;
     const f = this.files.get(path);
     if (!f) return;
+    if (f.untitled) return this.saveAs(f);
     if (f.conflict && !confirm(`${path} changed on disk since you opened it. Overwrite it with your version?`)) return;
     const version = f.model.getAlternativeVersionId();
     await this.rpc.call('fs.write', { path, content: f.model.getValue() });
@@ -347,10 +378,64 @@ export class Editors {
     this.updateTab(f);
   }
 
+  /** First save of a new file: ask for its path in the tab, then write it there. */
+  private async saveAs(f: OpenFile) {
+    const name = f.tab.querySelector<HTMLElement>('.tab-name')!;
+    const input = h('input', { class: 'tree-input tab-input', spellcheck: 'false', placeholder: 'path/in/project.ext' });
+    const dir = this.lastFile && !this.files.get(this.lastFile)?.untitled && this.lastFile.includes('/') ? this.lastFile.slice(0, this.lastFile.lastIndexOf('/') + 1) : '';
+    input.value = dir;
+    name.hidden = true;
+    name.after(input);
+    input.focus();
+    const to = await new Promise<string | null>((resolve) => {
+      let done = false;
+      const finish = (v: string | null) => {
+        if (done) return;
+        done = true;
+        input.remove();
+        name.hidden = false;
+        resolve(v?.trim().replace(/^\.?\/+/, '') || null);
+      };
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') finish(input.value);
+        else if (e.key === 'Escape') finish(null);
+      });
+      input.addEventListener('blur', () => finish(null));
+      for (const ev of ['click', 'dblclick', 'mousedown']) input.addEventListener(ev, (e) => e.stopPropagation());
+    });
+    if (!to || to.endsWith('/')) {
+      if (to) alert('Give the file a name, not just a folder.');
+      return this.editor.focus();
+    }
+    if (this.files.has(to)) return alert(`${to} is already open in a tab.`);
+    const exists = await this.rpc.call('fs.stat', { path: to }).then(() => true, () => false);
+    if (exists && !confirm(`${to} already exists. Replace it?`)) return;
+    try {
+      await this.rpc.call('fs.write', { path: to, content: f.model.getValue() });
+    } catch (e) {
+      return alert(String(e));
+    }
+    // the tab becomes that file's tab, keeping its undo history
+    this.files.delete(f.path);
+    const was = f.path;
+    f.path = to;
+    f.untitled = undefined;
+    f.savedVersion = f.model.getAlternativeVersionId();
+    this.files.set(to, f);
+    monaco.editor.setModelLanguage(f.model, languageFor(to));
+    if (this.active === was) this.active = to;
+    if (this.lastFile === was) this.lastFile = to;
+    this.nameTab(f);
+    this.updateTab(f);
+    this.contextChanged();
+    this.editor.focus();
+  }
+
   close(path: string) {
     const f = this.files.get(path);
     if (!f) return;
-    if (this.isDirty(f) && !confirm(`${basename(path)} has unsaved changes. Close anyway?`)) return;
+    if (this.isDirty(f) && !confirm(`${tabName(f)} has unsaved changes. Close anyway?`)) return;
     f.tab.remove();
     if (this.editor.getModel() === f.model) this.editor.setModel(null);
     if (this.diff.getModel()?.modified === f.model) this.diff.setModel(null);
@@ -368,6 +453,7 @@ export class Editors {
   /** A file or folder was renamed (to) or moved to the trash (null) from the explorer. */
   moved(from: string, to: string | null) {
     for (const [path, f] of [...this.files]) {
+      if (f.untitled) continue;
       if (path !== from && !path.startsWith(from + '/')) continue;
       if (this.isDirty(f)) continue; // keep unsaved work open under its old name
       const wasActive = this.active === path;
@@ -380,7 +466,7 @@ export class Editors {
   async onDiskChange(paths: string[]) {
     for (const path of paths) {
       const f = this.files.get(path);
-      if (!f) continue;
+      if (!f || f.untitled) continue;
       let content: string | undefined;
       try {
         content = (await this.rpc.call<{ content?: string }>('fs.read', { path })).content;

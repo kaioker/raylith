@@ -201,6 +201,7 @@ button { font: inherit; color: inherit; }
 .tab.conflict .tab-name::after { content: " ⚠"; color: var(--warning); }
 .tab-close { opacity: .4; padding: 0 4px; }
 .tab-close:hover { opacity: 1; color: var(--danger); }
+.tab-input { flex: none; width: 240px; }
 .editor-box { flex: 1; position: relative; min-height: 0; background: var(--surface); }
 .editor { position: absolute; inset: 0; }
 .placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink-disabled); }
