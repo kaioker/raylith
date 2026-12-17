@@ -24,7 +24,7 @@ Raylith Editor (Tauri, macOS / Windows / Linux)
 
 ## Requirements
 
-- On the machine with the code: `raylithd`, `git`, and Claude Code (`claude`), logged in once (run `claude` interactively and sign in).
+- On the machine with the code: `git`, `gzip`, and Claude Code (`claude`), logged in once (run `claude` interactively and sign in). Raylith installs `raylithd` itself (see below).
 - On your computer: `ssh` (built into macOS, Linux and Windows 10+) with **key-based auth** to the host. Raylith runs ssh with `BatchMode=yes`, so password prompts fail instead of hanging.
 - To build: Go 1.22+, Node 20+, Rust (stable) and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
 
@@ -33,20 +33,16 @@ Raylith Editor (Tauri, macOS / Windows / Linux)
 ```bash
 cd app
 npm install
-npm run daemon          # builds raylithd for this machine into src-tauri/binaries/
+npm run daemon          # builds raylithd: the local sidecar + gzipped builds to install on hosts
 npm run tauri dev       # run the app
 npm run tauri build     # make an installer (.dmg / .msi / .deb / .AppImage)
 ```
 
-Install the daemon on a remote host:
+### Connecting to a host
 
-```bash
-cd daemon
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o raylithd .
-scp raylithd devbox:~/.local/bin/raylithd
-```
+Open the app, choose **SSH host**, and pick a host. The list comes from `~/.ssh/config`, with one group per `Include`d file; name a group with a `# Group: Name` line at the top of its file. Then pick the project folder: it autocompletes folders on that host as you type.
 
-(`GOARCH=arm64` for ARM servers, `GOOS=windows` for a Windows host.) Then open the app, choose **SSH host**, and enter the host, the project folder and the daemon path (default `~/.local/bin/raylithd`).
+On connect, Raylith installs the daemon **inside the project**: connecting to `/srv/site` puts it in `/srv/site/.raylith/raylithd`. It checks `.raylith/version` each time and uploads a new build only when the app's differs (Linux, macOS and FreeBSD on amd64/arm64). `.raylith/` holds a `*` `.gitignore`, so it never shows up as a change, and the file tree hides it. You need write access to the project folder; to use a daemon installed somewhere else instead, fill in **raylithd on the host**.
 
 ### Browser dev mode (no Tauri)
 
@@ -71,4 +67,4 @@ Keys: `Ctrl/Cmd+S` save · `Ctrl/Cmd+L` focus Claude · `` Ctrl+` `` toggle term
 
 Working in this scaffold: connect, file tree, Monaco tabs with live reload and conflict marking, git changes list with diff and revert, terminal, Claude streaming with tool cards, permission prompts, stop, and session resume.
 
-Not done yet: search (ripgrep), LSP, multiple terminals, earlier messages when resuming a session, a remote daemon auto-installer, reconnecting without a reload, settings UI, and code signing for releases.
+Not done yet: search (ripgrep), LSP, multiple terminals, earlier messages when resuming a session, Windows hosts for the auto-installer, reconnecting without a reload, settings UI, and code signing for releases.

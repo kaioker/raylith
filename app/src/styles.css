@@ -273,6 +273,19 @@ button { font: inherit; color: inherit; }
 .connect.with-hosts .connect-grid { grid-template-columns: 330px 1fr; }
 .connect-fields { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 
+/* folder autocomplete */
+.ac { position: relative; display: flex; flex-direction: column; }
+.ac-menu {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 10; max-height: 260px; overflow: auto;
+  background: #fff; border: 1px solid var(--accent); border-top: none; box-shadow: var(--shadow);
+  font: 13px var(--mono); color: var(--ink); text-transform: none; letter-spacing: 0;
+}
+.ac-item { padding: 5px 10px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ac-item b { color: var(--accent-strong); font-weight: 600; }
+.ac-item:hover { background: var(--hover); }
+.ac-item.active { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.ac-note { padding: 7px 10px; color: var(--ink-2); font: 12px var(--sans); white-space: pre-wrap; }
+
 /* SSH host list: groups come from ~/.ssh/config Include files */
 .hosts { display: flex; flex-direction: column; max-height: 440px; border: 1px solid var(--border-strong); background: #fff; min-width: 0; }
 .hosts-head { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--ink-2); }
@@ -299,6 +312,8 @@ button { font: inherit; color: inherit; }
 .host-alias { font-size: 14px; color: var(--ink); }
 .host-detail { font: 12px var(--mono); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connect-error:empty { display: none; }
+.connect-status { color: var(--ink-2); font-size: 12px; margin-top: -6px; }
+.connect-status:empty { display: none; }
 
 .lost {
   position: fixed; inset: 0; background: rgba(39, 39, 39, .6); display: grid; place-content: center;

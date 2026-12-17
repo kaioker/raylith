@@ -2,6 +2,7 @@
 //! a remote host through the system `ssh` (with a port forward) or locally as a
 //! bundled sidecar, and hand the WebSocket URL + token to the web UI.
 
+mod install;
 mod ssh_config;
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{Manager, RunEvent, State};
+use tauri::{AppHandle, Manager, RunEvent, State};
 
 #[derive(Default)]
 struct Session(Mutex<Option<Child>>);
@@ -32,7 +33,7 @@ struct Ready {
     root: String,
 }
 
-fn no_window(cmd: &mut Command) {
+pub(crate) fn no_window(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -48,7 +49,7 @@ fn free_port() -> Result<u16, String> {
 }
 
 /// Spawn the child, wait (up to 30s) for raylithd's ready line, return it.
-fn spawn_and_wait(mut cmd: Command, session: &State<Session>) -> Result<Ready, String> {
+fn spawn_and_wait(mut cmd: Command, session: &Session) -> Result<Ready, String> {
     cmd.stdin(Stdio::piped()) // kept open: raylithd exits when it closes
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -109,20 +110,35 @@ fn spawn_and_wait(mut cmd: Command, session: &State<Session>) -> Result<Ready, S
 
 /// Quote for the remote shell. Single quotes work in sh/bash/zsh; a home-relative
 /// path keeps a bare ~/ prefix so the remote shell expands it.
-fn remote_quote(s: &str) -> String {
+pub(crate) fn remote_quote(s: &str) -> String {
     if let Some(rest) = s.strip_prefix("~/") {
         return format!("~/'{}'", rest.replace('\'', r"'\''"));
     }
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// Starts raylithd on `host` through one ssh process that also forwards its port.
+/// With no daemon path, first installs it into <root>/.raylith (see install.rs).
+/// Runs off the main thread so the window stays responsive during an upload.
 #[tauri::command]
-fn connect_ssh(host: String, root: String, daemon_path: String, session: State<Session>) -> Result<Target, String> {
+async fn connect_ssh(app: AppHandle, host: String, root: String, daemon_path: String) -> Result<Target, String> {
+    tauri::async_runtime::spawn_blocking(move || connect_ssh_blocking(&app, host.trim(), root.trim(), daemon_path.trim()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn connect_ssh_blocking(app: &AppHandle, host: &str, root: &str, daemon_path: &str) -> Result<Target, String> {
     if host.is_empty() {
         return Err("enter a host".into());
     }
-    let root = if root.is_empty() { "~".to_string() } else { root };
-    let daemon = if daemon_path.is_empty() { "raylithd".to_string() } else { daemon_path };
+    let session = app.state::<Session>();
+    let root = if root.is_empty() { "~" } else { root };
+    let (root, daemon) = if daemon_path.is_empty() {
+        let i = install::ensure(app, host, root)?;
+        (i.root, i.daemon)
+    } else {
+        (root.to_string(), daemon_path.to_string())
+    };
     let mut last_err = String::new();
     // The remote port is picked here so a single ssh process can both forward
     // it and run the daemon; retry if it happens to be taken on the host.
@@ -137,7 +153,7 @@ fn connect_ssh(host: String, root: String, daemon_path: String, session: State<S
             "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=3",
             "-L", &format!("127.0.0.1:{local}:127.0.0.1:{remote}"),
-            &host,
+            host,
             &format!(
                 "{} -root {} -listen 127.0.0.1:{} -exit-on-stdin-close",
                 remote_quote(&daemon),
@@ -187,6 +203,58 @@ fn connect_local(root: String, session: State<Session>) -> Result<Target, String
     Ok(Target { url: format!("ws://{}/ws", r.addr), token: r.token, root: r.root })
 }
 
+/// Folder names inside `dir`, for the Project folder autocomplete. With a host
+/// they come from that machine over ssh (empty `dir` = the home folder);
+/// without one, from this computer.
+#[tauri::command]
+async fn list_dirs(host: Option<String>, dir: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || match host.filter(|h| !h.trim().is_empty()) {
+        Some(h) => list_dirs_ssh(h.trim(), &dir),
+        None => list_dirs_local(&dir),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn list_dirs_ssh(host: &str, dir: &str) -> Result<Vec<String>, String> {
+    let dir = if dir.is_empty() { "~/" } else { dir };
+    // Shared connection: every keystroke may list a folder, and only the first
+    // lookup should pay for the ssh handshake.
+    let mut cmd = install::ssh_shared(host);
+    // -p marks folders with a trailing /, -L counts links to folders as folders
+    cmd.arg(format!("cd {} 2>/dev/null && ls -1ApL 2>/dev/null", remote_quote(dir)));
+    cmd.stdin(Stdio::null());
+    let out = cmd.output().map_err(|e| format!("could not run ssh: {e}"))?;
+    if out.status.code() == Some(255) {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ssh failed").trim().to_string());
+    }
+    // Lines not ending in / are files, or noise a login script printed.
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_suffix('/'))
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .map(str::to_string)
+        .collect())
+}
+
+fn list_dirs_local(dir: &str) -> Result<Vec<String>, String> {
+    let path = if dir.is_empty() || dir == "~" {
+        ssh_config::home()
+    } else if let Some(rest) = dir.strip_prefix("~/").or_else(|| dir.strip_prefix("~\\")) {
+        ssh_config::home().join(rest)
+    } else {
+        let p = PathBuf::from(dir);
+        if p.is_absolute() { p } else { ssh_config::home().join(p) }
+    };
+    let rd = std::fs::read_dir(&path).map_err(|e| e.to_string())?;
+    Ok(rd
+        .filter_map(|e| e.ok())
+        .filter(|e| std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect())
+}
+
 /// Hosts from ~/.ssh/config, one group per Include'd file (see ssh_config.rs).
 #[tauri::command]
 fn ssh_hosts() -> Vec<ssh_config::SshGroup> {
@@ -197,7 +265,7 @@ fn ssh_hosts() -> Vec<ssh_config::SshGroup> {
 pub fn run() {
     tauri::Builder::default()
         .manage(Session::default())
-        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts])
+        .invoke_handler(tauri::generate_handler![connect_ssh, connect_local, ssh_hosts, list_dirs])
         .build(tauri::generate_context!())
         .expect("error while building Raylith Editor")
         .run(|app, event| {
