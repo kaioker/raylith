@@ -74,7 +74,7 @@ type Conn struct {
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  64 << 10,
 	WriteBufferSize: 64 << 10,
-	// The token is the auth; origins differ per platform (tauri://, http://tauri.localhost, vite dev).
+	// The token is the auth; the native client is no browser and sends no fixed origin.
 	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
