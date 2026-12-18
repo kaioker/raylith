@@ -171,7 +171,9 @@ fn build(debug: bool) -> Res {
     }
     run(&mut cargo)?;
     let (goos, goarch) = host_target()?;
-    let app_bin = native.join("target").join(if debug { "debug" } else { "release" }).join(exe("raylith", goos));
+    // where cargo put it: CARGO_TARGET_DIR (relative to native/, where cargo ran) or native/target
+    let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| native.join("target"), |d| native.join(d));
+    let app_bin = target.join(if debug { "debug" } else { "release" }).join(exe("raylith", goos));
     let local_daemon = daemons.join(exe("raylithd", goos));
     let remotes: Vec<PathBuf> = TARGETS.iter().map(|(o, a)| daemons.join(format!("raylithd-{o}-{a}.gz"))).collect();
 

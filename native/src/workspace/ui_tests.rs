@@ -257,7 +257,7 @@ fn tree_rename_with_f2_then_enter_opens() {
     cx.simulate_input("renamed");
     cx.simulate_keystrokes("enter");
     assert!(settle(cx, |_| repo.join("renamed.txt").exists() && !repo.join("a.txt").exists()), "not renamed on disk");
-    // as app/ does: the clean tab closes and, being the one shown, reopens under the new name
+    // as the Tauri client did: the clean tab closes and, being the one shown, reopens under the new name
     assert!(settle(cx, |cx| tab_of(&ws, cx, "renamed.txt").is_some() && tab_of(&ws, cx, "a.txt").is_none()), "the open tab didn't follow the rename");
     let i = tab_of(&ws, cx, "renamed.txt").unwrap_or_default();
     assert!(settle(cx, |cx| tree.read_with(cx, |t, _| t.selection() == ["renamed.txt"])), "the new name isn't selected");
