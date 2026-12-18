@@ -1,0 +1,4 @@
+# GPUI needs a recent Rust: the app and `cargo xtask` build with this exact version.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
