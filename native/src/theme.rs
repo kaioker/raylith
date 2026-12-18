@@ -4,7 +4,7 @@
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme, ThemeMode};
 use std::sync::Arc;
-use gpui_kit::{App, Hsla, Rgba, px};
+use gpui_kit::{App, Hsla, Rgba, SharedString, px};
 
 pub fn hex(v: u32) -> Hsla {
     Rgba { r: ((v >> 16) & 0xff) as f32 / 255., g: ((v >> 8) & 0xff) as f32 / 255., b: (v & 0xff) as f32 / 255., a: 1. }.into()
@@ -26,10 +26,7 @@ pub const CARD: u32 = 0xe4e8eb;
 
 /// The editor's own colors: Monaco's light theme ("vs"), which sits well on Azule's cards.
 pub mod editor {
-    pub const BG: u32 = 0xffffff;
-    pub const LINE_NUMBER: u32 = 0x237893;
-    pub const ACTIVE_LINE_NUMBER: u32 = 0x0b216f;
-    pub const SELECTION: u32 = 0xadd6ff;
+    pub const BG: u32 = 0xffffff; // line numbers and the rest are in monaco_light's JSON
 }
 
 /// Monaco's light theme ("vs") for the code: its editor and token colors, in the
@@ -166,4 +163,10 @@ pub fn apply(cx: &mut App) {
     c.danger = hex(0xc22a1f);
     c.warning = hex(0xb06d00);
     });
+}
+
+/// The monospace font the theme uses (code, paths, commit ids).
+pub fn mono(cx: &App) -> SharedString {
+    use gpui_kit::component::ActiveTheme as _;
+    cx.theme().mono_font_family.clone()
 }

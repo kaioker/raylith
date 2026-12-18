@@ -10,3 +10,4 @@ daemon/dist/
 .claude/
 native/target/
 crates/*/target/
+xtask/target/

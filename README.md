@@ -84,6 +84,31 @@ cd app && npm run dev
 # open http://localhost:5173/?ws=ws://127.0.0.1:7777/ws&token=<token>
 ```
 
+## The native app (native/)
+
+The client is moving to native Rust ([GPUI](https://www.gpui.rs) with gpui-component; no web view), with the same daemon. It does what `app/` does; `app/` stays until it's retired.
+
+```bash
+cargo xtask daemon      # raylithd: this computer's + gzipped builds to install on hosts (dist/daemon/)
+cd native && cargo run  # run the app
+cargo xtask build       # a numbered build: Raylith Editor.app + .dmg on macOS, a folder + .tar.gz/.zip elsewhere
+cargo xtask build --debug   # a test build: numbered the same, but VERSION is left alone
+```
+
+Tests: `cd native && cargo test` (unit tests) and `cargo test -- --ignored` (against a real raylithd in a temporary repository, after `cargo xtask daemon`, plus headless UI tests on GPUI's test platform). `RAYLITH_WIRE_HOST=myhost` runs the raylithd tests over ssh. Rust is pinned in `native/rust-toolchain.toml`.
+
+Where it differs from `app/`:
+- **Explorer:** a click selects, and the selection goes with your next message to Claude (the "selected" chip under the message box; click the chip to stop sharing it). A double-click or Enter opens a file in the editor. Rename is in the right-click menu and on F2.
+- **Tabs:** double-click a tab's title to rename. On a file it renames the file on disk; on a new document it saves it under that name; on the Claude tab it names the conversation. The name is kept the way Claude Code keeps its own (a `custom-title` line in the session file), so it shows in the conversations and Past lists, after reconnecting, and in `claude --resume`. Double-clicking the empty tab bar starts a new conversation.
+- **Message box:** the permission mode and the model are dropdowns.
+- **Connect screen:** Cmd-click (Ctrl-click) a host or folder to open it in a new window; the gears open the ssh config files.
+
+| Path | What |
+|---|---|
+| `native/src/` | `main.rs` (windows), `connect.rs` (hosts and folders), `workspace.rs` (tabs, status bar, layout; `workspace/naming.rs` tab renaming), `agent.rs` (Claude tab), `review.rs` (edit review), `files.rs` (explorer), `upload.rs` (dropped files), `inspect.rs`, `terminal.rs` (alacritty_terminal), `git.rs` (Changes, History, GitHub), `diffview.rs`, `icons.rs`, `theme.rs` (Azule), `rpc.rs`, `store.rs` (recent folders) |
+| `crates/raylith-connect/` | ssh and the daemon: installing raylithd on a host, starting or reattaching to it, port forwarding, ssh prompts, `~/.ssh/config` |
+| `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles (no Node needed) |
+
 ## Layout
 
 | Path | What |

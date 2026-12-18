@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Reply = Result<Value, String>;
+/// A prefix and where events starting with it go, with their names.
+type Stream = (String, smol::channel::Sender<(String, Value)>);
 
 #[derive(Clone)]
 pub struct Rpc(Arc<Inner>);
@@ -24,7 +26,7 @@ struct Inner {
     out: smol::channel::Sender<String>,
     listeners: Mutex<Vec<(String, smol::channel::Sender<Value>)>>,
     /// (prefix, sender): every event whose name starts with prefix, in arrival order
-    streams: Mutex<Vec<(String, smol::channel::Sender<(String, Value)>)>>,
+    streams: Mutex<Vec<Stream>>,
     closed: AtomicBool,
 }
 
@@ -56,11 +58,10 @@ impl Rpc {
         let reader = inner.clone();
         smol::spawn(async move {
             while let Some(Ok(msg)) = source.next().await {
-                if let Message::Text(t) = msg {
-                    if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                if let Message::Text(t) = msg
+                    && let Ok(v) = serde_json::from_str::<Value>(&t) {
                         reader.dispatch(v);
                     }
-                }
             }
             reader.closed.store(true, Ordering::SeqCst);
             for (_, tx) in reader.pending.lock().unwrap().drain() {
@@ -91,6 +92,11 @@ impl Rpc {
             return Err("disconnected".into());
         }
         rx.await.unwrap_or_else(|_| Err("disconnected".into()))
+    }
+
+    /// The socket has closed: every call from now on fails.
+    pub fn is_closed(&self) -> bool {
+        self.0.closed.load(Ordering::SeqCst)
     }
 
     /// Calls `method` and decodes its result.

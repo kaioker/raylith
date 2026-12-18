@@ -1,8 +1,8 @@
 //! Installs raylithd on an SSH host, next to the project it serves:
 //! connecting to /srv/site puts the daemon in /srv/site/.raylith/raylithd.
 //!
-//! The app bundles gzipped builds for each OS/arch (binaries/remote, made by
-//! `npm run daemon`). On connect we ask the host for its real path, `uname -sm`
+//! The app bundles gzipped builds for each OS/arch (Resources/remote in the app, made by
+//! `cargo xtask daemon`). On connect we ask the host for its real path, `uname -sm`
 //! and the version already in .raylith, and upload only when it differs. The
 //! folder gets a `*` .gitignore so it never shows as a change in the user's repo,
 //! and raylithd itself hides .raylith from the file tree.
@@ -83,7 +83,7 @@ fn run(host: &str, script: &str, input: Option<Vec<u8>>) -> Result<String, Strin
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// `uname -sm` output -> the build name in binaries/remote (see scripts/build-daemon.mjs).
+/// `uname -sm` output -> the build name in binaries/remote (see TARGETS in xtask/src/main.rs).
 fn remote_asset(uname: &str) -> Option<&'static str> {
     let mut parts = uname.split_whitespace();
     Some(match (parts.next()?, parts.next()?) {
@@ -92,6 +92,7 @@ fn remote_asset(uname: &str) -> Option<&'static str> {
         ("Darwin", "x86_64") => "darwin-amd64",
         ("Darwin", "arm64") => "darwin-arm64",
         ("FreeBSD", "amd64" | "x86_64") => "freebsd-amd64",
+        ("FreeBSD", "arm64" | "aarch64") => "freebsd-arm64",
         _ => return None,
     })
 }
@@ -133,7 +134,7 @@ pub fn ensure(remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &s
     let asset = remote_asset(&uname).ok_or_else(|| format!("Raylith has no raylithd build for {uname} ({host})."))?;
 
     let file = remote_dir.join(format!("raylithd-{asset}.gz"));
-    let bytes = std::fs::read(&file).map_err(|e| format!("this build of Raylith is missing {} ({e}); run `npm run daemon`", file.display()))?;
+    let bytes = std::fs::read(&file).map_err(|e| format!("this build of Raylith is missing {} ({e}); run `cargo xtask daemon`", file.display()))?;
     let version = version_of(&bytes);
     let q = crate::remote_quote(&abs);
 

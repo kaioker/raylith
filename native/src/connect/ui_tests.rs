@@ -1,0 +1,56 @@
+//! The connect screen driven headlessly: Cmd-click opens hosts and folders in
+//! new windows. Uses a throwaway store (see store::path) and, for the folder,
+//! a real raylithd in a temporary repository: `cargo test -- --ignored`.
+
+use super::ConnectView;
+use crate::store::{Mode, Recent, Store};
+use crate::testkit::settle;
+use gpui::{Modifiers, VisualTestContext};
+use gpui_kit::Entity;
+use std::process::Command;
+
+/// The connect screen in a window, with ssh prompts wired up as main() does.
+fn open() -> (Entity<ConnectView>, &'static mut VisualTestContext) {
+    let mut cx = crate::testkit::ui_app();
+    let (_tx, rx) = smol::channel::unbounded();
+    cx.update(|cx| cx.set_global(crate::Prompts { rx }));
+    let handle = cx.add_window(|window, cx| ConnectView::new(window, cx, Box::new(|_, _, _| {}), None));
+    let view = handle.root(&mut cx).expect("connect window");
+    let vcx = VisualTestContext::from_window(handle.into(), &cx).into_mut();
+    std::mem::forget(cx); // keeps the window alive for the rest of the test
+    (view, vcx)
+}
+
+#[test]
+#[ignore]
+fn cmd_click_opens_new_windows() {
+    // a folder connected to before, to Cmd-click
+    let dir = std::env::temp_dir().join(format!("raylith-ui-connect-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir); // left from an earlier run, or not there
+    std::fs::create_dir_all(&dir).expect("dir");
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&dir).status().is_ok_and(|s| s.success()));
+    let root = dir.canonicalize().expect("path").to_string_lossy().to_string();
+    let mut store = Store::default();
+    store.remember(Recent { mode: Mode::Local, host: String::new(), root: root.clone(), at: 1 });
+    store.save();
+
+    let (_view, cx) = open();
+    let cmd = if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() };
+    assert!(settle(cx, |cx| cx.debug_bounds("host--true").is_some()), "no This computer row");
+    let before = cx.cx.windows().len();
+    cx.run_until_parked();
+    let b = cx.debug_bounds("host--true").expect("This computer");
+    cx.simulate_click(b.center(), cmd);
+    assert!(settle(cx, |cx| cx.cx.windows().len() == before + 1), "Cmd-click on a host opened no window");
+    // the folder: a new window that connects there (and remembers it)
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    // debug_bounds takes a &'static str: this one lives for the (short) test process
+    let folder: &'static str = Box::leak(format!("mount--{root}").into_boxed_str());
+    assert!(settle(cx, |cx| cx.debug_bounds(folder).is_some()), "no row for {name}");
+    let b = cx.debug_bounds(folder).expect("folder row");
+    cx.simulate_click(b.center(), cmd);
+    assert!(settle(cx, |cx| cx.cx.windows().len() == before + 2), "Cmd-click on a folder opened no window");
+    assert!(settle(cx, |_| Store::load().recent.first().is_some_and(|r| r.root == root && r.at > 1)), "the new window didn't connect");
+    let _ = std::fs::remove_dir_all(&dir); // the daemon may still hold it open; temp anyway
+    let _ = std::fs::remove_dir_all(crate::store::path().parent().expect("dir")); // as above
+}

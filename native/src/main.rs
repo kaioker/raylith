@@ -5,11 +5,19 @@
 
 mod agent;
 mod connect;
+mod diffview;
 mod files;
+mod git;
+mod icons;
+mod inspect;
 mod review;
 mod rpc;
 mod store;
+mod terminal;
+#[cfg(test)]
+mod testkit;
 mod theme;
+mod upload;
 mod workspace;
 
 use gpui_kit::component::TitleBar;
@@ -35,11 +43,11 @@ enum Screen {
 }
 
 impl Shell {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { screen: Screen::Connect(Self::connect_view(window, cx)) }
+    fn new(start: Option<connect::Start>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { screen: Screen::Connect(Self::connect_view(start, window, cx)) }
     }
 
-    fn connect_view(window: &mut Window, cx: &mut Context<Self>) -> Entity<connect::ConnectView> {
+    fn connect_view(start: Option<connect::Start>, window: &mut Window, cx: &mut Context<Self>) -> Entity<connect::ConnectView> {
         let shell = cx.entity().downgrade();
         window.set_window_title("Raylith Editor");
         cx.new(|cx| {
@@ -49,6 +57,7 @@ impl Shell {
                 Box::new(move |conn, window, cx| {
                     let _ = shell.update(cx, |shell, cx| shell.open_workspace(conn, window, cx));
                 }),
+                start,
             )
         })
     }
@@ -62,7 +71,7 @@ impl Shell {
                 cx,
                 Box::new(move |window, cx| {
                     let _ = shell.update(cx, |shell, cx| {
-                        shell.screen = Screen::Connect(Shell::connect_view(window, cx));
+                        shell.screen = Screen::Connect(Shell::connect_view(None, window, cx));
                         cx.notify();
                     });
                 }),
@@ -87,6 +96,12 @@ fn background() -> bool {
 }
 
 pub fn open_raylith_window(cx: &mut App) {
+    open_window_at(None, cx);
+}
+
+/// A new window that starts on a host (and connects, when a folder is given):
+/// the connect screen's Cmd-click.
+pub fn open_window_at(start: Option<connect::Start>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
         window_min_size: Some(size(px(900.), px(560.))),
@@ -94,7 +109,7 @@ pub fn open_raylith_window(cx: &mut App) {
         focus: !background(),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(window, cx))).detach_and_log_err(cx);
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(start, window, cx))).detach_and_log_err(cx);
 }
 
 /// ssh prompts (PIN, passphrase, key touch) for whichever window is connecting.
@@ -130,10 +145,12 @@ fn main() {
     login_path::adopt(); // ssh/git as in your terminal (security keys need Homebrew's ssh on macOS)
     let prompts = askpass::prepare();
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(icons::AppAssets).run(move |cx| {
         gpui_kit::init(cx);
         theme::apply(cx);
         workspace::init(cx);
+        files::init(cx);
+        terminal::init(cx);
         connect::init(cx);
         agent::init(cx);
 

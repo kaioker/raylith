@@ -31,8 +31,15 @@ pub struct Store {
     pub collapsed_groups: Vec<String>,
 }
 
+#[cfg(not(test))]
 fn path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("Raylith").join("state.json")
+}
+
+/// Tests never touch the real file: one of their own per test run.
+#[cfg(test)]
+pub fn path() -> PathBuf {
+    std::env::temp_dir().join(format!("raylith-test-state-{}", std::process::id())).join("state.json")
 }
 
 impl Store {

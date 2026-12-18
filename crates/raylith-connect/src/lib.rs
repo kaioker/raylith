@@ -173,6 +173,10 @@ fn short_tail(log: &str) -> String {
 /// Quote for the remote shell. Single quotes work in sh/bash/zsh; a home-relative
 /// path keeps a bare ~/ prefix so the remote shell expands it.
 pub fn remote_quote(s: &str) -> String {
+    // the home folder itself: quoted, the shell would look for a folder named ~
+    if s == "~" {
+        return "~".into();
+    }
     if let Some(rest) = s.strip_prefix("~/") {
         return format!("~/'{}'", rest.replace('\'', r"'\''"));
     }
@@ -438,4 +442,17 @@ pub fn open_url(url: &str) -> Result<(), String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     let r = Command::new("xdg-open").arg(url).spawn();
     r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remote_quote;
+
+    #[test]
+    fn quotes_for_the_remote_shell() {
+        assert_eq!(remote_quote("~"), "~");
+        assert_eq!(remote_quote("~/my dir"), "~/'my dir'");
+        assert_eq!(remote_quote("/srv/it's"), r"'/srv/it'\''s'");
+        assert_eq!(remote_quote("~user"), "'~user'");
+    }
 }

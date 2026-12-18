@@ -65,7 +65,7 @@ pub fn helper() -> bool {
         }
         // "+answer" = OK, anything else (or a closed socket) = no answer
         let answer = line.strip_suffix('\n').unwrap_or(&line).strip_prefix('+')?;
-        print!("{answer}\n");
+        println!("{answer}");
         Some(0)
     })()
     .unwrap_or(1);

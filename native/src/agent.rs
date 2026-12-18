@@ -10,6 +10,7 @@ use crate::review;
 use crate::rpc::Rpc;
 use crate::theme::{self, alpha, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::diff::{Diff, DiffState};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::text::TextView;
@@ -129,6 +130,8 @@ struct Past {
 struct ClaudeStatus {
     installed: bool,
     logged_in: bool,
+    version: String,
+    subscription: String,
     auth_method: String,
     install_cmd: String,
     login_cmd: String,
@@ -141,11 +144,67 @@ impl ClaudeStatus {
     }
 }
 
+/// Where the one-click setup is (the installer or the login running in the terminal).
+#[derive(Clone, Copy, PartialEq)]
+enum Setup {
+    Idle,
+    Installing,
+    Login,
+}
+
 #[derive(Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct Probe {
     commands: Vec<String>,
     term_commands: Vec<String>,
+    windows: Vec<LimitWindow>,
+    /// unix ms
+    at: i64,
+}
+
+/// One of the plan's usage windows, as /usage prints it.
+#[derive(Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct LimitWindow {
+    pub label: String,
+    pub pct: u32,
+    pub resets: String,
+}
+
+/// A turn's rate_limit_info (the parts used here).
+#[derive(Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Limits {
+    status: String,
+    unified_windows: HashMap<String, LiveWindow>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct LiveWindow {
+    utilization: Option<f64>,
+    resets_at: Option<i64>,
+}
+
+/// What the status bar shows about Claude on this host and the conversation.
+pub struct HostSummary {
+    /// None while checking
+    pub claude: Option<ClaudeLine>,
+    pub windows: Vec<LimitWindow>,
+    pub rejected: bool,
+    /// minutes since /usage was read; None before it has been
+    pub usage_age: Option<i64>,
+    pub usage_error: String,
+    /// "Opus · Ask" for the conversation on screen
+    pub conversation: Option<String>,
+    pub context: Option<ContextUsage>,
+}
+
+pub enum ClaudeLine {
+    NotInstalled,
+    LoggedOut,
+    /// version, plan ("Max", or "API billing"), on the subscription?
+    Ready(String, String, bool),
 }
 
 /// What you're looking at in the editor, shared with Claude as context.
@@ -198,6 +257,15 @@ fn state_of(s: Option<&SessionInfo>) -> State {
 }
 
 /// What the pane asks of the window around it.
+/// An edit Claude asks to make, for a tab where you can change it first.
+pub struct ReviewRequest {
+    pub sid: String,
+    pub id: String,
+    pub path: String,
+    pub original: String,
+    pub proposed: String,
+}
+
 pub enum AgentEvent {
     /// open a file of the project (a tool card's "open" / "diff")
     OpenFile(String),
@@ -206,9 +274,11 @@ pub enum AgentEvent {
     /// the conversations' combined state changed (for the Claude tab)
     State,
     /// open an edit Claude asks to make, to change it before accepting
-    Review { sid: String, id: String, path: String, original: String, proposed: String },
+    Review(ReviewRequest),
     /// that edit was answered (here, in another window, or by Claude giving up)
     ReviewClosed(String),
+    /// type this into the terminal (install, login, /doctor)
+    RunInTerminal(String),
 }
 
 /// A rewind being decided, shown under the message it goes back to.
@@ -242,28 +312,6 @@ fn image_type(p: &std::path::Path) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         _ => None,
     }
-}
-
-/// The files of a dropped folder (at most `max`), skipping dot folders like .git.
-fn walk(dir: &std::path::Path, max: usize) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            let hidden = e.file_name().to_string_lossy().starts_with('.');
-            match e.file_type() {
-                Ok(t) if t.is_dir() && !hidden => stack.push(p),
-                Ok(t) if t.is_file() => out.push(p),
-                _ => {}
-            }
-            if out.len() >= max {
-                return out;
-            }
-        }
-    }
-    out
 }
 
 /// yyyymmdd-hhmmss in UTC, for the attachments folder
@@ -311,7 +359,7 @@ enum Item {
     Assistant { text: SharedString, live: bool },
     Thinking { text: SharedString, secs: Option<f32>, start: Instant, live: bool, hidden: bool, open: bool },
     Tool { name: String, summary: String, detail: String, result: Option<(String, bool)>, open: bool, file: Option<(String, bool)> },
-    Permission { request_id: String, perm: Perm, resolved: Option<String>, review: Option<EditReview> },
+    Permission { request_id: String, perm: Perm, resolved: Option<String>, review: Option<Box<EditReview>> },
     Note(String),
     Error(String),
     TurnEnd(String),
@@ -347,14 +395,28 @@ pub struct AgentPane {
     find_seq: u64,
     context_source: Option<ContextSource>,
     share_editor: bool,
+    /// the explorer's selection (folders end with /), and whether it goes along
+    tree_selection: Vec<String>,
+    share_tree: bool,
+    /// a name given to the new conversation before its first message
+    pending_title: Option<String>,
     claude: Option<ClaudeStatus>,
+    probe: Option<Probe>,
+    probe_error: String,
+    limits: Option<Limits>,
     answers: HashMap<String, HashMap<String, String>>,
     /// edit permissions whose file still has to be read for the diff
     to_review: Vec<(String, String, Value)>,
     rewind: Option<Rewind>,
     images: Vec<Attachment>,
+    /// text added with Cmd/Ctrl+L (selected terminal output): (label, text)
+    snippets: Vec<(String, String)>,
     uploading: Option<String>,
     feedback: Option<(String, Entity<TextareaState>)>,
+    setup: Setup,
+    /// dismissed the API-billing warning
+    setup_not_now: bool,
+    setup_watch: Option<Task<()>>,
 
     menu_open: bool,
     past: Option<Result<Vec<Past>, String>>,
@@ -376,11 +438,10 @@ impl AgentPane {
         let subs = vec![cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.submit(window, cx),
             InputEvent::Change => this.update_menu(cx),
-            InputEvent::Blur => {
-                if this.menu.take().is_some() {
+            InputEvent::Blur
+                if this.menu.take().is_some() => {
                     cx.notify();
                 }
-            }
             _ => {}
         })];
         let events = rpc.stream("agent");
@@ -396,28 +457,7 @@ impl AgentPane {
             let res = r.call("agent.attach", json!({})).await;
             let _ = this.update(cx, |this, cx| this.attached(res, cx));
         }));
-        // Claude Code on the host: installed? logged in? which commands?
-        let r = rpc.clone();
-        tasks.push(cx.spawn(async move |this, cx| {
-            let status = r.get::<ClaudeStatus>("claude.status", json!({})).await;
-            let Ok(status) = status else { return };
-            let ready = status.installed && status.logged_in;
-            let _ = this.update(cx, |this, cx| {
-                this.claude = Some(status);
-                cx.notify();
-            });
-            if ready {
-                let p = r.get::<Probe>("claude.probe", json!({ "fresh": false })).await;
-                if let Ok(p) = p {
-                    let _ = this.update(cx, |this, cx| {
-                        if !this.saw_init {
-                            this.set_commands(p.commands, p.term_commands);
-                        }
-                        cx.notify();
-                    });
-                }
-            }
-        }));
+        tasks.extend(Self::watch_claude(&rpc, cx));
         let mut pane = Self {
             rpc,
             root,
@@ -446,13 +486,23 @@ impl AgentPane {
             find_seq: 0,
             context_source: None,
             share_editor: true,
+            tree_selection: Vec::new(),
+            share_tree: true,
+            pending_title: None,
             claude: None,
+            probe: None,
+            probe_error: String::new(),
+            limits: None,
             answers: HashMap::new(),
             to_review: Vec::new(),
             rewind: None,
             images: Vec::new(),
+            snippets: Vec::new(),
             uploading: None,
             feedback: None,
+            setup: Setup::Idle,
+            setup_not_now: false,
+            setup_watch: None,
             menu_open: false,
             past: None,
             scroll: ScrollHandle::new(),
@@ -467,6 +517,61 @@ impl AgentPane {
         self.composer_focus(cx).focus(window, cx);
     }
 
+    /// Claude Code on the host (installed? logged in? which commands?), /usage
+    /// every 5 minutes while connected, and each turn's rate-limit info.
+    fn watch_claude(rpc: &Rpc, cx: &mut Context<Self>) -> [Task<()>; 2] {
+        let r = rpc.clone();
+        let status = cx.spawn(async move |this, cx| {
+            let Ok(status) = r.get::<ClaudeStatus>("claude.status", json!({})).await else { return };
+            let ready = status.installed && status.logged_in;
+            let shown = this.update(cx, |this, cx| {
+                this.claude = Some(status);
+                cx.notify();
+            });
+            if shown.is_err() {
+                return;
+            }
+            if ready {
+                load_probe(r.clone(), this.clone(), false, cx).await;
+            }
+            // the plan's limits move with every turn in any window; /usage keeps them honest
+            while !r.is_closed() {
+                smol::Timer::after(std::time::Duration::from_secs(300)).await;
+                let Ok(ready) = this.update(cx, |this, _| this.claude_ready() == Some(true)) else { return };
+                if ready {
+                    load_probe(r.clone(), this.clone(), true, cx).await;
+                }
+            }
+        });
+        let r = rpc.clone();
+        let pushed = rpc.subscribe("claude.limits");
+        let limits = cx.spawn(async move |this, cx| {
+            if let Ok(l) = r.get::<Option<Limits>>("claude.limits", json!({})).await {
+                let set = this.update(cx, |this, cx| {
+                    if this.limits.is_none() {
+                        this.limits = l;
+                        cx.emit(AgentEvent::State);
+                    }
+                });
+                if set.is_err() {
+                    return;
+                }
+            }
+            // ends when the connection closes (the channel with it) or the pane goes
+            while let Ok(v) = pushed.recv().await {
+                let l = serde_json::from_value::<Limits>(v).ok();
+                let set = this.update(cx, |this, cx| {
+                    this.limits = l;
+                    cx.emit(AgentEvent::State);
+                });
+                if set.is_err() {
+                    return;
+                }
+            }
+        });
+        [status, limits]
+    }
+
     /// The message box's focus handle (focus it through the window around).
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
         self.composer.read(cx).focus_handle(cx)
@@ -475,6 +580,22 @@ impl AgentPane {
     /// Where the editor context comes from (the window around asks its editor).
     pub fn set_context_source(&mut self, f: impl Fn(&App) -> Option<EditorContext> + 'static) {
         self.context_source = Some(Box::new(f));
+    }
+
+    /// The explorer's selection changed: share it again (clicking its chip stops that until the next change).
+    pub fn set_tree_selection(&mut self, sel: Vec<String>, cx: &mut Context<Self>) {
+        self.tree_selection = sel;
+        self.share_tree = true;
+        cx.notify();
+    }
+
+    /// Explorer selection worth sharing: not just the file already open in the editor.
+    pub(crate) fn tree_files(&self, cx: &App) -> Vec<String> {
+        let open = self.editor_context(cx).map(|c| c.path);
+        if self.tree_selection.len() == 1 && Some(&self.tree_selection[0]) == open.as_ref() {
+            return Vec::new();
+        }
+        self.tree_selection.clone()
     }
 
     /// Adds @mentions for files (the tree, dropped uploads).
@@ -487,6 +608,91 @@ impl AgentPane {
             c.set_selected_range(text.len()..text.len(), cx);
         });
         self.focus(window, cx);
+    }
+
+    /// Adds text (selected terminal output) to go along with the next message, as a chip.
+    pub fn add_snippet(&mut self, label: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.snippets.push((label.to_string(), text));
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Reads /usage again (the status bar's Refresh; the daemon runs at most one every 10 s).
+    pub fn refresh_usage(&mut self, cx: &mut Context<Self>) {
+        if !self.claude.as_ref().is_some_and(|s| s.installed && s.logged_in) {
+            return;
+        }
+        let r = self.rpc.clone();
+        cx.spawn(async move |this, cx| load_probe(r, this, true, cx).await).detach();
+    }
+
+    /// Claude Code on this host is installed and logged in (with anything).
+    pub fn claude_ready(&self) -> Option<bool> {
+        self.claude.as_ref().map(|s| s.installed && s.logged_in)
+    }
+
+    /// Logged in with the Claude subscription (not an API key).
+    pub fn on_subscription(&self) -> bool {
+        self.claude.as_ref().is_some_and(|s| s.uses_subscription())
+    }
+
+    /// For the status bar.
+    pub fn host_summary(&self) -> HostSummary {
+        let claude = self.claude.as_ref().map(|s| {
+            if !s.installed {
+                ClaudeLine::NotInstalled
+            } else if !s.logged_in {
+                ClaudeLine::LoggedOut
+            } else {
+                let sub = s.uses_subscription();
+                let plan = if !sub {
+                    "API billing".to_string()
+                } else if s.subscription.is_empty() {
+                    "Subscription".to_string()
+                } else {
+                    let mut c = s.subscription.chars();
+                    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+                };
+                ClaudeLine::Ready(s.version.clone(), plan, sub)
+            }
+        });
+        // /usage's windows, with live updates from turns laid over them
+        let mut windows = self.probe.as_ref().map(|p| p.windows.clone()).unwrap_or_default();
+        if let Some(l) = &self.limits {
+            for (key, live) in &l.unified_windows {
+                let Some(u) = live.utilization else { continue };
+                let label = match key.as_str() {
+                    "five_hour" => "Current session",
+                    "seven_day" => "Current week (all models)",
+                    _ => continue,
+                };
+                let pct = (u * 100.).round() as u32;
+                match windows.iter_mut().find(|w| w.label == label) {
+                    Some(w) => w.pct = pct,
+                    None => {
+                        use chrono::TimeZone as _;
+                        let resets = live.resets_at.and_then(|t| chrono::Local.timestamp_opt(t, 0).single()).map(|d| d.format("%a %-I:%M %p").to_string()).unwrap_or_default();
+                        windows.push(LimitWindow { label: label.into(), pct, resets });
+                    }
+                }
+            }
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let current = self.current_session();
+        HostSummary {
+            claude,
+            windows,
+            rejected: self.limits.as_ref().is_some_and(|l| l.status == "rejected"),
+            usage_age: self.probe.as_ref().map(|p| ((now - p.at) / 60000).max(0)),
+            usage_error: self.probe_error.clone(),
+            conversation: current.map(|c| {
+                let model = MODELS.iter().find(|(v, _)| *v == c.model).map_or(c.model.as_str(), |(_, l)| l);
+                let mode = if c.mode.is_empty() { "default" } else { c.mode.as_str() };
+                let mode = MODES.iter().find(|(v, _)| *v == mode).map_or(mode, |(_, l)| l);
+                format!("{model} · {mode}")
+            }),
+            context: current.and_then(|c| c.context.clone()),
+        }
     }
 
     /// Every conversation together: one waiting on you wins, then one working.
@@ -509,6 +715,53 @@ impl AgentPane {
         let waiting = self.sessions.values().filter(|s| s.waiting).count();
         let working = self.sessions.values().filter(|s| s.busy && !s.waiting).count();
         (working, waiting)
+    }
+
+    /// Runs the installer (then the login) or the login in the terminal, and
+    /// watches claude.status every 3 s until it's done (15 minutes at most).
+    fn run_setup(&mut self, step: Setup, cx: &mut Context<Self>) {
+        let Some(s) = &self.claude else { return };
+        let cmd = if step == Setup::Installing { s.install_cmd.clone() } else { s.login_cmd.clone() };
+        if cmd.is_empty() {
+            return;
+        }
+        self.setup = step;
+        cx.emit(AgentEvent::RunInTerminal(cmd));
+        cx.notify();
+        let r = self.rpc.clone();
+        self.setup_watch = Some(cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
+            while started.elapsed() < std::time::Duration::from_secs(15 * 60) {
+                smol::Timer::after(std::time::Duration::from_secs(3)).await;
+                let Ok(s) = r.get::<ClaudeStatus>("claude.status", json!({})).await else { continue };
+                let (installed, logged_in, subscription) = (s.installed, s.logged_in, s.uses_subscription());
+                let Ok(step) = this.update(cx, |this, cx| {
+                    this.claude = Some(s);
+                    cx.notify();
+                    this.setup
+                }) else {
+                    return;
+                };
+                let done = match step {
+                    Setup::Installing if installed && logged_in => true,
+                    Setup::Installing if installed => {
+                        // installed: straight on to the login
+                        let _ = this.update(cx, |this, cx| this.run_setup(Setup::Login, cx));
+                        return;
+                    }
+                    Setup::Login => subscription,
+                    _ => false,
+                };
+                if done {
+                    let _ = this.update(cx, |this, cx| {
+                        this.setup = Setup::Idle;
+                        cx.notify();
+                    });
+                    load_probe(r, this, true, cx).await;
+                    return;
+                }
+            }
+        }));
     }
 
     fn set_commands(&mut self, cmds: Vec<String>, terminal_only: Vec<String>) {
@@ -607,10 +860,52 @@ impl AgentPane {
         self.open_seq += 1;
         self.opening = false;
         self.current = None;
+        self.pending_title = None;
         self.clear();
         self.menu_open = false;
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// The permission mode and model the next message uses (for tests).
+    #[cfg(test)]
+    pub fn mode_and_model(&self) -> (String, String) {
+        (self.mode.clone(), self.model.clone())
+    }
+
+    /// The shown conversation's name ("" for a new one with none yet).
+    pub fn conversation_title(&self) -> String {
+        match self.current_session() {
+            Some(s) => s.title.clone(),
+            None => self.pending_title.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Names the shown conversation (the Claude tab's double-click). A new one
+    /// gets the name when it starts; Claude Code's session file keeps it.
+    pub fn rename_conversation(&mut self, title: &str, cx: &mut Context<Self>) {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if title.is_empty() {
+            return; // nothing typed: keep the name it has
+        }
+        let Some(sid) = self.current.clone() else {
+            self.pending_title = Some(title);
+            cx.emit(AgentEvent::State);
+            return;
+        };
+        if let Some(s) = self.sessions.get_mut(&sid) {
+            s.title = title.clone(); // shown now; agent.status confirms it
+        }
+        cx.emit(AgentEvent::State);
+        let rpc = self.rpc.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            if let Err(e) = rpc.call("agent.rename", json!({ "sid": sid, "title": title })).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error(format!("Couldn't rename the conversation: {e}"));
+                    cx.notify();
+                });
+            }
+        }));
     }
 
     fn toggle_menu(&mut self, cx: &mut Context<Self>) {
@@ -702,7 +997,7 @@ impl AgentPane {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() && self.images.is_empty() {
+        if text.is_empty() && self.images.is_empty() && self.snippets.is_empty() {
             return;
         }
         self.menu = None;
@@ -726,6 +1021,17 @@ impl AgentPane {
             }
             labels.push(c.label());
         }
+        let sel = if self.share_tree { self.tree_files(cx) } else { Vec::new() };
+        if !sel.is_empty() {
+            let base = self.root.trim_end_matches('/');
+            let list = sel.iter().map(|p| format!("- {base}/{p}")).collect::<Vec<_>>().join("\n");
+            prelude.push(format!("<ide_selected_files>The user selected these in the file explorer:\n{list}\n\nThis may or may not be related to the current task.</ide_selected_files>"));
+            labels.push(tree_label(&sel));
+        }
+        for (label, body) in self.snippets.drain(..) {
+            prelude.push(format!("<ide_attachment label=\"{label}\">\n{body}\n</ide_attachment>"));
+            labels.push(label);
+        }
         self.composer.update(cx, |c, cx| c.set_value("", window, cx));
         let mut out = json!({ "text": text });
         if !self.images.is_empty() {
@@ -743,11 +1049,12 @@ impl AgentPane {
         let rpc = self.rpc.clone();
         let current = self.current.clone();
         let (mode, model) = (self.mode.clone(), self.model.clone());
+        let title = if current.is_none() { self.pending_title.take() } else { None };
         self.scroll.scroll_to_bottom();
         self._tasks.push(cx.spawn(async move |this, cx| {
             let sid = match current {
                 Some(sid) => sid,
-                None => match rpc.get::<SessionInfo>("agent.new", json!({ "mode": mode, "model": model })).await {
+                None => match rpc.get::<SessionInfo>("agent.new", json!({ "mode": mode, "model": model, "title": title })).await {
                     Ok(s) => {
                         let sid = s.sid.clone();
                         let _ = this.update(cx, |this, cx| {
@@ -807,8 +1114,16 @@ impl AgentPane {
                 list.push_str("\n\nType / in the message box to pick one.");
                 self.items.push(Item::Assistant { text: list.into(), live: false });
             }
+            "login" => match self.claude.as_ref().map(|s| s.login_cmd.clone()).filter(|c| !c.is_empty()) {
+                Some(cmd) => cx.emit(AgentEvent::RunInTerminal(cmd)),
+                None => self.note("Claude Code isn't installed on this host yet: use the Install button above."),
+            },
+            "doctor" => match self.claude.as_ref().and_then(|s| s.login_cmd.strip_suffix(" auth login --claudeai").map(|c| format!("{c} doctor"))) {
+                Some(cmd) => cx.emit(AgentEvent::RunInTerminal(cmd)),
+                None => self.note("Claude Code isn't installed on this host yet."),
+            },
             _ if self.term_commands.iter().any(|c| c == name) => {
-                self.note(format!("/{name} only works in Claude Code's own terminal screen: run claude in a terminal for it."));
+                self.note(format!("/{name} only works in Claude Code's own terminal screen: run claude in the terminal below for it."));
             }
             _ => return false,
         }
@@ -1059,66 +1374,35 @@ impl AgentPane {
         self.focus(window, cx);
     }
 
+    /// Uploads dropped files that aren't images under .raylith/attachments and
+    /// @mentions them, so Claude reads them from the host.
     fn upload(&mut self, tops: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        const CHUNK: usize = 512 * 1024;
         let dir = format!(".raylith/attachments/{}", stamp());
         // no spaces: an @mention ends at the first one
         let safe = |s: &str| s.split_whitespace().collect::<Vec<_>>().join("-");
-        let mut files = Vec::new(); // (local path, path on the host)
-        let mut mentions = Vec::new();
-        for top in &tops {
-            let name = safe(&top.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
-            if name.is_empty() {
-                continue;
-            }
-            mentions.push(format!("{dir}/{name}"));
-            if top.is_dir() {
-                for f in walk(top, 2000) {
-                    let rel = f.strip_prefix(top).map(|r| r.components().map(|c| safe(&c.as_os_str().to_string_lossy())).collect::<Vec<_>>().join("/")).unwrap_or_default();
-                    files.push((f, format!("{dir}/{name}/{rel}")));
-                }
-            } else {
-                files.push((top.clone(), format!("{dir}/{name}")));
-            }
+        let (items, mentions) = crate::upload::collect(&tops, &dir, safe);
+        let total = items.len();
+        if total == 0 {
+            return;
         }
-        let total = files.len();
         self.uploading = Some(format!("Uploading {total} file{}…", if total == 1 { "" } else { "s" }));
         cx.notify();
         let rpc = self.rpc.clone();
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let mut failed = None;
-            'files: for (i, (local, remote)) in files.iter().enumerate() {
+            for (i, it) in items.iter().enumerate() {
+                let name = it.remote.rsplit('/').next().unwrap_or(&it.remote).to_string();
+                // progress only: a closed pane just stops showing it
                 let _ = this.update(cx, |this, cx| {
-                    this.uploading = Some(format!("Uploading {} of {total}: {}", i + 1, remote.rsplit('/').next().unwrap_or(remote)));
+                    this.uploading = Some(format!("Uploading {} of {total}: {name}", i + 1));
                     cx.notify();
                 });
-                let read = cx.background_spawn({
-                    let local = local.clone();
-                    async move { std::fs::read(local) }
-                });
-                let bytes = match read.await {
-                    Ok(b) => b,
-                    Err(e) => {
-                        failed = Some(format!("{}: {e}", local.display()));
-                        break;
-                    }
-                };
-                use base64::Engine as _;
-                let mut offset = 0;
-                loop {
-                    let end = (offset + CHUNK).min(bytes.len());
-                    let data = base64::engine::general_purpose::STANDARD.encode(&bytes[offset..end]);
-                    let params = json!({ "path": remote, "data": data, "offset": offset, "done": end == bytes.len(), "overwrite": true });
-                    if let Err(e) = rpc.call("fs.upload", params).await {
-                        failed = Some(e);
-                        break 'files;
-                    }
-                    offset = end;
-                    if offset >= bytes.len() {
-                        break;
-                    }
+                if let Err(e) = send_one(&rpc, it).await {
+                    failed = Some(e);
+                    break;
                 }
             }
+            // a closed pane has nothing to mention into
             let _ = this.update_in(cx, |this, window, cx| {
                 this.uploading = None;
                 match failed {
@@ -1157,7 +1441,7 @@ impl AgentPane {
                         .count();
                     let diff = cx.new(|cx| DiffState::new(files, cx));
                     if let Some(Item::Permission { review, .. }) = this.items.get_mut(i) {
-                        *review = Some(EditReview { tool, input, path, original, proposed, diff, rows });
+                        *review = Some(Box::new(EditReview { tool, input, path, original, proposed, diff, rows }));
                     }
                     cx.notify();
                 });
@@ -1168,7 +1452,7 @@ impl AgentPane {
     fn open_review(&mut self, request_id: &str, cx: &mut Context<Self>) {
         let (Some(sid), Some(&i)) = (self.current.clone(), self.perms.get(request_id)) else { return };
         if let Some(Item::Permission { review: Some(r), .. }) = self.items.get(i) {
-            cx.emit(AgentEvent::Review { sid, id: request_id.to_string(), path: r.path.clone(), original: r.original.clone(), proposed: r.proposed.clone() });
+            cx.emit(AgentEvent::Review(ReviewRequest { sid, id: request_id.to_string(), path: r.path.clone(), original: r.original.clone(), proposed: r.proposed.clone() }));
         }
     }
 
@@ -1345,12 +1629,11 @@ impl AgentPane {
                 // the checkpoint Rewind goes back to, once Claude has it
                 let n = data["n"].as_i64();
                 for item in self.items.iter_mut().rev() {
-                    if let Item::User { n: m, uuid, .. } = item {
-                        if Some(*m) == n {
+                    if let Item::User { n: m, uuid, .. } = item
+                        && Some(*m) == n {
                             *uuid = data["uuid"].as_str().map(String::from);
                             break;
                         }
-                    }
                 }
             }
             "agent.exit" => {
@@ -1411,11 +1694,10 @@ impl AgentPane {
                         }
                     }
                     ("content_block_stop", _) => {
-                        if let Some(Item::Thinking { secs, start, .. }) = self.live_thinking.and_then(|i| self.items.get_mut(i)) {
-                            if secs.is_none() {
+                        if let Some(Item::Thinking { secs, start, .. }) = self.live_thinking.and_then(|i| self.items.get_mut(i))
+                            && secs.is_none() {
                                 *secs = Some(start.elapsed().as_secs_f32());
                             }
-                        }
                     }
                     ("content_block_delta", "text_delta") => {
                         let delta = ev["delta"]["text"].as_str().unwrap_or_default();
@@ -1491,12 +1773,11 @@ impl AgentPane {
     }
 
     fn drop_live_text(&mut self) {
-        if let Some(i) = self.live_text.take() {
-            if matches!(self.items.get(i), Some(Item::Assistant { live: true, .. })) {
+        if let Some(i) = self.live_text.take()
+            && matches!(self.items.get(i), Some(Item::Assistant { live: true, .. })) {
                 self.items.remove(i);
                 self.reindex_after(i);
             }
-        }
     }
 
     /// Item `i` was removed: shift the indexes that pointed past it.
@@ -1506,11 +1787,10 @@ impl AgentPane {
                 *v -= 1;
             }
         }
-        if let Some(t) = self.live_thinking.as_mut() {
-            if *t > i {
+        if let Some(t) = self.live_thinking.as_mut()
+            && *t > i {
                 *t -= 1;
             }
-        }
     }
 
     fn start_thinking(&mut self) {
@@ -1573,11 +1853,10 @@ impl AgentPane {
         if let Some(v) = s("url").or_else(|| s("query")).or_else(|| s("description")) {
             return v;
         }
-        if name == "TodoWrite" {
-            if let Some(t) = input["todos"].as_array() {
+        if name == "TodoWrite"
+            && let Some(t) = input["todos"].as_array() {
                 return format!("{} items", t.len());
             }
-        }
         String::new()
     }
 
@@ -1694,7 +1973,7 @@ impl AgentPane {
                     .cursor_pointer()
                     .hover(|st| st.bg(alpha(theme::TEAL, 0.2)))
                     .child(dot(state))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().max_w(px(380.)).child(s.map(|s| s.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "New conversation".into())))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().max_w(px(380.)).child(Some(self.conversation_title()).filter(|t| !t.is_empty()).unwrap_or_else(|| "New conversation".into())))
                     .when(!others.is_empty(), |d| {
                         d.child(div().text_xs().px_1().bg(if others_waiting { hex(WARNING) } else { hex(theme::SIDEBAR) }).text_color(hex(0xffffff)).child(format!("+{}", others.len())))
                     })
@@ -1822,46 +2101,70 @@ impl AgentPane {
 
     /// Shown while this host has no usable Claude: what to run (the terminal
     /// will run it with one click once the native terminal lands).
+    /// The card shown while this host has no usable Claude: one button installs
+    /// Claude Code (official installer, in the terminal) and goes straight on to
+    /// the subscription login; another just logs in.
     fn setup_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.claude.as_ref()?;
-        if s.uses_subscription() {
+        let api_only = s.logged_in && !s.uses_subscription();
+        if self.setup == Setup::Idle && (s.uses_subscription() || (api_only && self.setup_not_now)) {
             return None;
         }
-        let (title, body, cmd) = if !s.installed {
-            (
-                format!("Claude Code isn't installed on {}", self.host),
-                "Install it with Anthropic's official installer (into your home folder, no sudo), then log in with your Claude subscription. Run this in a terminal on the host:",
-                s.install_cmd.clone(),
-            )
-        } else if !s.logged_in {
-            (format!("Claude Code isn't logged in on {}", self.host), "Log in once with your Claude subscription (Pro or Max). Raylith never uses an API key. Run this in a terminal on the host:", s.login_cmd.clone())
-        } else {
-            (
-                "Claude here bills an API account".to_string(),
-                "Claude Code is logged in with an API key, so usage is charged per token. To use your Claude subscription instead, run:",
-                s.login_cmd.clone(),
-            )
-        };
-        let copy = cmd.clone();
-        Some(
-            v_flex()
-                .gap_2()
-                .px_3()
-                .py(px(10.))
-                .bg(hex(WARNING_SOFT))
-                .border_l_3()
-                .border_color(hex(WARNING))
-                .text_sm()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_xs().text_color(hex(theme::CHROME)).child(body))
+        let host = &self.host;
+        let mut card = v_flex().gap_2().px_3().py(px(10.)).bg(hex(WARNING_SOFT)).border_l_3().border_color(hex(WARNING)).text_sm();
+        let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).child(t);
+        let body = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
+        let buttons = h_flex().gap_2();
+        if self.setup == Setup::Installing {
+            card = card
+                .child(title(format!("Installing Claude Code on {host}…")))
+                .child(body("The official installer is running in the terminal below. Raylith goes on to the login when it's done.".into()));
+        } else if self.setup == Setup::Login || (s.installed && !s.logged_in) {
+            let running = self.setup == Setup::Login;
+            card = card
+                .child(title(if running { "Log in to Claude".into() } else { format!("Claude Code isn't logged in on {host}") }))
+                .child(body(if running {
+                    "In the terminal below: open the link it prints, sign in with your Claude account, then paste the code back into the terminal. This uses your Claude subscription.".into()
+                } else {
+                    "Log in once with your Claude subscription (Pro or Max). Raylith never uses an API key.".into()
+                }))
+                .child(buttons.child(if running {
+                    Button::new("setup-login").small().label("Run the login again").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Login, cx)))
+                } else {
+                    Button::new("setup-login").primary().label("Log in").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Login, cx)))
+                }));
+        } else if !s.installed {
+            card = card
+                .child(title(format!("Claude Code isn't installed on {host}")))
+                .child(body("One click installs it with Anthropic's official installer (into your home folder, no sudo), then logs in with your Claude subscription.".into()))
+                .child(buttons.child(Button::new("setup-install").primary().label("Install Claude Code").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Installing, cx)))))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().px_2().py_1().bg(hex(0xffffff)).font_family(cx.theme().mono_font_family.clone()).text_xs().child(cmd))
-                        .child(Button::new("copy-setup").small().label("Copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))),
-                )
-                .into_any_element(),
-        )
+                    div()
+                        .id("setup-cmd")
+                        .px_2()
+                        .py_1()
+                        .bg(hex(0xffffff))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_xs()
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("What runs in the terminal").build(window, cx))
+                        .child(s.install_cmd.clone()),
+                );
+        } else {
+            // logged in, but not with the subscription: it bills an API account
+            let how = if s.auth_method.is_empty() { "an API key".to_string() } else { s.auth_method.clone() };
+            card = card
+                .child(title("Claude here bills an API account".into()))
+                .child(body(format!("Claude Code on {host} is logged in with {how}, so usage is charged per token. Log in with your Claude subscription instead?")))
+                .child(
+                    buttons
+                        .child(Button::new("setup-sub").primary().label("Use my subscription").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Login, cx))))
+                        .child(Button::new("setup-not-now").small().ghost().label("Not now").on_click(cx.listener(|this, _, _, cx| {
+                            this.setup_not_now = true;
+                            cx.notify();
+                        }))),
+                );
+        }
+        Some(card.into_any_element())
     }
 
     fn render_item(&self, i: usize, item: &Item, cx: &mut Context<Self>) -> AnyElement {
@@ -2006,7 +2309,7 @@ impl AgentPane {
                     })
                     .into_any_element()
             }
-            Item::Permission { request_id, perm, resolved, review } => self.render_permission(i, request_id, perm, resolved.as_ref(), review.as_ref(), cx),
+            Item::Permission { request_id, perm, resolved, review } => self.render_permission(i, request_id, perm, resolved.as_ref(), review.as_deref(), cx),
             Item::Note(t) => div().px_1().py_0p5().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
             Item::Error(t) => div().px_3().py(px(10.)).bg(hex(DANGER_SOFT)).text_color(hex(DANGER)).border_l_3().border_color(hex(DANGER)).text_sm().child(t.clone()).into_any_element(),
             Item::TurnEnd(t) => div().w_full().flex().justify_center().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
@@ -2137,8 +2440,8 @@ impl AgentPane {
         let f = id.clone();
         actions = actions.child(Button::new(("fb", i)).small().ghost().label(feedback_label.0).on_click(cx.listener(move |this, _, window, cx| this.open_feedback(f.clone(), feedback_label.1, window, cx))));
         card = card.child(actions);
-        if let Some((fid, input)) = &self.feedback {
-            if fid == request_id {
+        if let Some((fid, input)) = &self.feedback
+            && fid == request_id {
                 let s = id.clone();
                 let input2 = input.clone();
                 card = card.child(
@@ -2152,7 +2455,6 @@ impl AgentPane {
                         }))),
                 );
             }
-        }
         card.into_any_element()
     }
 
@@ -2199,29 +2501,34 @@ impl AgentPane {
         Some(div().relative().h_0().w_full().child(list).into_any_element())
     }
 
+    /// A dropdown under the message box: every option, the current one ticked;
+    /// picking one changes it at once (for the running conversation too).
+    fn picker(&self, key: &'static str, title: &'static str, options: &'static [(&'static str, &'static str)], current: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = options.iter().find(|(v, _)| *v == current).map_or(current, |(_, l)| l);
+        let view = cx.entity().downgrade();
+        let current = current.to_string();
+        Button::new(SharedString::from(format!("{key}-picker")))
+            .debug_selector(move || format!("{key}-picker"))
+            .xsmall()
+            .outline()
+            .dropdown_caret(true)
+            .label(format!("{title}: {label}"))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                for (v, l) in options {
+                    let view = view.clone();
+                    let item = PopupMenuItem::new(*l).checked(*v == current).on_click(move |_, _, cx| {
+                        // the pane may have closed while the menu was open: nothing to change then
+                        let _ = view.update(cx, |this, cx| this.configure(json!({ key: v }), cx));
+                    });
+                    menu = menu.item(item);
+                }
+                menu
+            })
+    }
+
     fn composer_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let chip = |id: ElementId, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .px_2()
-                .py_0p5()
-                .text_xs()
-                .cursor_pointer()
-                .border_1()
-                .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
-                .bg(if on { hex(theme::TEAL) } else { hex(0xffffff) })
-                .text_color(if on { hex(0xffffff) } else { hex(theme::CHROME) })
-                .hover(|s| s.border_color(hex(theme::TEAL)))
-                .child(label)
-        };
-        let mut modes = h_flex().gap_0p5();
-        for (v, label) in MODES {
-            modes = modes.child(chip(ElementId::Name(format!("mode-{v}").into()), label, self.mode == v).on_click(cx.listener(move |this, _, _, cx| this.configure(json!({ "mode": v }), cx))));
-        }
-        let mut models = h_flex().gap_0p5();
-        for (v, label) in MODELS {
-            models = models.child(chip(ElementId::Name(format!("model-{v}").into()), label, self.model == v).on_click(cx.listener(move |this, _, _, cx| this.configure(json!({ "model": v }), cx))));
-        }
+        let modes = self.picker("mode", "Permission mode", &MODES, &self.mode, cx);
+        let models = self.picker("model", "Model", &MODELS, &self.model, cx);
         let busy = state_of(self.current_session()) != State::Idle;
         // the file you're looking at (and your selection) goes along; click to stop sharing it
         let context = self.editor_context(cx).map(|c| {
@@ -2248,6 +2555,35 @@ impl AgentPane {
                     cx.notify();
                 }))
         });
+        // what you selected in the explorer goes along too
+        let sel = self.tree_files(cx);
+        let tree_chip = (!sel.is_empty()).then(|| {
+            let on = self.share_tree;
+            let tip = format!(
+                "{}\n\n{}",
+                if on { "Claude sees what you selected in the explorer. Click to stop sharing it." } else { "Not shared with Claude. Click to share your explorer selection." },
+                sel.join("\n")
+            );
+            h_flex()
+                .id("tree-chip")
+                .gap_1p5()
+                .px_2()
+                .py_0p5()
+                .text_xs()
+                .cursor_pointer()
+                .border_1()
+                .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
+                .bg(if on { hex(0xffffff) } else { hex(theme::CARD) })
+                .text_color(if on { hex(theme::INK) } else { hex(theme::SIDEBAR) })
+                .when(!on, |d| d.line_through())
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("selected"))
+                .child(tree_label(&sel))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.share_tree = !this.share_tree;
+                    cx.notify();
+                }))
+        });
         v_flex()
             .flex_none()
             .w_full()
@@ -2257,8 +2593,40 @@ impl AgentPane {
             .px_3()
             .pb_3()
             .pt_2()
-            .when(context.is_some() || !self.images.is_empty() || self.uploading.is_some(), |d| {
-                let mut row = h_flex().flex_wrap().gap_1p5().children(context);
+            .when(tree_chip.is_some() || context.is_some() || !self.images.is_empty() || !self.snippets.is_empty() || self.uploading.is_some(), |d| {
+                let mut row = h_flex().flex_wrap().gap_1p5().children(tree_chip).children(context);
+                for (k, (label, body)) in self.snippets.iter().enumerate() {
+                    let tip: SharedString = body.chars().take(500).collect::<String>().into();
+                    row = row.child(
+                        h_flex()
+                            .id(("snippet", k))
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .text_xs()
+                            .bg(hex(0xffffff))
+                            .border_1()
+                            .border_color(hex(theme::TEAL))
+                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("snippet"))
+                            .child(label.clone())
+                            .child(
+                                div()
+                                    .id(("snippet-x", k))
+                                    .px_0p5()
+                                    .cursor_pointer()
+                                    .text_color(hex(theme::SIDEBAR))
+                                    .hover(|s| s.text_color(hex(DANGER)))
+                                    .child("×")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if k < this.snippets.len() {
+                                            this.snippets.remove(k);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
                 for (k, a) in self.images.iter().enumerate() {
                     row = row.child(
                         h_flex()
@@ -2377,6 +2745,37 @@ impl Render for AgentPane {
     }
 }
 
+/// Reads claude.probe (the slash commands; `fresh` asks Claude Code again).
+async fn load_probe(r: Rpc, this: WeakEntity<AgentPane>, fresh: bool, cx: &mut AsyncApp) {
+    let res = r.get::<Probe>("claude.probe", json!({ "fresh": fresh })).await;
+    let _ = this.update(cx, |this, cx| {
+        match res {
+            Ok(p) => {
+                if !this.saw_init {
+                    this.set_commands(p.commands.clone(), p.term_commands.clone());
+                }
+                this.probe = Some(p);
+                this.probe_error.clear();
+            }
+            Err(e) => this.probe_error = e,
+        }
+        cx.emit(AgentEvent::State);
+        cx.notify();
+    });
+}
+
+/// "src/main.rs", or "3 items".
+fn tree_label(sel: &[String]) -> String {
+    if sel.len() == 1 { sel[0].clone() } else { format!("{} items", sel.len()) }
+}
+
+/// Sends one attachment, chunk by chunk (each upload is a new file: no replacing to ask about).
+async fn send_one(rpc: &Rpc, it: &crate::upload::Item) -> Result<(), String> {
+    let mut file = crate::upload::Sending::open(it, true).await?;
+    while file.step(rpc).await?.is_some() {}
+    Ok(())
+}
+
 /// A state dot: teal while working, amber when Claude waits for you.
 pub fn dot(state: State) -> Div {
     div().size(px(8.)).flex_none().rounded_full().bg(match state {
@@ -2428,5 +2827,46 @@ mod tests {
         assert!(s.starts_with("20") && s.as_bytes()[8] == b'-', "{s}");
         assert_eq!(image_type(std::path::Path::new("a/Shot.PNG")), Some("image/png"));
         assert_eq!(image_type(std::path::Path::new("notes.pdf")), None);
+    }
+}
+
+/// Against a real raylithd: `cargo test -- --ignored` (see testkit).
+#[cfg(test)]
+mod wire {
+    use super::{ClaudeStatus, Limits, Probe};
+    use serde_json::json;
+
+    #[test]
+    #[ignore]
+    fn claude_status_probe_limits() {
+        let d = crate::testkit::daemon("claude");
+        smol::block_on(async {
+            let st: ClaudeStatus = d.rpc.get("claude.status", json!({})).await.expect("claude.status");
+            eprintln!("installed {} logged in {} version {:?} plan {:?} auth {:?}", st.installed, st.logged_in, st.version, st.subscription, st.auth_method);
+            assert!(!st.install_cmd.is_empty());
+            let _limits: Option<Limits> = d.rpc.get("claude.limits", json!({})).await.expect("claude.limits");
+            if st.installed && st.logged_in {
+                let p: Probe = d.rpc.get("claude.probe", json!({ "fresh": false })).await.expect("claude.probe");
+                eprintln!("{} commands, windows {:?}", p.commands.len(), p.windows.iter().map(|w| (&w.label, w.pct)).collect::<Vec<_>>());
+                assert!(!p.commands.is_empty());
+                assert!(p.at > 0);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore]
+    fn naming_conversations() {
+        let d = crate::testkit::daemon("names");
+        smol::block_on(async {
+            // named before its first message: no claude process needed
+            let s: super::SessionInfo = d.rpc.get("agent.new", json!({ "mode": "default", "model": "", "title": "  Plan  the\nrelease " })).await.expect("agent.new");
+            assert_eq!(s.title, "Plan the release");
+            let r: super::SessionInfo = d.rpc.get("agent.rename", json!({ "sid": s.sid, "title": "Ship it" })).await.expect("agent.rename");
+            assert_eq!(r.title, "Ship it");
+            assert!(d.rpc.call("agent.rename", json!({ "sid": s.sid, "title": "   " })).await.is_err(), "an empty name was taken");
+            assert!(d.rpc.call("agent.rename", json!({ "sid": "nope", "title": "x" })).await.is_err(), "renamed a conversation that isn't there");
+            d.rpc.call("agent.close", json!({ "sid": s.sid })).await.expect("agent.close");
+        });
     }
 }
