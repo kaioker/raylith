@@ -92,6 +92,7 @@ func (a *Agents) claudeStatus() claudeStatus {
 		return st
 	}
 	st.Installed, st.Path = true, bin
+	pruneClaudeSoon(bin)
 	st.LoginCmd = shellQuote(bin) + " auth login --claudeai"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

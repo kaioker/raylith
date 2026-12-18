@@ -44,6 +44,7 @@ func main() {
 	tag := flag.String("tag", "", "build id recorded in the state file (the app uses it to replace an outdated daemon)")
 	idleExit := flag.Duration("idle-exit", 0, "exit after this long with no clients and no Claude turn running (0 = never)")
 	detach := flag.Bool("detach", false, "start in the background, detached from this terminal/SSH session; prints the ready line and returns")
+	flag.BoolVar(&keepClaudeVersions, "keep-claude-versions", false, "don't remove old Claude Code versions from ~/.local/share/claude/versions")
 	logFile := flag.String("log", "", "with -detach: file for the daemon's log (default: next to -state, else discarded)")
 	flag.Parse()
 
@@ -82,6 +83,9 @@ func main() {
 		Model:       *model,
 		AllowAPIKey: *allowAPIKey,
 	})
+	if bin, err := findClaude(*claudeBin); err == nil {
+		pruneClaudeSoon(bin) // old Claude Code versions are ~300 MB each
+	}
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
