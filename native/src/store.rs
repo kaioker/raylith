@@ -32,7 +32,7 @@ pub struct Store {
 }
 
 #[cfg(not(test))]
-fn path() -> PathBuf {
+pub fn path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("Raylith").join("state.json")
 }
 
@@ -48,15 +48,7 @@ impl Store {
     }
 
     pub fn save(&self) {
-        let p = path();
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        // write then rename, so a crash never leaves half a file
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, &p);
-        }
+        write(&path(), self);
     }
 
     /// Puts `r` first; one entry per folder (`/srv/site` and `/srv/site/` are one).
@@ -73,6 +65,17 @@ impl Store {
 
     pub fn folders_for(&self, mode: &Mode, host: &str) -> Vec<&Recent> {
         self.recent.iter().filter(|r| &r.mode == mode && r.host == host).collect()
+    }
+}
+
+/// Writes `v` as JSON: to a temporary file, then a rename, so a crash never leaves half a file.
+pub fn write(p: &std::path::Path, v: &impl Serialize) {
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = p.with_extension("json.tmp");
+    if std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, p);
     }
 }
 

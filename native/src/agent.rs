@@ -369,6 +369,8 @@ pub struct AgentPane {
     rpc: Rpc,
     root: String,
     host: String,
+    /// the ssh host as picked, "" for this computer: whose color the message box has
+    server: String,
     sessions: HashMap<String, SessionInfo>,
     current: Option<String>,
     opening: bool,
@@ -428,14 +430,15 @@ pub struct AgentPane {
 impl EventEmitter<AgentEvent> for AgentPane {}
 
 impl AgentPane {
-    pub fn new(rpc: Rpc, root: String, host: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(rpc: Rpc, root: String, server: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let host = if server.is_empty() { "this computer".to_string() } else { server.clone() };
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
                 .submit_on_enter(true)
-                .placeholder("Ask Claude…  @ for files, / for commands")
+                .placeholder(format!("Ask Claude on {host}…  @ for files, / for commands"))
         });
-        let subs = vec![cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        let subs = vec![crate::servers::watch(cx), cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.submit(window, cx),
             InputEvent::Change => this.update_menu(cx),
             InputEvent::Blur
@@ -462,6 +465,7 @@ impl AgentPane {
             rpc,
             root,
             host,
+            server,
             sessions: HashMap::new(),
             current: None,
             opening: false,
@@ -2530,6 +2534,7 @@ impl AgentPane {
         let modes = self.picker("mode", "Permission mode", &MODES, &self.mode, cx);
         let models = self.picker("model", "Model", &MODELS, &self.model, cx);
         let busy = state_of(self.current_session()) != State::Idle;
+        let color = crate::servers::color(&self.server, cx);
         // the file you're looking at (and your selection) goes along; click to stop sharing it
         let context = self.editor_context(cx).map(|c| {
             let on = self.share_editor;
@@ -2678,8 +2683,21 @@ impl AgentPane {
                         cx.notify();
                     }))
                     .bg(hex(0xffffff))
-                    .border_1()
-                    .border_color(hex(theme::TEAL))
+                    .border_2()
+                    .border_color(hex(color))
+                    // where this message goes, in the server's color, right above what you type
+                    .child(
+                        h_flex()
+                            .debug_selector(|| "composer-server".into())
+                            .gap_2()
+                            .px_2()
+                            .py(px(3.))
+                            .bg(hex(color))
+                            .text_sm()
+                            .text_color(hex(0xffffff))
+                            .child(div().flex_none().max_w(relative(0.6)).truncate().font_weight(FontWeight::BOLD).child(self.host.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_xs().child(self.root.clone())),
+                    )
                     .child(Textarea::new(&self.composer).appearance(false).p_2()),
             )
             .child(
@@ -2692,7 +2710,7 @@ impl AgentPane {
                     .child(if busy {
                         Button::new("stop2").small().label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
                     } else {
-                        Button::new("send").small().primary().label("Send").on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                        crate::servers::button("send", format!("Send to {}", crate::servers::short(&self.host)), color, cx).small().on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     }),
             )
     }

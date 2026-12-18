@@ -410,3 +410,37 @@ fn mode_and_model_are_dropdowns() {
     cx.run_until_parked();
     assert_eq!(agent.read_with(cx, |a, _| a.mode_and_model()), ("acceptEdits".to_string(), "haiku".to_string()));
 }
+
+#[test]
+#[ignore]
+fn servers_have_their_own_colors() {
+    use crate::servers;
+    let mut cx = crate::testkit::ui_app();
+    let d = crate::testkit::local_daemon("ui-servers");
+    let mut open = |server: &str| {
+        let conn = crate::connect::Connected { server: server.to_string(), ..d.connected() };
+        cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})))
+    };
+    let (a, b) = (open("color-a"), open("color-b"));
+    let colors = |cx: &gpui::TestAppContext| cx.read(|cx| (servers::color("color-a", cx), servers::color("color-b", cx)));
+    let (was_a, was_b) = colors(&cx);
+    assert_ne!(was_a, was_b, "two servers look the same");
+    for w in [a, b] {
+        let vcx = VisualTestContext::from_window(w.into(), &cx).into_mut();
+        vcx.run_until_parked();
+        for part in ["server", "composer-server", "sb-conn"] {
+            assert!(vcx.debug_bounds(part).is_some(), "{part} isn't on screen");
+        }
+    }
+    // the name in the top bar opens the colors; picking one sticks, and only for that server
+    let vcx = VisualTestContext::from_window(a.into(), &cx).into_mut();
+    click(vcx, "server", Modifiers::none());
+    vcx.simulate_keystrokes("down enter");
+    vcx.run_until_parked();
+    let (now_a, now_b) = colors(&cx);
+    assert_ne!(now_a, was_a, "the menu didn't change the color");
+    assert_eq!(now_b, was_b);
+    cx.update(|cx| servers::init(cx)); // as after a restart
+    assert_eq!(colors(&cx), (now_a, now_b), "not remembered");
+    std::mem::forget(cx);
+}

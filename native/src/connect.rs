@@ -133,6 +133,7 @@ impl ConnectView {
         };
         this.load_hosts(cx);
         // back from editing ~/.ssh/config: pick up the changes
+        this._subs.push(crate::servers::watch(cx));
         this._subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() && !this.busy {
                 this.load_hosts(cx);
@@ -588,7 +589,13 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, selected: bool,
         .cursor_pointer()
         .when(selected, |d| d.bg(theme::alpha(theme::TEAL, 0.10)).border_1().border_color(hex(theme::TEAL)))
         .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.20)))
-        .child(div().text_sm().child(label.to_string()))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().min_w_0().truncate().text_sm().child(label.to_string()))
+                // the color its windows have, once you've connected
+                .children(crate::servers::known(if matches!(mode, Mode::Local) { "" } else { alias }, cx).map(|c| div().flex_none().size(px(12.)).bg(hex(c)))),
+        )
         .when(!detail.is_empty(), |d| d.child(div().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(detail.to_string())))
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             if ev.modifiers().secondary(cx) {

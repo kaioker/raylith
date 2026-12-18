@@ -14,7 +14,7 @@ use crate::terminal::TerminalView;
 use crate::theme::{self, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, TabSize};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -186,13 +186,14 @@ impl Workspace {
         let Connected { rpc, target, session, server, open_file } = conn;
         let tree = cx.new(|cx| FileTree::new(rpc.clone(), target.root.clone(), cx));
         let git = cx.new(|cx| GitPanel::new(rpc.clone(), window, cx));
-        let host = if server.is_empty() { "this computer".to_string() } else { server.clone() };
-        let agent = cx.new(|cx| AgentPane::new(rpc.clone(), target.root.clone(), host, window, cx));
+        crate::servers::assign(&server, cx);
+        let agent = cx.new(|cx| AgentPane::new(rpc.clone(), target.root.clone(), server.clone(), window, cx));
         let terminal = cx.new(|cx| TerminalView::new(rpc.clone(), cx));
         // what you're looking at in the editor goes along with your messages
         let weak = cx.weak_entity();
         agent.update(cx, |a, _| a.set_context_source(move |cx| weak.upgrade()?.read(cx).editor_context(cx)));
         let subs = vec![
+            crate::servers::watch(cx),
             cx.subscribe_in(&tree, window, Self::on_tree),
             cx.subscribe_in(&agent, window, Self::on_agent),
             cx.subscribe_in(&git, window, Self::on_git),
@@ -874,8 +875,21 @@ impl Workspace {
 
     // ---- rendering ---------------------------------------------------------
 
+    /// The server's name: the ssh host as picked, or this machine's.
+    fn place(&self) -> String {
+        if !self.server.is_empty() {
+            self.server.clone()
+        } else if self.info.hostname.is_empty() {
+            "this computer".into()
+        } else {
+            self.info.hostname.trim_end_matches(".local").to_string()
+        }
+    }
+
     fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let place = if self.server.is_empty() { self.info.hostname.clone() } else { self.server.clone() };
+        let place = self.place();
+        let color = crate::servers::color(&self.server, cx);
+        let (server, name) = (self.server.clone(), place.clone());
         theme::top_bar().child(
             h_flex()
                 .w_full()
@@ -883,7 +897,19 @@ impl Workspace {
                 .pr(px(14.))
                 .text_color(hex(theme::CARD))
                 .child(h_flex().gap(px(10.)).child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor")).child(div().text_xs().opacity(0.55).child(crate::VERSION)))
-                .child(div().text_sm().px(px(10.)).py(px(4.)).bg(hex(theme::CHROME)).text_color(hex(theme::PAGE)).truncate().child(format!("{place} · {}", self.target.root)))
+                // which server this window is on, in its color, the full height of the bar
+                .child(
+                    crate::servers::button("server", crate::servers::short(&place), color, cx)
+                        .debug_selector(|| "server".into())
+                        .flex_none()
+                        .h(px(48.))
+                        .px(px(16.))
+                        .text_base()
+                        .font_weight(FontWeight::BOLD)
+                        .tooltip("The server this window is on. Click to change its color.")
+                        .dropdown_menu(move |menu, _, cx| crate::servers::color_menu(server.clone(), name.clone(), menu, cx)),
+                )
+                .child(div().min_w_0().text_sm().text_color(hex(theme::PAGE)).truncate().child(self.target.root.clone()))
                 .child(div().flex_1())
                 .child(bar_button("disconnect", IconName::Undo2, "Disconnect: back to the hosts and folders").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))))
                 .child(
@@ -1117,7 +1143,7 @@ impl Workspace {
             .child(div().flex_1().min_h_0().map(|d| if self.show_changes { d.child(self.git.clone()) } else { d.child(self.tree.clone()) }))
     }
 
-    fn terminal_box(&self) -> impl IntoElement {
+    fn terminal_box(&self, cx: &App) -> impl IntoElement {
         v_flex()
             .size_full()
             .bg(hex(theme::INK))
@@ -1126,10 +1152,12 @@ impl Workspace {
                     .h(px(34.))
                     .flex_none()
                     .px(px(12.))
+                    .gap_2()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hex(theme::PAGE))
-                    .child("TERMINAL"),
+                    .child("TERMINAL")
+                    .child(div().px_2().py(px(2.)).bg(hex(crate::servers::color(&self.server, cx))).text_color(hex(0xffffff)).child(self.place())),
             )
             .child(div().flex_1().min_h_0().child(self.terminal.clone()))
     }
@@ -1144,18 +1172,21 @@ impl Workspace {
             let p = t.editor.read(cx).cursor_position();
             format!("Ln {}, Col {}", p.line + 1, p.character + 1)
         });
-        let host = if self.server.is_empty() { self.info.hostname.clone() } else { self.server.clone() };
+        let host = self.place();
         h_flex()
             .h(px(24.))
-            .px_1()
+            .pr_1()
             .bg(hex(theme::INK))
             .text_xs()
             .text_color(hex(theme::CARD))
             .child(
                 sb_item("sb-conn")
+                    .px_3()
+                    .bg(hex(crate::servers::color(&self.server, cx)))
+                    .text_color(hex(0xffffff))
                     .tooltip(tip(if self.lost { "Connection lost" } else { "Connected" }))
-                    .child(div().size(px(7.)).rounded_full().bg(if self.lost { hex(0xc22a1f) } else { hex(theme::TEAL) }))
-                    .child(host),
+                    .child(div().size(px(7.)).rounded_full().bg(if self.lost { hex(0xc22a1f) } else { hex(0xffffff) }))
+                    .child(if self.lost { format!("{host} (disconnected)") } else { host }),
             )
             .children(self.sb_git(cx))
             .when(!self.message.is_empty(), |d| d.child(div().px_1p5().text_color(hex(0xfbd5d1)).truncate().child(self.message.clone())))
@@ -1396,6 +1427,7 @@ impl Render for Workspace {
             .size_full()
             .bg(hex(theme::PAGE))
             .child(self.top_bar(cx))
+            .child(div().flex_none().w_full().h(px(4.)).bg(hex(crate::servers::color(&self.server, cx))))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
@@ -1404,7 +1436,7 @@ impl Render for Workspace {
                             v_resizable("center-split")
                                 // the terminal never takes the room Claude's messages and message box need
                                 .child(resizable_panel().size_range(px(300.)..Pixels::MAX).child(v_flex().size_full().child(self.tab_bar(cx)).child(div().flex_1().min_h_0().child(self.editor_area(cx)))))
-                                .child(resizable_panel().size(px(240.)).size_range(px(60.)..Pixels::MAX).visible(self.terminal_open).child(self.terminal_box())),
+                                .child(resizable_panel().size(px(240.)).size_range(px(60.)..Pixels::MAX).visible(self.terminal_open).child(self.terminal_box(cx))),
                         )),
                 ),
             )

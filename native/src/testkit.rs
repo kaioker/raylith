@@ -99,6 +99,7 @@ pub fn ui_app() -> gpui::TestAppContext {
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::apply(cx);
+        crate::servers::init(cx);
         crate::workspace::init(cx);
         crate::files::init(cx);
         crate::terminal::init(cx);

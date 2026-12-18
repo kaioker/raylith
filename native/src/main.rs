@@ -12,6 +12,7 @@ mod icons;
 mod inspect;
 mod review;
 mod rpc;
+mod servers;
 mod store;
 mod terminal;
 #[cfg(test)]
@@ -148,6 +149,7 @@ fn main() {
     gpui_kit::application().with_assets(icons::AppAssets).run(move |cx| {
         gpui_kit::init(cx);
         theme::apply(cx);
+        servers::init(cx);
         workspace::init(cx);
         files::init(cx);
         terminal::init(cx);
