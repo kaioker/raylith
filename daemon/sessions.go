@@ -90,7 +90,9 @@ func (a *Agents) handleRewind(s *Session, c *Conn, raw json.RawMessage) (any, er
 	a.hmu.Unlock()
 	if empty {
 		s.mu.Lock()
-		s.title = ""
+		if !s.named {
+			s.title = ""
+		}
 		s.mu.Unlock()
 	}
 	a.broadcastStatus(s)
@@ -160,9 +162,13 @@ func (a *Agents) handlePast(c *Conn, _ json.RawMessage) (any, error) {
 		if title == "" {
 			continue // nothing you typed: e.g. a session that only ran a command
 		}
+		title = titleFrom(title)
+		if named := lastCustomTitle(f.path); named != "" {
+			title = named
+		}
 		out = append(out, PastSession{
 			ClaudeID: strings.TrimSuffix(filepath.Base(f.path), ".jsonl"),
-			Title:    titleFrom(title), Updated: f.info.ModTime().UnixMilli(), Size: f.info.Size(),
+			Title:    title, Updated: f.info.ModTime().UnixMilli(), Size: f.info.Size(),
 		})
 	}
 	return out, nil
@@ -290,8 +296,12 @@ func (a *Agents) handleResumePast(c *Conn, raw json.RawMessage) (any, error) {
 	}
 	s := a.create(p.ClaudeID, p.Mode, p.Model)
 	history, title, lastAsst, truncated := loadTranscript(path, s.ID)
+	named := lastCustomTitle(path)
 	s.mu.Lock()
 	s.title, s.lastAsst = title, lastAsst
+	if named != "" {
+		s.title, s.named = named, true
+	}
 	for _, ev := range history {
 		if ev.Event == "agent.user" {
 			s.userCount++

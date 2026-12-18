@@ -60,23 +60,25 @@ type Session struct {
 	ID      string
 	created time.Time
 
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	claudeID  string // Claude Code's session id (resumable)
-	resumeAt  string // next start: resume only up to this assistant message, as a fork
-	busy      bool
-	pending   map[string]json.RawMessage // permission request id -> tool input
-	ctrl      map[string]chan ctrlReply  // raylith's own control requests awaiting replies
-	stderr    *tailBuffer
-	title     string
-	mode      string
-	model     string
-	updated   time.Time
-	context   *ContextUsage
-	lastAsst  string     // uuid of the latest top-level assistant message (a fork point)
-	unpaired  []*UserMsg // sent messages claude hasn't echoed yet (FIFO)
-	userCount int
+	mu           sync.Mutex
+	cmd          *exec.Cmd
+	stdin        io.WriteCloser
+	claudeID     string // Claude Code's session id (resumable)
+	resumeAt     string // next start: resume only up to this assistant message, as a fork
+	busy         bool
+	pending      map[string]json.RawMessage // permission request id -> tool input
+	ctrl         map[string]chan ctrlReply  // raylith's own control requests awaiting replies
+	stderr       *tailBuffer
+	title        string
+	named        bool // title given by you (agent.rename), not taken from the first message
+	titleUnsaved bool // named, not yet written to the session file
+	mode         string
+	model        string
+	updated      time.Time
+	context      *ContextUsage
+	lastAsst     string     // uuid of the latest top-level assistant message (a fork point)
+	unpaired     []*UserMsg // sent messages claude hasn't echoed yet (FIFO)
+	userCount    int
 
 	// guarded by a.hmu
 	history   []event
@@ -148,6 +150,7 @@ func registerAgent(s *Server) {
 	s.handlers["agent.context"] = a.withSession(a.handleContext)
 	s.handlers["agent.past"] = a.handlePast
 	s.handlers["agent.resumePast"] = a.handleResumePast
+	s.handlers["agent.rename"] = a.withSession(a.handleRename)
 }
 
 // ---- events -------------------------------------------------------------
@@ -296,8 +299,13 @@ func (s *Session) Info() SessionInfo {
 }
 
 func (a *Agents) handleNew(c *Conn, raw json.RawMessage) (any, error) {
-	p, _ := decode[struct{ Mode, Model string }](raw)
+	p, _ := decode[struct{ Mode, Model, Title string }](raw)
 	s := a.create("", p.Mode, p.Model)
+	if t := cleanTitle(p.Title); t != "" { // named before the first message
+		s.mu.Lock()
+		s.title, s.named, s.titleUnsaved = t, true, true
+		s.mu.Unlock()
+	}
 	a.broadcastStatus(s)
 	return s.Info(), nil
 }
@@ -529,6 +537,7 @@ func (s *Session) onLine(cmd *exec.Cmd, line []byte) {
 	}
 	if head.Type == "result" {
 		go s.refreshContext()
+		go s.saveTitle() // a name given mid-turn, or before the file existed
 	}
 }
 
