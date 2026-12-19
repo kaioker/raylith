@@ -6,11 +6,11 @@
 use crate::rpc::Rpc;
 use crate::theme::{self, hex};
 use alacritty_terminal::event::{Event as TermEvent, EventListener};
-use alacritty_terminal::grid::Scroll;
-use alacritty_terminal::index::{Column, Point as GridPoint, Side};
+use alacritty_terminal::grid::{Dimensions as _, Indexed, Scroll};
+use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{self, Config, Term, TermMode, test::TermSize};
+use alacritty_terminal::term::{Config, Term, TermMode, test::TermSize};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -63,6 +63,11 @@ pub struct TerminalView {
     pending: Vec<String>,
     /// where the grid was painted (top-left) and one cell's size, for the mouse
     geometry: Rc<StdCell<(Point<Pixels>, Size<Pixels>)>>,
+    /// how far the view is scrolled past whole lines, in pixels (0 up to one cell):
+    /// that much of the line above shows at the top
+    sub: f32,
+    /// scrolling not yet turned into arrow keys, for full-screen programs
+    unsent: f32,
     selecting: bool,
     /// text an input method is composing (shown at the cursor until it's committed)
     marked: Option<String>,
@@ -112,6 +117,8 @@ impl TerminalView {
             rows: 24,
             pending: Vec::new(),
             geometry: Rc::new(StdCell::new((Point::default(), size(px(8.), px(17.))))),
+            sub: 0.,
+            unsent: 0.,
             selecting: false,
             marked: None,
             focus: cx.focus_handle(),
@@ -209,6 +216,7 @@ impl TerminalView {
 
     fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.parser.advance(&mut self.term, bytes);
+        self.settle_sub();
         let events = std::mem::take(&mut *self.events.0.lock().unwrap());
         for ev in events {
             match ev {
@@ -238,6 +246,7 @@ impl TerminalView {
         self.cols = cols;
         self.rows = rows;
         self.term.resize(TermSize::new(cols, rows));
+        self.sub = 0.;
         self.send_size();
         if self.id.is_none() && !self.starting && !self.exited {
             self.open(cx);
@@ -258,7 +267,7 @@ impl TerminalView {
         let Some(bytes) = key_bytes(&ev.keystroke, *self.term.mode()) else { return };
         cx.stop_propagation();
         // typing goes back to the bottom and drops the selection
-        self.term.scroll_display(Scroll::Bottom);
+        self.jump_to_end();
         self.term.selection = None;
         self.send(&bytes);
         cx.notify();
@@ -272,7 +281,7 @@ impl TerminalView {
             }
             return;
         }
-        self.term.scroll_display(Scroll::Bottom);
+        self.jump_to_end();
         self.term.selection = None;
         self.send(text.as_bytes());
         cx.notify();
@@ -283,7 +292,7 @@ impl TerminalView {
         let (origin, cell) = self.geometry.get();
         let p = self.term.grid().cursor.point;
         let line = (p.line.0 + self.term.grid().display_offset() as i32).max(0) as f32;
-        Bounds::new(point(origin.x + cell.width * p.column.0 as f32, origin.y + cell.height * line), cell)
+        Bounds::new(point(origin.x + cell.width * p.column.0 as f32, origin.y + px(self.sub) + cell.height * line), cell)
     }
 
     fn copy(&mut self, _: &TermCopy, _: &mut Window, cx: &mut Context<Self>) {
@@ -296,13 +305,14 @@ impl TerminalView {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         let out = if self.term.mode().contains(TermMode::BRACKETED_PASTE) { format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")) } else { text };
-        self.term.scroll_display(Scroll::Bottom);
+        self.jump_to_end();
         self.send(out.as_bytes());
     }
 
     fn clear(&mut self, _: &TermClear, _: &mut Window, cx: &mut Context<Self>) {
         // like Terminal.app's Cmd+K: scrollback goes, and the shell redraws its prompt
         self.term.grid_mut().clear_history();
+        self.sub = 0.;
         self.send(b"\x0c");
         cx.notify();
     }
@@ -311,13 +321,14 @@ impl TerminalView {
     fn cell_at(&self, pos: Point<Pixels>) -> (GridPoint, Side) {
         let (origin, cell) = self.geometry.get();
         let x = f32::from(pos.x - origin.x).max(0.);
-        let y = f32::from(pos.y - origin.y).max(0.);
+        let y = f32::from(pos.y - origin.y) - self.sub;
         let cw = f32::from(cell.width).max(1.);
         let col = ((x / cw) as usize).min(self.cols.saturating_sub(1));
-        let row = ((y / f32::from(cell.height).max(1.)) as usize).min(self.rows.saturating_sub(1));
+        let top = if self.sub > 0. { -1 } else { 0 }; // part of the line above shows
+        let row = ((y / f32::from(cell.height).max(1.)).floor() as i32).clamp(top, self.rows.saturating_sub(1) as i32);
         let side = if x % cw > cw / 2. { Side::Right } else { Side::Left };
-        let offset = self.term.grid().display_offset();
-        (term::viewport_to_point(offset, GridPoint::new(row, Column(col))), side)
+        let offset = self.term.grid().display_offset() as i32;
+        (GridPoint::new(Line(row - offset), Column(col)), side)
     }
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -359,26 +370,57 @@ impl TerminalView {
     }
 
     fn scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let line_h = self.geometry.get().1.height;
-        let lines = (f32::from(ev.delta.pixel_delta(line_h).y) / f32::from(line_h).max(1.)).round() as i32;
-        if lines == 0 {
+        let cell = self.geometry.get().1.height;
+        let dy = f32::from(ev.delta.pixel_delta(cell).y);
+        let cell = f32::from(cell).max(1.);
+        let mode = *self.term.mode();
+        if mode.contains(TermMode::ALT_SCREEN) {
+            if mode.contains(TermMode::ALTERNATE_SCROLL) {
+                self.scroll_keys(dy, cell, mode);
+            }
             return;
         }
-        let mode = *self.term.mode();
-        if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
-            // full-screen programs (less, vim) get arrow keys
-            let key: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
-                (true, true) => b"\x1bOA",
-                (true, false) => b"\x1b[A",
-                (false, true) => b"\x1bOB",
-                (false, false) => b"\x1b[B",
-            };
-            for _ in 0..lines.unsigned_abs().min(20) {
-                self.send(key);
-            }
-        } else {
-            self.term.scroll_display(Scroll::Delta(lines));
+        let grid = self.term.grid();
+        let now = grid.display_offset();
+        let (lines, sub) = scrolled(now, self.sub, dy, cell, grid.history_size());
+        if (lines, sub) != (now, self.sub) {
+            self.term.scroll_display(Scroll::Delta(lines as i32 - now as i32));
+            self.sub = sub;
             cx.notify();
+        }
+    }
+
+    /// Full-screen programs (less, vim) get an arrow key per line scrolled.
+    fn scroll_keys(&mut self, dy: f32, cell: f32, mode: TermMode) {
+        if self.unsent * dy < 0. {
+            self.unsent = 0.; // turned back
+        }
+        self.unsent += dy;
+        let lines = (self.unsent / cell).trunc();
+        if lines == 0. {
+            return;
+        }
+        self.unsent -= lines * cell;
+        let key: &[u8] = match (lines > 0., mode.contains(TermMode::APP_CURSOR)) {
+            (true, true) => b"\x1bOA",
+            (true, false) => b"\x1b[A",
+            (false, true) => b"\x1bOB",
+            (false, false) => b"\x1b[B",
+        };
+        self.send(&key.repeat((lines.abs() as usize).min(20)));
+    }
+
+    fn jump_to_end(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+        self.sub = 0.;
+    }
+
+    /// After output: less than a line from the end counts as at the end, and
+    /// there may be no line above any more (a full-screen program, a reset).
+    fn settle_sub(&mut self) {
+        let offset = self.term.grid().display_offset();
+        if offset == 0 || offset >= self.term.grid().history_size() {
+            self.sub = 0.;
         }
     }
 
@@ -388,21 +430,26 @@ impl TerminalView {
     fn snapshot(&self, focused: bool) -> Frame {
         let content = self.term.renderable_content();
         let colors = content.colors;
-        let offset = content.display_offset;
-        let mut rows: Vec<Vec<Seg>> = vec![Vec::new(); self.rows];
+        let offset = content.display_offset as i32;
+        // scrolled by part of a line: the line above the screen comes first
+        let above = i32::from(self.sub > 0. && content.display_offset < self.term.grid().history_size());
+        let count = self.rows + above as usize;
+        let top = Line(-offset - above);
+        let mut rows: Vec<Vec<Seg>> = vec![Vec::new(); count];
         let mut backgrounds = Vec::new();
         let sel = content.selection;
         let mut selected = Vec::new();
-        for item in content.display_iter {
-            let Some(vp) = term::point_to_viewport(offset, item.point) else { continue };
-            if vp.line >= self.rows {
-                continue;
+        let start = GridPoint::new(top, Column(0));
+        for item in std::iter::once(Indexed { point: start, cell: &self.term.grid()[start] }).chain(self.term.grid().iter_from(start)) {
+            let line = (item.point.line - top).0 as usize;
+            if line >= count {
+                break;
             }
             let cell = item.cell;
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let col = vp.column.0;
+            let col = item.point.column.0;
             let mut fg = color(cell.fg, colors, true);
             let mut bg = color(cell.bg, colors, false);
             if cell.flags.contains(Flags::INVERSE) {
@@ -414,10 +461,10 @@ impl TerminalView {
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let width = if wide { 2 } else { 1 };
             if bg != hex(BG) {
-                backgrounds.push((vp.line, col, width, bg));
+                backgrounds.push((line, col, width, bg));
             }
             if sel.is_some_and(|s| s.contains(item.point)) {
-                selected.push((vp.line, col, width));
+                selected.push((line, col, width));
             }
             let ch = if cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
             let style = Style {
@@ -427,7 +474,7 @@ impl TerminalView {
                 underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
                 strike: cell.flags.contains(Flags::STRIKEOUT),
             };
-            let row = &mut rows[vp.line];
+            let row = &mut rows[line];
             match row.last_mut() {
                 Some(s) if !wide && !s.wide && s.style == style && s.col + s.cells == col => {
                     s.text.push(ch);
@@ -437,8 +484,10 @@ impl TerminalView {
             }
         }
         let show = self.term.mode().contains(TermMode::SHOW_CURSOR);
-        let cursor = term::point_to_viewport(offset, content.cursor.point).filter(|_| show).filter(|p| p.line < self.rows).map(|p| (p.line, p.column.0));
-        Frame { rows, backgrounds, selected, cursor, focused }
+        let at = content.cursor.point;
+        let line = (at.line - top).0;
+        let cursor = (show && line >= 0 && (line as usize) < count).then_some((line as usize, at.column.0));
+        Frame { rows, backgrounds, selected, cursor, focused, sub: self.sub, above: above == 1 }
     }
 }
 
@@ -466,6 +515,9 @@ struct Frame {
     selected: Vec<(usize, usize, usize)>,
     cursor: Option<(usize, usize)>,
     focused: bool,
+    /// the first row is the line above the screen, with its last `sub` pixels showing
+    above: bool,
+    sub: f32,
 }
 
 const BG: u32 = 0x272727;
@@ -497,7 +549,7 @@ fn indexed(i: u8) -> Hsla {
     }
 }
 
-fn color(c: Color, colors: &term::color::Colors, fg: bool) -> Hsla {
+fn color(c: Color, colors: &alacritty_terminal::term::color::Colors, fg: bool) -> Hsla {
     match c {
         Color::Spec(rgb_) => rgb(rgb_),
         Color::Indexed(i) => colors[i as usize].map(rgb).unwrap_or_else(|| indexed(i)),
@@ -684,11 +736,14 @@ impl Render for TerminalView {
         };
         let paint = move |bounds: Bounds<Pixels>, (g, font): (Grid, Font), window: &mut Window, cx: &mut App| {
             window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
-            g.paint_cells(&frame, window);
-            g.paint_text(&frame, &font, window, cx);
-            if let (Some(text), Some((line, col))) = (marked, frame.cursor) {
-                g.paint_marked(text, line, col, &font, window, cx);
-            }
+            let g = g.scrolled(&frame);
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                g.paint_cells(&frame, window);
+                g.paint_text(&frame, &font, window, cx);
+                if let (Some(text), Some((line, col))) = (marked, frame.cursor) {
+                    g.paint_marked(text, line, col, &font, window, cx);
+                }
+            });
         };
         div()
             .id("terminal")
@@ -708,6 +763,15 @@ impl Render for TerminalView {
             .bg(hex(BG))
             .child(canvas(layout, paint).size_full())
     }
+}
+
+/// The view after scrolling `dy` pixels up into the history: whole lines from
+/// the end, and the pixels left over.
+fn scrolled(lines: usize, sub: f32, dy: f32, cell: f32, history: usize) -> (usize, f32) {
+    let at = (lines as f32 * cell + sub + dy).clamp(0., history as f32 * cell);
+    let lines = ((at / cell).floor() as usize).min(history);
+    let sub = at - lines as f32 * cell;
+    (lines, if lines == history { 0. } else { sub.clamp(0., cell) })
 }
 
 /// Where the cells are: the top-left one's corner and one cell's size.
@@ -731,6 +795,14 @@ impl Grid {
         let cols = (f32::from(bounds.size.width - px(PAD * 2.)) / f32::from(self.cell.width)).floor().max(10.) as usize;
         let rows = (f32::from(bounds.size.height - px(PAD)) / f32::from(self.cell.height)).floor().max(2.) as usize;
         (cols, rows)
+    }
+
+    /// Moved to where `frame`'s first row goes.
+    fn scrolled(mut self, frame: &Frame) -> Self {
+        if frame.above {
+            self.origin.y += px(frame.sub) - self.cell.height;
+        }
+        self
     }
 
     fn at(&self, line: usize, col: usize) -> Point<Pixels> {
@@ -813,12 +885,28 @@ fn seg_run(s: &Seg, font: &Font, fg: Hsla) -> TextRun {
 
 #[cfg(test)]
 mod tests {
-    use super::key_bytes;
+    use super::{key_bytes, scrolled};
     use alacritty_terminal::term::TermMode;
     use gpui_kit::Keystroke;
 
     fn k(s: &'static str) -> Vec<u8> {
         key_bytes(&Keystroke::parse(s).unwrap(), TermMode::empty()).unwrap_or_default()
+    }
+
+    #[test]
+    fn scrolls_by_the_pixel() {
+        // slow trackpad steps add up instead of being rounded away
+        let mut at = (0, 0.);
+        for _ in 0..12 {
+            at = scrolled(at.0, at.1, 6., 18., 100);
+        }
+        assert_eq!(at, (4, 0.));
+        assert_eq!(scrolled(4, 0., 5., 18., 100), (4, 5.));
+        assert_eq!(scrolled(4, 5., -10., 18., 100), (3, 13.));
+        // both ends
+        assert_eq!(scrolled(1, 3., -500., 18., 100), (0, 0.));
+        assert_eq!(scrolled(99, 3., 500., 18., 100), (100, 0.));
+        assert_eq!(scrolled(0, 0., 5., 18., 0), (0, 0.));
     }
 
     #[test]

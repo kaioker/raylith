@@ -19,6 +19,7 @@ mod terminal;
 mod testkit;
 mod theme;
 mod upload;
+mod wheel;
 mod workspace;
 
 use gpui_kit::component::TitleBar;
@@ -36,6 +37,7 @@ actions!(raylith, [NewWindow, Quit]);
 /// One per window: the connect screen until a folder is open, then the workspace.
 pub struct Shell {
     screen: Screen,
+    wheel: wheel::Wheel,
 }
 
 enum Screen {
@@ -45,7 +47,7 @@ enum Screen {
 
 impl Shell {
     fn new(start: Option<connect::Start>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { screen: Screen::Connect(Self::connect_view(start, window, cx)) }
+        Self { screen: Screen::Connect(Self::connect_view(start, window, cx)), wheel: wheel::Wheel::default() }
     }
 
     fn connect_view(start: Option<connect::Start>, window: &mut Window, cx: &mut Context<Self>) -> Entity<connect::ConnectView> {
@@ -85,9 +87,10 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let root = div().size_full().child(wheel::layer(&self.wheel));
         match &self.screen {
-            Screen::Connect(v) => div().size_full().child(v.clone()),
-            Screen::Workspace(v) => div().size_full().child(v.clone()),
+            Screen::Connect(v) => root.child(v.clone()),
+            Screen::Workspace(v) => root.child(v.clone()),
         }
     }
 }

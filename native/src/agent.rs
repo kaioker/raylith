@@ -9,6 +9,7 @@
 use crate::review;
 use crate::rpc::Rpc;
 use crate::theme::{self, alpha, hex};
+use crate::wheel::ScrollBox;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::diff::{Diff, DiffState};
@@ -422,7 +423,8 @@ pub struct AgentPane {
 
     menu_open: bool,
     past: Option<Result<Vec<Past>, String>>,
-    scroll: ScrollHandle,
+    /// the conversation: row 0 is the setup notice or the empty screen, then a row per item
+    log: ListState,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -509,7 +511,7 @@ impl AgentPane {
             setup_watch: None,
             menu_open: false,
             past: None,
-            scroll: ScrollHandle::new(),
+            log: log_state(),
             _tasks: tasks,
             _subs: subs,
         };
@@ -852,7 +854,7 @@ impl AgentPane {
                 let perms = this.perms.clone();
                 this.to_review.retain(|(id, _, _)| perms.contains_key(id));
                 this.load_reviews(cx);
-                this.scroll.scroll_to_bottom();
+                this.log.set_follow_mode(FollowMode::Tail);
                 cx.emit(AgentEvent::State);
                 cx.notify();
             });
@@ -1054,7 +1056,7 @@ impl AgentPane {
         let current = self.current.clone();
         let (mode, model) = (self.mode.clone(), self.model.clone());
         let title = if current.is_none() { self.pending_title.take() } else { None };
-        self.scroll.scroll_to_bottom();
+        self.log.set_follow_mode(FollowMode::Tail);
         self._tasks.push(cx.spawn(async move |this, cx| {
             let sid = match current {
                 Some(sid) => sid,
@@ -1595,24 +1597,14 @@ impl AgentPane {
                 if data["sid"].as_str() != self.current.as_deref() {
                     return;
                 }
-                let stick = self.at_bottom();
                 let ended = self.apply(&name, data);
                 self.load_reviews(cx);
-                if stick {
-                    self.scroll.scroll_to_bottom();
-                }
                 if ended {
                     cx.emit(AgentEvent::TurnEnd);
                 }
             }
         }
         cx.notify();
-    }
-
-    fn at_bottom(&self) -> bool {
-        let max = self.scroll.max_offset().y;
-        let off = -self.scroll.offset().y;
-        max - off < px(48.)
     }
 
     /// One event of the conversation on screen; true when a turn ended.
@@ -1805,13 +1797,14 @@ impl AgentPane {
         self.live_thinking = Some(self.items.len() - 1);
     }
 
-    /// The finished thinking block collapses to a one-line preview you can open.
+    /// The finished thinking block stays as it is: open, unless you closed it.
     fn finish_thinking(&mut self, text: Option<String>) {
         let live = self.live_thinking.take();
-        let (start, secs) = match live.and_then(|i| self.items.get(i)) {
-            Some(Item::Thinking { start, secs, .. }) => (*start, *secs),
-            _ => (Instant::now(), None),
+        let (start, secs, open) = match live.and_then(|i| self.items.get(i)) {
+            Some(Item::Thinking { start, secs, open, .. }) => (*start, *secs, *open),
+            _ => (Instant::now(), None, true),
         };
+        let open = open && text.is_some();
         if text.as_deref().is_some_and(|t| t.trim().is_empty()) {
             // this Claude Code doesn't share its thinking text
             if let Some(i) = live {
@@ -1821,7 +1814,7 @@ impl AgentPane {
             return;
         }
         let secs = if self.replaying || live.is_none() { None } else { Some(secs.unwrap_or_else(|| start.elapsed().as_secs_f32())) };
-        let item = Item::Thinking { hidden: text.is_none(), text: text.unwrap_or_default().into(), secs, start, live: false, open: false };
+        let item = Item::Thinking { hidden: text.is_none(), text: text.unwrap_or_default().into(), secs, start, live: false, open };
         match live {
             Some(i) => self.items[i] = item,
             None => self.items.push(item),
@@ -1930,6 +1923,8 @@ impl AgentPane {
 
     fn clear(&mut self) {
         self.items.clear();
+        self.log.reset(1);
+        self.log.set_follow_mode(FollowMode::Tail);
         self.tools.clear();
         self.perms.clear();
         self.live_text = None;
@@ -2253,13 +2248,14 @@ impl AgentPane {
                             .child(div().flex_none().child(label))
                             .when(!*open, |d| d.child(div().flex_1().min_w_0().truncate().opacity(0.7).child(preview)))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.hold_still();
                                 if let Some(Item::Thinking { open, .. }) = this.items.get_mut(i) {
                                     *open = !*open;
                                 }
                                 cx.notify();
                             })),
                     )
-                    .when(*open && !text.is_empty(), |d| d.child(div().id(("think-body", i)).max_h(px(320.)).overflow_y_scroll().child(TextView::markdown(("thinkmd", i), text.clone()).selectable(true))))
+                    .when(*open && !text.is_empty(), |d| d.child(TextView::markdown(("thinkmd", i), text.clone()).selectable(true)))
                     .into_any_element()
             }
             Item::Tool { name, summary, detail, result, open, file } => {
@@ -2300,6 +2296,7 @@ impl AgentPane {
                                 )
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.hold_still();
                                 if let Some(Item::Tool { open, .. }) = this.items.get_mut(i) {
                                     *open = !*open;
                                 }
@@ -2716,17 +2713,74 @@ impl AgentPane {
     }
 }
 
+/// The conversation's rows. It stays at the end while messages come in, until you scroll up.
+fn log_state() -> ListState {
+    let log = ListState::new(1, ListAlignment::Top, px(600.));
+    log.set_follow_mode(FollowMode::Tail);
+    log
+}
+
+impl AgentPane {
+    /// Row `ix` of the conversation. Only rows on screen (and just off it) are
+    /// made, so a long conversation scrolls as fast as a short one.
+    fn log_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let last = ix == self.items.len();
+        let row = v_flex().w_full().max_w(px(900.)).mx_auto().px_3().gap_2().pb(px(if last { 12. } else { 8. }));
+        let Some(i) = ix.checked_sub(1) else {
+            return div().w_full().child(self.log_top(row, cx)).into_any_element();
+        };
+        let Some(item) = self.items.get(i) else {
+            return div().into_any_element(); // removed since the last frame
+        };
+        let item = self.render_item(i, item, cx);
+        let rewind = self.rewind.as_ref().filter(|r| r.at == i).map(|r| self.rewind_card(r, cx));
+        div().w_full().child(row.child(item).children(rewind)).into_any_element()
+    }
+
+    /// Above the first message: the setup notice, and what an empty conversation shows.
+    fn log_top(&self, row: Div, cx: &mut Context<Self>) -> Div {
+        let setup = self.setup_notice(cx);
+        let empty = self.items.is_empty() && self.current.is_none();
+        let bare = setup.is_none() && !empty;
+        row.pt_3().when(bare, |d| d.pb_0()).children(setup).when(empty, |d| {
+            d.child(
+                v_flex()
+                    .pt(px(80.))
+                    .items_center()
+                    .gap_2()
+                    .text_color(hex(theme::CHROME))
+                    .child(Icon::new(IconName::Bot).size(px(32.)).text_color(hex(theme::TEAL)))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child("What should Claude do?"))
+                    .child(div().text_sm().child("Claude works in this folder on the host. Conversations keep running when you disconnect.")),
+            )
+        })
+    }
+
+    /// Before a card opens or closes: what you clicked stays put, unless Claude is
+    /// writing, when only scrolling up stops the view following.
+    fn hold_still(&self) {
+        if !self.current_session().is_some_and(|s| s.busy) {
+            self.log.pause_following_tail();
+        }
+    }
+
+    /// Tells the list how many rows there are now. Rows on screen are measured
+    /// every frame, so only the count has to be kept in step.
+    fn sync_log(&self) {
+        let (had, now) = (self.log.item_count(), self.items.len() + 1);
+        let kept = had.min(now);
+        if had != now {
+            self.log.splice(kept..had, now - kept);
+            // a guess for rows never shown; with none, a fast scroll up lands at the very top
+            let _ = self.log.clone().with_uniform_item_height(px(80.));
+        }
+    }
+}
+
 impl Render for AgentPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut items: Vec<AnyElement> = Vec::with_capacity(self.items.len() + 1);
-        for i in 0..self.items.len() {
-            items.push(self.render_item(i, &self.items[i], cx));
-            if let Some(r) = self.rewind.as_ref().filter(|r| r.at == i) {
-                items.push(self.rewind_card(r, cx));
-            }
-        }
-        let empty = self.items.is_empty() && self.current.is_none();
-        let setup = self.setup_notice(cx);
+        self.sync_log();
+        let rows = cx.processor(|this, ix, _, cx| this.log_row(ix, cx));
         v_flex()
             .size_full()
             .relative()
@@ -2734,30 +2788,7 @@ impl Render for AgentPane {
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(alpha(theme::TEAL, 0.25)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_paths(paths.paths().to_vec(), window, cx)))
             .child(self.header(cx))
-            .child(
-                div().id("agent-log").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(
-                    v_flex()
-                        .w_full()
-                        .max_w(px(900.))
-                        .mx_auto()
-                        .p_3()
-                        .gap_2()
-                        .children(setup)
-                        .children(items)
-                        .when(empty, |d| {
-                            d.child(
-                                v_flex()
-                                    .pt(px(80.))
-                                    .items_center()
-                                    .gap_2()
-                                    .text_color(hex(theme::CHROME))
-                                    .child(Icon::new(IconName::Bot).size(px(32.)).text_color(hex(theme::TEAL)))
-                                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child("What should Claude do?"))
-                                    .child(div().text_sm().child("Claude works in this folder on the host. Conversations keep running when you disconnect.")),
-                            )
-                        }),
-                ),
-            )
+            .child(div().id("agent-log").flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()))
             .child(self.composer_view(cx))
             .when(self.menu_open, |d| d.child(self.sessions_menu(cx)))
     }
@@ -2803,8 +2834,9 @@ pub fn dot(state: State) -> Div {
     })
 }
 
-fn pre(id: impl Into<ElementId>, text: String, font: SharedString, bg: Hsla, fg: Hsla) -> Stateful<Div> {
-    div().id(id).max_h(px(300.)).overflow_y_scroll().mx(px(10.)).mb(px(8.)).px_2().py_1p5().bg(bg).text_color(fg).font_family(font).text_xs().whitespace_normal().child(text)
+fn pre(id: impl Into<ElementId>, text: String, font: SharedString, bg: Hsla, fg: Hsla) -> Div {
+    let text = div().px_2().py_1p5().child(text);
+    div().mx(px(10.)).mb(px(8.)).bg(bg).text_color(fg).font_family(font).text_xs().whitespace_normal().child(ScrollBox::new(id, px(300.), text))
 }
 
 fn tool_detail(name: &str, input: &Value) -> String {
@@ -2845,6 +2877,62 @@ mod tests {
         assert!(s.starts_with("20") && s.as_bytes()[8] == b'-', "{s}");
         assert_eq!(image_type(std::path::Path::new("a/Shot.PNG")), Some("image/png"));
         assert_eq!(image_type(std::path::Path::new("notes.pdf")), None);
+    }
+}
+
+/// The conversation on screen, with a real raylithd behind it (see testkit).
+#[cfg(test)]
+mod view {
+    use super::{AgentPane, Item};
+    use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
+    use gpui_kit::Entity;
+    use serde_json::json;
+
+    /// Claude writes `n` paragraphs of `kind` ("thinking" or "text").
+    fn write(pane: &Entity<AgentPane>, cx: &mut VisualTestContext, kind: &str, n: usize) {
+        let delta = if kind == "thinking" { "thinking_delta" } else { "text_delta" };
+        for i in 0..n {
+            let ev = json!({"type": "content_block_delta", "delta": {"type": delta, (kind): format!("line {i}\n\n")}});
+            pane.update(cx, |p, cx| {
+                p.apply("agent", json!({"m": {"type": "stream_event", "event": ev}}));
+                cx.notify();
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    fn scroll(cx: &mut VisualTestContext, dy: f32) {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(dy)));
+        cx.simulate_event(ScrollEvent { position: point(px(300.), px(200.)), delta, ..Default::default() });
+        cx.run_until_parked();
+    }
+
+    #[test]
+    #[ignore]
+    fn follows_the_text_until_you_scroll_up_and_keeps_thinking_open() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-view");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        let following = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.log.is_following_tail());
+
+        write(&pane, cx, "thinking", 60);
+        pane.update(cx, |p, _| p.finish_thinking(Some("all of it".into())));
+        assert!(pane.read_with(cx, |p, _| matches!(p.items.last(), Some(Item::Thinking { open: true, live: false, .. }))));
+
+        write(&pane, cx, "text", 60);
+        assert!(following(cx), "follows while you leave it alone");
+        scroll(cx, 100.);
+        let top = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.log.logical_scroll_top());
+        let before = top(cx);
+        write(&pane, cx, "text", 20);
+        assert!(!following(cx), "scrolling up stops it");
+        assert_eq!((before.item_ix, before.offset_in_item), (top(cx).item_ix, top(cx).offset_in_item));
+        scroll(cx, -5000.);
+        write(&pane, cx, "text", 5);
+        assert!(following(cx), "back at the end, it follows again");
     }
 }
 
