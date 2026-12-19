@@ -45,6 +45,8 @@ func main() {
 	idleExit := flag.Duration("idle-exit", 0, "exit after this long with no clients and no Claude turn running (0 = never)")
 	detach := flag.Bool("detach", false, "start in the background, detached from this terminal/SSH session; prints the ready line and returns")
 	flag.BoolVar(&keepClaudeVersions, "keep-claude-versions", false, "don't remove old Claude Code versions from ~/.local/share/claude/versions")
+	trashDays := flag.Int("trash-days", 30, "remove deleted files from .raylith/trash for good after this many days (0 = never by age)")
+	trashMB := flag.Int64("trash-mb", 200, "keep at most this many MB in .raylith/trash, not counting the last 24 hours (0 = no limit)")
 	logFile := flag.String("log", "", "with -detach: file for the daemon's log (default: next to -state, else discarded)")
 	flag.Parse()
 
@@ -86,6 +88,12 @@ func main() {
 	if bin, err := findClaude(*claudeBin); err == nil {
 		pruneClaudeSoon(bin) // old Claude Code versions are ~300 MB each
 	}
+
+	trash := &trashGC{
+		dir:    filepath.Join(absRoot, ".raylith", "trash"),
+		limits: trashLimits{maxAge: time.Duration(*trashDays) * 24 * time.Hour, maxBytes: *trashMB << 20},
+	}
+	go trash.loop()
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

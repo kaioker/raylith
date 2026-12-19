@@ -581,7 +581,7 @@ impl FileTree {
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("Move {what} to .raylith/trash?"),
-            Some("It goes to the project's .raylith/trash folder on the host, where you can get it back."),
+            Some("It goes to the project's .raylith/trash folder on the host, where you can get it back for at least a day (30 days if there's room)."),
             &["Move to Trash", "Cancel"],
             cx,
         );

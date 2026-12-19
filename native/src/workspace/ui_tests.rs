@@ -440,7 +440,7 @@ fn servers_have_their_own_colors() {
     let (now_a, now_b) = colors(&cx);
     assert_ne!(now_a, was_a, "the menu didn't change the color");
     assert_eq!(now_b, was_b);
-    cx.update(|cx| servers::init(cx)); // as after a restart
+    cx.update(servers::init); // as after a restart
     assert_eq!(colors(&cx), (now_a, now_b), "not remembered");
     std::mem::forget(cx);
 }

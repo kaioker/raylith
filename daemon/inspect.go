@@ -267,7 +267,8 @@ func (s *Server) fsCreate(c *Conn, raw json.RawMessage) (any, error) {
 }
 
 // fsTrash moves paths into .raylith/trash/<time>/, keeping their relative
-// layout, so a delete from the explorer can be undone by hand.
+// layout, so a delete from the explorer can be undone by hand until trashgc.go
+// removes it for good.
 func (s *Server) fsTrash(c *Conn, raw json.RawMessage) (any, error) {
 	p, err := decode[struct{ Paths []string }](raw)
 	if err != nil {
@@ -276,7 +277,7 @@ func (s *Server) fsTrash(c *Conn, raw json.RawMessage) (any, error) {
 	if err := ensureRaylithDir(filepath.Join(s.root, ".raylith")); err != nil {
 		return nil, err
 	}
-	dest := filepath.Join(s.root, ".raylith", "trash", time.Now().Format("2006-01-02_15-04-05.000"))
+	dest := filepath.Join(s.root, ".raylith", "trash", time.Now().Format(trashStamp))
 	moved := []string{}
 	for _, rel := range p.Paths {
 		abs, err := s.resolve(rel)
