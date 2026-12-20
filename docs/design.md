@@ -1,0 +1,101 @@
+# How Raylith looks, and why
+
+These are the rules the interface follows. They live in code in `native/src/theme.rs` (colours, corners, type), `native/src/seam.rs` (where areas meet) and `native/src/motion.rs` (movement). `native/src/design_tests.rs` fails the build's tests when code goes around them, and says which rule and what to use instead.
+
+## The idea
+
+**Areas touch. What's on top casts a shade on what's below. Teal, or the server's own colour, means something.**
+
+When a new design question comes up, go down this list and stop at the first answer:
+
+1. Is there already a name for it in `theme.rs` or `seam.rs`? Use that.
+2. Is it a new area, or a part of one? An area gets a layer (below). A part gets spacing first, a hairline only if spacing isn't enough.
+3. Does it need to stand out? Use shade, weight or size before colour.
+4. Is it really new? Add it to `theme.rs` with a name that says what it's *for*, to the table here, and to the pairs in `design_tests.rs`.
+
+## Layers and seams
+
+From the bottom up:
+
+| Layer | What | Edge |
+|---|---|---|
+| Explorer | Files and Changes | shaded along its right side by the two areas beside it |
+| Terminal | the shell | shaded along its top by the sheet |
+| Sheet | the open tab: code, Claude, a diff | square: it runs straight along the terminal |
+| Floating | menus, dialogs, a tab being dragged | `lift()`: large corners and a shadow all round |
+
+The top bar and the footer are the frame. They aren't in the pile, so they cast nothing; a line in the server's colour runs along each.
+
+- **Areas touch.** No gaps, no cards-in-a-tray. Use `seam::shade`.
+- **No lines between areas.** A pale line is invisible on one side and glaring on the other. `seam::hairline` is for parts of one card.
+- **The two accent lines match**: `seam::accent`, 2 px, at the top and the bottom, and nowhere else.
+- **Neighbours differ in shade**, so they read as two areas even without the shade between them. That's why the footer isn't the terminal's grey.
+- **Areas have square corners.** The shade says what's on top. Curves are for what lies in an area: tabs, cards, buttons, menus.
+- **Scrolled content goes under what's above it.** `seam::scrolled` adds the shade as it scrolls and shows nothing at the top: in the explorer, code and Claude. (Not in diffs: that component keeps its scroll position to itself.)
+- **Dividers appear when they're useful.** `seam::handle`: nothing at rest, a line under the pointer and while dragging.
+- **What a tab shows is said in a strip**: `seam::strip`, 36 px, for Claude, diffs and reviews alike.
+
+## Colour
+
+Paint with a name, never with a number. The names say what a colour is for:
+
+| Name | Colour | For |
+|---|---|---|
+| `TEAL` | `#008782` | the accent: fills, outlines, marks |
+| `TEAL_STRONG` | `#00706c` | the accent as text on a light ground |
+| `INK` | `#272727` | text; the top bar and the terminal |
+| `FOOTER` | `#333333` | the footer |
+| `CHROME` | `#414141` | behind the explorer's tabs; quiet text on a light ground |
+| `SIDEBAR` | `#696969` | the explorer; quieter text on a card |
+| `PAGE` | `#a1acb0` | behind Claude's messages and the tabs; quiet text on a dark ground; hairlines |
+| `CARD` | `#e4e8eb` | cards, strips, menus; text on a dark ground |
+| `WHITE` | `#ffffff` | fields, code; text on a filled colour |
+| `BLACK` | `#000000` | shades and tints, only ever see-through |
+| `TAB_NEAR` | `#c3cbcf` | the tab right behind the front one |
+| `TAB_FAR` | `#98a4a9` | the tabs at the back |
+| `SIDE_TAB` | `#525252` | the explorer's tab that isn't in front |
+| `WARNING` | `#b06d00` | waiting for you: dots and outlines |
+| `WARNING_STRONG` | `#8a5500` | the same as text |
+| `WARNING_SOFT` | `#fbe7b8` | a ground for it |
+| `WARNING_LIGHT` | `#f2c94c` | on a dark ground |
+| `DANGER` | `#c22a1f` | failed, deleted, can't be undone |
+| `DANGER_SOFT` | `#fde3e0` | a ground for it |
+| `DANGER_LIGHT` | `#ff8a7a` | on a dark ground |
+| `DANGER_FILL` | `#e0533f` | a meter that's nearly full |
+
+- **Plain is for marks, `_STRONG` is for text, `_SOFT` is a ground, `_LIGHT` is for dark grounds.**
+- **Text has a contrast of at least 4.5 with what's behind it.** Quiet text and white on teal may go down to 4.3, where Azule's own greys and teal sit. `design_tests.rs` lists the pairs in use; add yours.
+- **Nothing on the explorer's grey is dimmer than `CARD`.** It's a middle grey, so there's no room. Use size instead.
+- **The server's colour is for saying which server this is**: the accent lines, dividers, its name, the message box. Not for decoration.
+
+Colours that aren't Raylith's to choose have tables of their own: file types in `icons.rs`, servers in `servers.rs`, the terminal's ANSI set, the history's branches and Monaco's code colours in `theme.rs`.
+
+## Corners
+
+| Use | For | Radius |
+|---|---|---|
+| `round_sm()` | badges, chips | 4 px |
+| `round()` | rows, buttons, fields | 6 px |
+| `round_lg()` | cards | 10 px |
+| `lift()` | anything floating: 10 px and a shadow | 10 px |
+| `TAB_RADIUS` | tabs | 8 px |
+
+Something that fills a card takes `theme::inner_radius(outline)`, so the two curves run side by side.
+
+## Type
+
+`text_xs`, `text_sm` (most of the interface), `text_base`, `text_lg` and `text_xl`. Code, diffs and the terminal are the mono font at `CODE_SIZE`. `BADGE_SIZE` is for history badges and nothing longer.
+
+## Movement
+
+110 ms for what's under the pointer, 180 ms for what moves or appears, always through `motion.rs`, which stops at once with the system's "Reduce motion" on and asks for no frames when nothing moves.
+
+## Exceptions
+
+Sometimes a rule is wrong for one place. Put the reason on the line, and the tests let it through:
+
+```rust
+.rounded(px(2.)) // design: the badge is 11 px tall
+```
+
+If the same exception turns up twice, it's a rule that's missing: name it in `theme.rs` and add it here.

@@ -590,3 +590,30 @@ fn a_conversation_moves_with_what_you_were_typing() {
     assert_eq!(there.read_with(ocx, |w, cx| w.agent.pane.read(cx).typed(cx)), "@a.txt ");
     assert_ne!(ws.read_with(cx, |w, _| w.agent.pane.clone()), agent, "the old pane is still this window's");
 }
+
+/// docs/design.md: areas touch, and the accent lines match.
+#[test]
+#[ignore]
+fn the_areas_meet_as_the_design_has_it() {
+    let (_d, ws, cx) = open("ui-seams");
+    let i = open_file(&ws, cx, "a.txt");
+    for tab in [0, i] {
+        ws.update_in(cx, |w, window, cx| w.activate(tab, window, cx));
+        cx.run_until_parked();
+        let at = |cx: &mut VisualTestContext, what: &'static str| cx.debug_bounds(what).unwrap_or_else(|| panic!("no {what}"));
+        let (explorer, sheet, terminal) = (at(cx, "explorer"), at(cx, "sheet"), at(cx, "terminal"));
+        assert_eq!(explorer.right(), sheet.left(), "explorer and sheet touch");
+        assert_eq!(explorer.right(), terminal.left(), "explorer and terminal touch");
+        assert_eq!(sheet.bottom(), terminal.top(), "sheet and terminal touch");
+        let (top, bottom, footer) = (at(cx, "accent-top"), at(cx, "accent-bottom"), at(cx, "footer"));
+        assert_eq!((top.size.height, bottom.size.height), (crate::seam::ACCENT, crate::seam::ACCENT));
+        assert_eq!(top.size.width, bottom.size.width);
+        assert_eq!((top.bottom(), terminal.bottom()), (explorer.top(), bottom.top()), "the lines touch what they frame");
+        assert_eq!(bottom.bottom(), footer.top());
+    }
+    // without the terminal the sheet stands on the footer's line
+    ws.update_in(cx, |w, window, cx| w.toggle_terminal(&super::ToggleTerminal, window, cx));
+    cx.run_until_parked();
+    let (sheet, line) = (cx.debug_bounds("sheet").expect("the sheet"), cx.debug_bounds("accent-bottom").expect("the line"));
+    assert_eq!(sheet.bottom(), line.top());
+}

@@ -296,7 +296,7 @@ impl Render for InspectView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = match &self.stat {
             None => return div().p_4().text_color(hex(theme::CHROME)).child("Reading…").into_any_element(),
-            Some(Err(e)) => return div().p_4().text_color(hex(0xc22a1f)).child(e.clone()).into_any_element(),
+            Some(Err(e)) => return div().p_4().text_color(hex(theme::DANGER)).child(e.clone()).into_any_element(),
             Some(Ok(s)) => s.clone(),
         };
         let mono = cx.theme().mono_font_family.clone();

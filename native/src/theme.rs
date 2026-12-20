@@ -17,19 +17,64 @@ pub fn alpha(v: u32, a: f32) -> Hsla {
     c
 }
 
+// Every colour the app paints with has its name here (docs/design.md lists them
+// with what they're for), apart from the icons' and the servers' own.
+
+/// the accent: fills, outlines and marks
 pub const TEAL: u32 = 0x008782;
+/// the accent as text on a light ground
 pub const TEAL_STRONG: u32 = 0x00706c;
-pub const INK: u32 = 0x272727; // also the top bar
+/// text, and the top bar
+pub const INK: u32 = 0x272727;
+pub const TERMINAL: u32 = INK;
+/// a shade off the terminal above it
+pub const FOOTER: u32 = 0x333333;
+/// behind the explorer's tabs; quiet text on a light ground
 pub const CHROME: u32 = 0x414141;
 pub const SIDEBAR: u32 = 0x696969;
 pub const PAGE: u32 = 0xa1acb0;
+/// cards and strips; text on a dark ground
 pub const CARD: u32 = 0xe4e8eb;
+/// fields, code, and text on a filled colour
+pub const WHITE: u32 = 0xffffff;
+/// only ever see-through: shades and tints
+pub const BLACK: u32 = 0x000000;
+
+// the tabs behind the front one, the nearest and the furthest
+pub const TAB_NEAR: u32 = 0xc3cbcf;
+pub const TAB_FAR: u32 = 0x98a4a9;
+pub const SIDE_TAB: u32 = 0x525252;
+
+/// waiting for you: dots, outlines
+pub const WARNING: u32 = 0xb06d00;
+/// the same as text
+pub const WARNING_STRONG: u32 = 0x8a5500;
+/// and as a ground for it
+pub const WARNING_SOFT: u32 = 0xfbe7b8;
+/// on a dark ground
+pub const WARNING_LIGHT: u32 = 0xf2c94c;
+pub const DANGER: u32 = 0xc22a1f;
+pub const DANGER_SOFT: u32 = 0xfde3e0;
+pub const DANGER_LIGHT: u32 = 0xff8a7a;
+/// a meter that's nearly full
+pub const DANGER_FILL: u32 = 0xe0533f;
+
+/// The outline of fields: 3:1 on white, softer than the sidebar grey.
+const FIELD: u32 = 0x8a9498;
+
+/// The terminal's 16 ANSI colours, the ones a shell's prompt and ls use.
+pub const ANSI: [u32; 16] = [
+    INK, 0xe0533f, 0x2f9e44, 0xd9a400, 0x3d8fd6, 0xb36bd6, 0x00a6a0, 0xc8cdd0, //
+    SIDEBAR, 0xff7a66, 0x5cc46a, 0xf2c94c, 0x6fb0ec, 0xd29bf0, 0x2fd0c8, WHITE,
+];
+/// The branches in the history's graph.
+pub const LANES: [u32; 8] = [TEAL, 0xd97706, 0x7c5cff, 0xe0533f, 0x2f9e44, 0x1c7ed6, 0xc2255c, 0x9c6644];
 
 /// The app's corners, in three sizes, so every pane curves the same way.
 pub trait Corners: Styled + Sized {
     /// badges, chips and other small marks
     fn round_sm(self) -> Self {
-        self.rounded(px(4.))
+        self.rounded(RADIUS_SM)
     }
     /// rows, tabs and controls, like the buttons and inputs (`Theme::radius`)
     fn round(self) -> Self {
@@ -39,12 +84,27 @@ pub trait Corners: Styled + Sized {
     fn round_lg(self) -> Self {
         self.rounded(RADIUS_LG)
     }
+    /// above everything else: menus, dialogs, what's being dragged
+    fn lift(self) -> Self {
+        self.round_lg().shadow_lg()
+    }
 }
 
 impl<T: Styled> Corners for T {}
 
+pub const RADIUS_SM: Pixels = px(4.);
 pub const RADIUS: Pixels = px(6.);
-const RADIUS_LG: Pixels = px(10.);
+pub const RADIUS_LG: Pixels = px(10.);
+/// The tabs' shoulders.
+pub const TAB_RADIUS: f32 = 8.;
+
+/// The corner of something that fills a card with an outline of `border`.
+pub fn inner_radius(border: f32) -> Pixels {
+    RADIUS_LG - px(border)
+}
+
+/// Text too small for a row: badges in the history.
+pub const BADGE_SIZE: f32 = 10.5;
 
 /// A card outlined in `edge`, the colour that says what state it's in.
 pub fn card(edge: Hsla) -> Div {
@@ -53,7 +113,7 @@ pub fn card(edge: Hsla) -> Div {
 
 /// A floating menu: its rows sit inside the curve.
 pub fn menu(d: Stateful<Div>) -> Stateful<Div> {
-    d.p_1().bg(hex(CARD)).border_1().border_color(alpha(TEAL, 0.6)).round_lg().shadow_lg()
+    d.p_1().bg(hex(CARD)).border_1().border_color(alpha(TEAL, 0.6)).lift()
 }
 
 /// A meter: `frac` (0 to 1) of a `track` filled in `color`, sliding when that
@@ -66,7 +126,7 @@ pub fn meter(id: impl Into<ElementId>, track: Hsla, frac: f32, color: Hsla) -> D
 
 /// The editor's own colors: Monaco's light theme ("vs"), which sits well on Azule's cards.
 pub mod editor {
-    pub const BG: u32 = 0xffffff; // line numbers and the rest are in monaco_light's JSON
+    pub const BG: u32 = super::WHITE; // line numbers and the rest are in monaco_light's JSON
 }
 
 /// Monaco's light theme ("vs") for the code: its editor and token colors, in the
@@ -174,10 +234,10 @@ pub fn apply(cx: &mut App) {
     t.mono_font_family = mono.into();
     t.mono_font_size = px(CODE_SIZE);
     let c = &mut t.colors;
-    c.background = hex(0xffffff); // inputs and fields; the page sets its own grey
+    c.background = hex(WHITE); // inputs and fields; the page sets its own grey
     c.foreground = hex(INK);
     c.border = hex(PAGE);
-    c.input = hex(0x8a9498); // the outline of fields: 3:1 on white, softer than the sidebar grey
+    c.input = hex(FIELD);
     c.ring = alpha(TEAL, 0.45);
     c.caret = hex(INK);
     c.selection = alpha(TEAL, 0.25);
@@ -186,11 +246,11 @@ pub fn apply(cx: &mut App) {
     c.primary = hex(TEAL);
     c.primary_hover = hex(TEAL_STRONG);
     c.primary_active = hex(TEAL_STRONG);
-    c.primary_foreground = hex(0xffffff);
+    c.primary_foreground = hex(WHITE);
     c.button_primary = hex(TEAL);
     c.button_primary_hover = hex(TEAL_STRONG);
     c.button_primary_active = hex(TEAL_STRONG);
-    c.button_primary_foreground = hex(0xffffff);
+    c.button_primary_foreground = hex(WHITE);
     c.secondary = hex(CARD);
     c.secondary_hover = alpha(TEAL, 0.20);
     c.secondary_active = alpha(TEAL, 0.30);
@@ -215,14 +275,14 @@ pub fn apply(cx: &mut App) {
     c.tab_foreground = hex(INK);
     c.tab_active = hex(editor::BG);
     c.tab_active_foreground = hex(INK);
-    c.status_bar = hex(INK);
-    c.status_bar_border = hex(INK);
-    c.scrollbar = alpha(0, 0.0);
-    c.scrollbar_thumb = alpha(0x696969, 0.45);
-    c.scrollbar_thumb_hover = alpha(0x414141, 0.7);
+    c.status_bar = hex(FOOTER);
+    c.status_bar_border = hex(FOOTER);
+    c.scrollbar = alpha(BLACK, 0.);
+    c.scrollbar_thumb = alpha(SIDEBAR, 0.45);
+    c.scrollbar_thumb_hover = alpha(CHROME, 0.7);
     c.link = hex(TEAL_STRONG);
-    c.danger = hex(0xc22a1f);
-    c.warning = hex(0xb06d00);
+    c.danger = hex(DANGER);
+    c.warning = hex(WARNING);
     });
 }
 

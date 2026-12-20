@@ -2,11 +2,12 @@
 //! edits in its tab as you type), or what one commit did (read-only).
 
 use crate::review::{counts, diff_files};
+use crate::seam;
 use crate::theme::{self, hex};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
 use gpui_kit::component::input::{EditorState, InputEvent};
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -85,19 +86,11 @@ impl Render for DiffView {
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .h(px(36.))
-                    .flex_none()
-                    .px_3()
-                    .gap_3()
-                    .bg(hex(theme::CARD))
-                    .border_b_1()
-                    .border_color(hex(theme::PAGE))
-                    .text_sm()
+                seam::strip(theme::CARD)
                     .child(div().font_family(theme::mono(cx)).truncate().child(self.path.clone()))
                     .child(div().text_xs().text_color(hex(theme::CHROME)).child(if working { "HEAD ↔ working copy".to_string() } else { format!("commit {} (read-only)", self.label) }))
                     .child(div().text_xs().text_color(hex(theme::TEAL_STRONG)).child(format!("+{add}")))
-                    .child(div().text_xs().text_color(hex(0xc22a1f)).child(format!("−{del}")))
+                    .child(div().text_xs().text_color(hex(theme::DANGER)).child(format!("−{del}")))
                     .child(div().flex_1())
                     .when(working, |d| d.child(Button::new("diff-edit").small().label("Edit file").on_click(cx.listener(move |_, _, _, cx| cx.emit(DiffEvent::Edit(path.clone())))))),
             )

@@ -4,6 +4,7 @@
 
 use crate::motion;
 use crate::rpc::Rpc;
+use crate::seam;
 use crate::theme::{self, Corners as _, alpha, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -18,13 +19,10 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 // the dark sidebar's colours
-const SURFACE: u32 = 0x414141;
+const SURFACE: u32 = theme::CHROME;
 const INK: u32 = theme::CARD;
-const INK_DIM: u32 = 0xa1acb0;
-const DANGER: u32 = 0xc22a1f;
-const DANGER_SOFT: u32 = 0xfbd5d1;
-const WARNING: u32 = 0xb06d00;
-const WARNING_SOFT: u32 = 0xfbe7b8;
+/// On a card only: on the sidebar's own grey anything dimmer than INK is too faint to read.
+const INK_DIM: u32 = theme::PAGE;
 
 #[derive(Deserialize, Clone)]
 pub struct Change {
@@ -209,10 +207,9 @@ pub fn layout(commits: &[Commit]) -> Vec<Row> {
 const LANE: f32 = 12.;
 const ROW_H: f32 = 24.;
 const MAX_LANES: usize = 12;
-const COLORS: [u32; 8] = [0x008782, 0xd97706, 0x7c5cff, 0xe0533f, 0x2f9e44, 0x1c7ed6, 0xc2255c, 0x9c6644];
 
 fn lane_color(i: usize) -> Hsla {
-    hex(COLORS[i % COLORS.len()])
+    hex(theme::LANES[i % theme::LANES.len()])
 }
 
 fn lane_x(i: usize) -> f32 {
@@ -267,11 +264,11 @@ fn status_label(s: &str) -> &'static str {
 /// The coloured letter in front of a changed file.
 fn status_badge(s: &str) -> Div {
     let (letter, bg, fg) = match s {
-        "M" => ("M", hex(WARNING_SOFT), hex(WARNING)),
-        "A" | "C" => (if s == "C" { "C" } else { "A" }, hex(theme::TEAL), hex(0xffffff)),
-        "?" => ("U", hex(theme::TEAL), hex(0xffffff)),
-        "D" => ("D", hex(DANGER_SOFT), hex(DANGER)),
-        _ => ("R", hex(0x272727), hex(INK)),
+        "M" => ("M", hex(theme::WARNING_SOFT), hex(theme::WARNING_STRONG)),
+        "A" | "C" => (if s == "C" { "C" } else { "A" }, hex(theme::TEAL), hex(theme::WHITE)),
+        "?" => ("U", hex(theme::TEAL), hex(theme::WHITE)),
+        "D" => ("D", hex(theme::DANGER_SOFT), hex(theme::DANGER)),
+        _ => ("R", hex(theme::INK), hex(INK)),
     };
     div().flex_none().w(px(16.)).h(px(16.)).round_sm().flex().items_center().justify_center().text_xs().font_weight(FontWeight::BOLD).bg(bg).text_color(fg).child(letter)
 }
@@ -297,22 +294,22 @@ fn file_row(id: impl Into<ElementId>, status: &str, path: &str, tip: String) -> 
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .child(status_badge(status))
         .child(div().flex_none().max_w(relative(0.7)).truncate().child(name))
-        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(hex(INK_DIM)).child(dir))
+        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(hex(INK)).child(dir))
 }
 
 fn ref_badge(r: &str) -> Div {
     let (label, bg, fg, outline) = if let Some(b) = r.strip_prefix("HEAD -> ") {
-        (b.to_string(), hex(theme::TEAL), hex(0xffffff), false)
+        (b.to_string(), hex(theme::TEAL), hex(theme::WHITE), false)
     } else if r == "HEAD" {
-        ("HEAD".into(), hex(theme::TEAL), hex(0xffffff), false)
+        ("HEAD".into(), hex(theme::TEAL), hex(theme::WHITE), false)
     } else if let Some(t) = r.strip_prefix("tag: ") {
-        (t.to_string(), hex(WARNING_SOFT), hex(WARNING), false)
+        (t.to_string(), hex(theme::WARNING_SOFT), hex(theme::WARNING_STRONG), false)
     } else if r.contains('/') {
-        (r.to_string(), alpha(0, 0.), hex(INK), true)
+        (r.to_string(), alpha(theme::BLACK, 0.), hex(INK), true)
     } else {
         (r.to_string(), alpha(theme::TEAL, 0.35), hex(INK), false)
     };
-    div().flex_none().max_w(px(110.)).truncate().px(px(5.)).round_sm().text_size(px(10.5)).line_height(px(16.)).bg(bg).text_color(fg).when(outline, |d| d.border_1().border_color(alpha(theme::TEAL, 0.35))).child(label)
+    div().flex_none().max_w(px(110.)).truncate().px(px(5.)).round_sm().text_size(px(theme::BADGE_SIZE)).line_height(px(16.)).bg(bg).text_color(fg).when(outline, |d| d.border_1().border_color(alpha(theme::TEAL, 0.35))).child(label)
 }
 
 /// Paints one row of the graph.
@@ -671,7 +668,7 @@ impl GitPanel {
     }
 
     fn gh_err(&self) -> Option<Div> {
-        (!self.gh_error.is_empty()).then(|| div().text_xs().text_color(hex(0xff8a7a)).child(self.gh_error.clone()))
+        (!self.gh_error.is_empty()).then(|| div().text_xs().text_color(hex(theme::DANGER_LIGHT)).child(self.gh_error.clone()))
     }
 
     /// Not on GitHub: the button that opens the publish steps.
@@ -701,7 +698,7 @@ impl GitPanel {
             .child(gh_title("Needs the GitHub CLI"))
             .child(gh_note("Publishing uses GitHub's own command-line tool (gh) on this host, signed in to your account."))
             .child(h_flex().gap(px(6.)).child(action).child(self.gh_cancel(cx)))
-            .when(!cmd.is_empty(), |d| d.child(div().px_2().py_1().round().bg(hex(0x272727)).font_family(theme::mono(cx)).text_xs().child(cmd)))
+            .when(!cmd.is_empty(), |d| d.child(div().px_2().py_1().round().bg(hex(theme::INK)).font_family(theme::mono(cx)).text_xs().child(cmd)))
             .children(self.gh_err())
             .into_any_element()
     }
@@ -779,11 +776,11 @@ impl GitPanel {
     // ---- rendering -------------------------------------------------------------
 
     fn head(label: String) -> Div {
-        div().mt(px(10.)).mb_1().px(px(6.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(INK_DIM)).child(label.to_uppercase())
+        div().mt(px(10.)).mb_1().px(px(6.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(INK)).child(label.to_uppercase())
     }
 
     fn changes_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let empty = |t: String| div().px(px(6.)).py_1().text_xs().text_color(hex(INK_DIM)).child(t).into_any_element();
+        let empty = |t: String| div().px(px(6.)).py_1().text_xs().text_color(hex(INK)).child(t).into_any_element();
         match &self.status {
             None => empty("Loading…".into()),
             Some(Err(e)) => empty(e.clone()),
@@ -801,8 +798,8 @@ impl GitPanel {
                                 .id(("revert", k))
                                 .flex_none()
                                 .px_1()
-                                .text_color(hex(INK_DIM))
-                                .hover(|st| st.text_color(hex(INK)))
+                                .text_color(hex(INK))
+                                .hover(|st| st.text_color(hex(theme::WHITE)))
                                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip_x.clone()).build(window, cx))
                                 .child("↺")
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -816,7 +813,7 @@ impl GitPanel {
     }
 
     fn history_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let empty = |t: String| div().px(px(6.)).py_1().text_xs().text_color(hex(INK_DIM)).child(t).into_any_element();
+        let empty = |t: String| div().px(px(6.)).py_1().text_xs().text_color(hex(INK)).child(t).into_any_element();
         let log = match &self.log {
             None => return empty("Loading…".into()),
             Some(Err(e)) => return empty(e.clone()),
@@ -854,7 +851,7 @@ impl GitPanel {
                             .children(c.refs.iter().map(|x| ref_badge(x)))
                             .child(div().truncate().when(is_head, |d| d.font_weight(FontWeight::SEMIBOLD)).child(c.subject.clone())),
                     )
-                    .child(div().flex_none().ml(px(6.)).text_xs().text_color(hex(INK_DIM)).child(ago(c.time)))
+                    .child(div().flex_none().ml(px(6.)).text_xs().text_color(hex(INK)).child(ago(c.time)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(hash.clone(), cx))),
             );
         }
@@ -869,7 +866,7 @@ impl GitPanel {
 
     fn detail_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hash = self.selected.clone()?;
-        let pane = v_flex().flex_none().max_h(px(320.)).px(px(10.)).pt(px(10.)).pb_2().rounded_t(px(10.)).bg(hex(SURFACE)).text_sm();
+        let pane = v_flex().flex_none().max_h(px(320.)).px(px(10.)).pt(px(10.)).pb_2().rounded_t(theme::RADIUS_LG).bg(hex(SURFACE)).text_sm();
         let d = match &self.detail {
             None => return Some(pane.child(div().text_xs().text_color(hex(INK_DIM)).child("Loading…")).into_any_element()),
             Some(Err(e)) => return Some(pane.child(div().text_xs().text_color(hex(INK_DIM)).child(e.clone())).into_any_element()),
@@ -934,6 +931,7 @@ impl GitPanel {
 impl Render for GitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.count();
+        let scroll = self.scroll.clone();
         let card = self.github_card(cx);
         let changes = self.changes_list(cx);
         let history = self.history_list(cx);
@@ -943,14 +941,21 @@ impl Render for GitPanel {
             .bg(hex(theme::SIDEBAR))
             .text_color(hex(INK))
             .child(
-                div().id("git-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px_2().pt_2().pb_2().child(
-                    v_flex()
-                        .children(card)
-                        .child(Self::head(if n > 0 { format!("Changes · {n}") } else { "Changes".into() }))
-                        .child(changes)
-                        .child(Self::head("History".into()))
-                        .child(history),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div().id("git-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).px_2().pt_2().pb_2().child(
+                            v_flex()
+                                .children(card)
+                                .child(Self::head(if n > 0 { format!("Changes · {n}") } else { "Changes".into() }))
+                                .child(changes)
+                                .child(Self::head("History".into()))
+                                .child(history),
+                        ),
+                    )
+                    .child(seam::scrolled(move |_| -scroll.offset().y)),
             )
             .children(detail)
     }

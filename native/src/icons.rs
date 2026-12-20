@@ -141,7 +141,7 @@ pub fn file_icon(name: &str) -> AnyElement {
                     .px(px(1.5))
                     .min_w(px(14.))
                     .h(px(11.))
-                    .rounded(px(2.))
+                    .rounded(px(2.)) // design: the badge is 11 px tall
                     .bg(theme_color(color))
                     .flex()
                     .items_center()

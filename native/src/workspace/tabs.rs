@@ -12,7 +12,7 @@ pub(super) const PULL: Pixels = px(40.);
 
 /// The tabs' colours, over a `pane` of this one.
 fn tab_colors(pane: u32) -> TabColors {
-    TabColors { pane: hex(pane), near: hex(0xc3cbcf), far: hex(0x98a4a9) }
+    TabColors { pane: hex(pane), near: hex(theme::TAB_NEAR), far: hex(theme::TAB_FAR) }
 }
 
 /// A tab under the pointer.
@@ -38,7 +38,7 @@ impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let loose = self.ws.read_with(cx, |w, _| w.drag.as_ref().is_some_and(|d| d.out)).unwrap_or(false);
         div().when(loose, |d| {
-            let tab = h_flex().h(px(30.)).px_3().round().bg(hex(theme::CARD)).border_1().border_color(hex(theme::TEAL)).shadow_lg().text_sm().text_color(hex(theme::INK));
+            let tab = h_flex().h(px(30.)).px_3().bg(hex(theme::CARD)).border_1().border_color(hex(theme::TEAL)).lift().text_sm().text_color(hex(theme::INK));
             d.child(tab.child(div().max_w(px(220.)).truncate().child(self.name.clone())))
         })
     }
@@ -318,7 +318,7 @@ impl Workspace {
             .text_sm()
             .cursor_pointer()
             .when(claude.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD).child(gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::TEAL_STRONG))))
-            .when(t.review.is_some(), |d| d.text_color(hex(0x8a5500)))
+            .when(t.review.is_some() && depth == 0, |d| d.text_color(hex(theme::WARNING_STRONG)))
             .when(t.dirty, |d| d.italic())
             .when(loose, |d| d.opacity(0.35))
             .when_some(frozen, |d, w| d.w(w))
@@ -357,7 +357,7 @@ impl Workspace {
             .justify_center()
             .font_weight(FontWeight::NORMAL)
             .text_color(hex(theme::CHROME))
-            .child(motion::glow(theme::alpha(0x000000, 0.1), px(4.)))
+            .child(motion::glow(theme::alpha(theme::BLACK, 0.1), theme::RADIUS_SM))
             .child(if dirty { "●" } else { "×" })
             .on_click(Self::on_tab(cx, id, |this, i, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -425,7 +425,7 @@ impl Workspace {
             .min_w_0()
             .gap_1()
             .child(div().when(t.claude.is_some(), |d| d.max_w(px(220.))).truncate().child(self.title(i, cx)))
-            .when(t.conflict, |d| d.child(div().flex_none().text_color(hex(0xb06d00)).child("⚠")))
+            .when(t.conflict, |d| d.child(div().flex_none().text_color(hex(theme::WARNING_STRONG)).child("⚠")))
             .into_any_element()
     }
 }

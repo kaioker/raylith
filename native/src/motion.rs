@@ -6,6 +6,7 @@ use gpui_kit::base::animation::{Lerp as _, ease_out_cubic};
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::{Icon, IconName, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
+use crate::theme;
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -20,6 +21,11 @@ const SOFT: Duration = Duration::from_millis(180);
 /// Moves the value kept under `key` to `target`. The first one is taken as it is.
 fn glide(key: impl Into<ElementId>, target: f32, window: &mut Window, cx: &mut App) -> f32 {
     transition(key.into(), target, Transition::new(SOFT), window, cx)
+}
+
+/// 0 to 1 as `on` comes and goes, at the pace of things under the pointer.
+pub fn ease(key: impl Into<ElementId>, on: bool, window: &mut Window, cx: &mut App) -> f32 {
+    transition(key.into(), if on { 1. } else { 0. }, Transition::new(QUICK), window, cx)
 }
 
 /// How far something that began at `start` has come, 0 to 1.
@@ -154,7 +160,6 @@ impl Arrivals {
 pub const FLARE: f32 = 8.;
 /// How much of a tab its neighbour covers: the foot, and some of the tab itself.
 pub const OVERLAP: f32 = 2. * FLARE + 8.;
-const TAB_RADIUS: f32 = 8.;
 
 /// A set of tabs' colours: the front one has its pane's, the rest go from `near`
 /// to `far` with every step back.
@@ -188,20 +193,20 @@ pub fn tab(depth: usize, colors: TabColors) -> impl IntoElement {
         b.origin.y += down;
         b.size.height -= down;
         if let Ok(p) = tab_outline(PathBuilder::stroke(px(3.)), b).build() {
-            window.paint_path(p, hsla(0., 0., 0., 0.07));
+            window.paint_path(p, theme::alpha(theme::BLACK, 0.07));
         }
         if let Ok(p) = tab_outline(PathBuilder::fill(), b).build() {
             window.paint_path(p, color);
         }
         if let Ok(p) = tab_outline(PathBuilder::stroke(px(1.)), b).build() {
-            window.paint_path(p, hsla(0., 0., 0., 0.16));
+            window.paint_path(p, theme::alpha(theme::BLACK, 0.16));
         }
     })
 }
 
 /// Up from the left foot, over the top and down to the right foot.
 fn tab_outline(mut p: PathBuilder, b: Bounds<Pixels>) -> PathBuilder {
-    let (f, r) = (px(FLARE), px(TAB_RADIUS));
+    let (f, r) = (px(FLARE), px(theme::TAB_RADIUS));
     let (left, right) = (b.left() + f, b.right() - f);
     let arc = |p: &mut PathBuilder, radius: Pixels, outward: bool, x: Pixels, y: Pixels| p.arc_to(point(radius, radius), px(0.), false, outward, point(x, y));
     p.move_to(b.bottom_left());
@@ -419,7 +424,7 @@ mod tests {
 
     #[test]
     fn tabs_darken_with_every_step_back() {
-        let grey = |l| hsla(0., 0., l, 1.);
+        let grey = |l| hsla(0., 0., l, 1.); // design: made-up greys for a test
         let colors = TabColors { pane: grey(1.), near: grey(0.8), far: grey(0.5) };
         let l: Vec<f32> = (0..6).map(|d| colors.at(d as f32).l).collect();
         assert_eq!(l[..2], [1., 0.8]);

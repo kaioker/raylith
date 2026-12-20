@@ -9,6 +9,7 @@
 use crate::motion;
 use crate::review;
 use crate::rpc::Rpc;
+use crate::seam;
 use crate::theme::{self, Corners as _, alpha, hex};
 use crate::wheel::ScrollBox;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -74,10 +75,6 @@ fn command_help(c: &str) -> Option<&'static str> {
     })
 }
 
-const WARNING: u32 = 0xb06d00;
-const WARNING_SOFT: u32 = 0xfbe7b8;
-const DANGER: u32 = 0xc22a1f;
-const DANGER_SOFT: u32 = 0xfbd5d1;
 
 actions!(raylith_agent, [MenuUp, MenuDown, MenuPick, MenuClose]);
 
@@ -1403,7 +1400,7 @@ impl AgentPane {
                     card = card.child(sum(why));
                 }
                 if busy {
-                    card = card.child(div().text_xs().text_color(hex(WARNING)).child("Claude is working: press Stop first."));
+                    card = card.child(div().text_xs().text_color(hex(theme::WARNING_STRONG)).child("Claude is working: press Stop first."));
                 }
                 let mut actions = h_flex().flex_wrap().gap_2().pt_1();
                 actions = actions.child(
@@ -2033,15 +2030,7 @@ impl AgentPane {
         let state = state_of(s);
         let others: Vec<&SessionInfo> = self.sessions.values().filter(|o| Some(&o.sid) != self.current.as_ref()).collect();
         let others_waiting = others.iter().any(|o| o.waiting);
-        h_flex()
-            .h(px(36.))
-            .flex_none()
-            .px_3()
-            .gap_3()
-            .bg(hex(theme::CARD))
-            .border_b_1()
-            .border_color(hex(theme::PAGE))
-            .text_sm()
+        seam::strip(theme::CARD)
             .child(
                 h_flex()
                     .id("session-btn")
@@ -2055,7 +2044,7 @@ impl AgentPane {
                     .child(dot(state))
                     .child(div().font_weight(FontWeight::SEMIBOLD).truncate().max_w(px(380.)).child(Some(self.conversation_title()).filter(|t| !t.is_empty()).unwrap_or_else(|| "New conversation".into())))
                     .when(!others.is_empty(), |d| {
-                        d.child(div().text_xs().px_1p5().rounded_full().bg(if others_waiting { hex(WARNING) } else { hex(theme::SIDEBAR) }).text_color(hex(0xffffff)).child(format!("+{}", others.len())))
+                        d.child(div().text_xs().px_1p5().rounded_full().bg(if others_waiting { hex(theme::WARNING_STRONG) } else { hex(theme::SIDEBAR) }).text_color(hex(theme::WHITE)).child(format!("+{}", others.len())))
                     })
                     .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child("▾"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(cx))),
@@ -2064,7 +2053,7 @@ impl AgentPane {
                 div()
                     .text_xs()
                     .text_color(match state {
-                        State::Waiting => hex(WARNING),
+                        State::Waiting => hex(theme::WARNING),
                         _ => hex(theme::TEAL_STRONG),
                     })
                     .child(match state {
@@ -2076,14 +2065,14 @@ impl AgentPane {
             .child(div().flex_1())
             .when_some(s.and_then(|s| s.context.clone()), |d, c| {
                 let high = c.pct >= 70;
-                let color = if high { hex(WARNING) } else { hex(theme::TEAL) };
+                let color = if high { hex(theme::WARNING) } else { hex(theme::TEAL) };
                 d.child(
                     h_flex()
                         .id("ctx")
                         .gap_1p5()
                         .text_xs()
-                        .text_color(if high { hex(WARNING) } else { hex(theme::CHROME) })
-                        .child(theme::meter("ctx-meter", alpha(0x000000, 0.1), c.pct as f32 / 100., color).w(px(48.)).h(px(5.)))
+                        .text_color(if high { hex(theme::WARNING_STRONG) } else { hex(theme::CHROME) })
+                        .child(theme::meter("ctx-meter", alpha(theme::BLACK, 0.1), c.pct as f32 / 100., color).w(px(48.)).h(px(5.)))
                         .child(format!("{}%", c.pct))
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(format!("Context: {} of {} tokens. Claude Code compacts the conversation when it gets full.", c.used, c.max)).build(window, cx)
@@ -2137,7 +2126,7 @@ impl AgentPane {
                             .id(ElementId::Name(format!("close-{}", s.sid).into()))
                             .px_1()
                             .text_color(hex(theme::SIDEBAR))
-                            .hover(|st| st.text_color(hex(DANGER)))
+                            .hover(|st| st.text_color(hex(theme::DANGER)))
                             .child("×")
                             .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Close: stops Claude in this conversation; it stays under Past").build(window, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2155,7 +2144,7 @@ impl AgentPane {
         list = list.child(head("PAST CONVERSATIONS IN THIS FOLDER"));
         match &self.past {
             None => list = list.child(div().px_2().py_1().text_xs().text_color(hex(theme::SIDEBAR)).child("Loading…")),
-            Some(Err(e)) => list = list.child(div().px_2().py_1().text_xs().text_color(hex(DANGER)).child(e.clone())),
+            Some(Err(e)) => list = list.child(div().px_2().py_1().text_xs().text_color(hex(theme::DANGER)).child(e.clone())),
             Some(Ok(past)) => {
                 let rows: Vec<&Past> = past.iter().filter(|p| !live_ids.contains(&p.claude_id)).collect();
                 if rows.is_empty() {
@@ -2189,7 +2178,7 @@ impl AgentPane {
             return None;
         }
         let host = &self.host;
-        let mut card = theme::card(alpha(WARNING, 0.6)).bg(hex(WARNING_SOFT)).gap_2().px_3().py(px(10.)).text_sm();
+        let mut card = theme::card(alpha(theme::WARNING, 0.6)).bg(hex(theme::WARNING_SOFT)).gap_2().px_3().py(px(10.)).text_sm();
         let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).child(t);
         let body = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
         let buttons = h_flex().gap_2();
@@ -2222,7 +2211,7 @@ impl AgentPane {
                         .px_2()
                         .py_1()
                         .round()
-                        .bg(hex(0xffffff))
+                        .bg(hex(theme::WHITE))
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_xs()
                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("What runs in the terminal").build(window, cx))
@@ -2261,14 +2250,14 @@ impl AgentPane {
                         .py(px(10.))
                         .bg(hex(theme::TEAL))
                         .round_lg()
-                        .text_color(hex(0xffffff))
+                        .text_color(hex(theme::WHITE))
                         .when(!context.is_empty() || *images > 0, |d| {
                             d.child(
                                 h_flex()
                                     .flex_wrap()
                                     .gap_1()
-                                    .children(context.iter().map(|c| div().text_xs().px_1p5().round_sm().bg(alpha(0xffffff, 0.2)).child(c.clone())))
-                                    .when(*images > 0, |d| d.child(div().text_xs().px_1p5().round_sm().bg(alpha(0xffffff, 0.2)).child(if *images == 1 { "1 image".to_string() } else { format!("{images} images") }))),
+                                    .children(context.iter().map(|c| div().text_xs().px_1p5().round_sm().bg(alpha(theme::WHITE, 0.2)).child(c.clone())))
+                                    .when(*images > 0, |d| d.child(div().text_xs().px_1p5().round_sm().bg(alpha(theme::WHITE, 0.2)).child(if *images == 1 { "1 image".to_string() } else { format!("{images} images") }))),
                             )
                         })
                         .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", i), text.clone()).selectable(true))),
@@ -2314,7 +2303,7 @@ impl AgentPane {
                     .bg(alpha(theme::CARD, 0.35))
                     .px_3()
                     .py(px(6.))
-                    .text_size(px(12.5))
+                    .text_xs()
                     .text_color(hex(theme::CHROME))
                     .child(
                         h_flex()
@@ -2323,7 +2312,7 @@ impl AgentPane {
                             .py_0p5()
                             .min_w_0()
                             .cursor_pointer()
-                            .child(div().flex_none().text_color(hex(theme::SIDEBAR)).child(turn))
+                            .child(div().flex_none().child(turn))
                             .child(div().flex_none().child(label))
                             .when(!*open, |d| d.child(div().flex_1().min_w_0().truncate().opacity(0.7).child(preview)))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2340,9 +2329,9 @@ impl AgentPane {
             Item::Tool { name, summary, detail, result, open, file } => {
                 let failed = result.as_ref().is_some_and(|r| r.1);
                 let body = motion::reveal(self.row_key("tool-open", i), *open, window, cx, || {
-                    let detail = pre(("tool-detail", i), detail.clone(), mono.clone(), alpha(0x000000, 0.05), hex(theme::INK)).mx(px(10.)).mb(px(8.));
+                    let detail = pre(("tool-detail", i), detail.clone(), mono.clone(), alpha(theme::BLACK, 0.05), hex(theme::INK)).mx(px(10.)).mb(px(8.));
                     let result = result.clone().map(|(text, failed)| {
-                        let (bg, fg) = if failed { (hex(DANGER_SOFT), hex(DANGER)) } else { (hex(0xffffff), hex(theme::INK)) };
+                        let (bg, fg) = if failed { (hex(theme::DANGER_SOFT), hex(theme::DANGER)) } else { (hex(theme::WHITE), hex(theme::INK)) };
                         pre(("tool-result", i), text, mono.clone(), bg, fg).mx(px(10.)).mb(px(8.))
                     });
                     v_flex().child(detail).children(result).into_any_element()
@@ -2350,7 +2339,7 @@ impl AgentPane {
                 let edge = match result {
                     None => alpha(theme::SIDEBAR, 0.5),
                     Some((_, false)) => alpha(theme::TEAL, 0.5),
-                    Some((_, true)) => hex(DANGER),
+                    Some((_, true)) => hex(theme::DANGER),
                 };
                 theme::card(edge)
                     .text_xs()
@@ -2360,10 +2349,10 @@ impl AgentPane {
                             .gap_2()
                             .px(px(10.))
                             .py(px(6.))
-                            .rounded(px(9.)) // just inside the card's outline
+                            .rounded(theme::inner_radius(1.))
                             .cursor_pointer()
-                            .child(motion::glow(alpha(theme::TEAL, 0.2), px(9.)))
-                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(DANGER) } else { hex(theme::TEAL_STRONG) }).child(name.clone()))
+                            .child(motion::glow(alpha(theme::TEAL, 0.2), theme::inner_radius(1.)))
+                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(theme::DANGER) } else { hex(theme::TEAL_STRONG) }).child(name.clone()))
                             .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_color(hex(theme::CHROME)).child(summary.clone()))
                             .when(result.is_none(), |d| d.child(div().text_color(hex(theme::SIDEBAR)).child("…")))
                             .when_some(file.clone(), |d, (path, diff)| {
@@ -2393,7 +2382,7 @@ impl AgentPane {
             }
             Item::Permission { request_id, perm, resolved, review } => self.render_permission(i, request_id, perm, resolved.as_ref(), review.as_deref(), cx),
             Item::Note(t) => div().px_1().py_0p5().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
-            Item::Error(t) => theme::card(alpha(DANGER, 0.6)).bg(hex(DANGER_SOFT)).px_3().py(px(10.)).text_color(hex(DANGER)).text_sm().child(t.clone()).into_any_element(),
+            Item::Error(t) => theme::card(alpha(theme::DANGER, 0.6)).bg(hex(theme::DANGER_SOFT)).px_3().py(px(10.)).text_color(hex(theme::DANGER)).text_sm().child(t.clone()).into_any_element(),
             Item::TurnEnd(t) => div().w_full().flex().justify_center().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
         }
     }
@@ -2402,7 +2391,7 @@ impl AgentPane {
         let mono = cx.theme().mono_font_family.clone();
         let (bg, edge) = match (resolved, perm) {
             (Some(_), _) => (hex(theme::CARD), alpha(theme::SIDEBAR, 0.5)),
-            (None, Perm::Tool { .. }) => (hex(WARNING_SOFT), alpha(WARNING, 0.6)),
+            (None, Perm::Tool { .. }) => (hex(theme::WARNING_SOFT), alpha(theme::WARNING, 0.6)),
             (None, _) => (hex(theme::CARD), hex(theme::TEAL)),
         };
         let mut card = theme::card(edge).bg(bg).gap_1p5().px_3().py(px(10.)).text_sm();
@@ -2417,23 +2406,23 @@ impl AgentPane {
                     (None, Some(r)) => {
                         let (add, del) = review::counts(&r.original, &r.proposed);
                         card = card
-                            .child(h_flex().gap_2().text_xs().child(div().text_color(hex(theme::TEAL_STRONG)).child(format!("+{add}"))).child(div().text_color(hex(DANGER)).child(format!("−{del}"))))
+                            .child(h_flex().gap_2().text_xs().child(div().text_color(hex(theme::TEAL_STRONG)).child(format!("+{add}"))).child(div().text_color(hex(theme::DANGER)).child(format!("−{del}"))))
                             .child(
                                 div()
                                     .h(px((r.rows.max(1) as f32 * 20.).min(340.) + 10.))
                                     .p(px(3.))
                                     .round()
-                                    .bg(hex(0xffffff))
+                                    .bg(hex(theme::WHITE))
                                     .border_1()
                                     .border_color(hex(theme::PAGE))
                                     .child(Diff::new(&r.diff).border_0().header_visible(false).line_number(true).syntax_highlight(true).size_full()),
                             );
                     }
-                    (None, None) => card = card.child(pre(("perm-detail", i), detail.clone(), mono, alpha(0xffffff, 0.55), hex(theme::INK))),
+                    (None, None) => card = card.child(pre(("perm-detail", i), detail.clone(), mono, alpha(theme::WHITE, 0.55), hex(theme::INK))),
                 }
             }
             Perm::Plan { plan } => {
-                card = card.child(title("Claude's plan".into())).child(div().round().bg(hex(0xffffff)).px_3().py_2().child(TextView::markdown(("plan", i), plan.clone()).selectable(true)));
+                card = card.child(title("Claude's plan".into())).child(div().round().bg(hex(theme::WHITE)).px_3().py_2().child(TextView::markdown(("plan", i), plan.clone()).selectable(true)));
             }
             Perm::Ask { questions, .. } => {
                 let chosen = self.answers.get(request_id);
@@ -2452,7 +2441,7 @@ impl AgentPane {
                                 .round()
                                 .border_1()
                                 .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
-                                .bg(if on { alpha(theme::TEAL, 0.15) } else { hex(0xffffff) })
+                                .bg(if on { alpha(theme::TEAL, 0.15) } else { hex(theme::WHITE) })
                                 .cursor_pointer()
                                 .hover(|s| s.border_color(hex(theme::TEAL)))
                                 .when(resolved.is_none(), |d| {
@@ -2623,7 +2612,7 @@ impl AgentPane {
                 .cursor_pointer()
                 .border_1()
                 .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
-                .bg(if on { hex(0xffffff) } else { hex(theme::CARD) })
+                .bg(if on { hex(theme::WHITE) } else { hex(theme::CARD) })
                 .text_color(if on { hex(theme::INK) } else { hex(theme::SIDEBAR) })
                 .when(!on, |d| d.line_through())
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child(if c.selection.is_some() { "selection" } else { "file" }))
@@ -2655,7 +2644,7 @@ impl AgentPane {
                 .cursor_pointer()
                 .border_1()
                 .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
-                .bg(if on { hex(0xffffff) } else { hex(theme::CARD) })
+                .bg(if on { hex(theme::WHITE) } else { hex(theme::CARD) })
                 .text_color(if on { hex(theme::INK) } else { hex(theme::SIDEBAR) })
                 .when(!on, |d| d.line_through())
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("selected"))
@@ -2688,7 +2677,7 @@ impl AgentPane {
                             .py_0p5()
                             .round_sm()
                             .text_xs()
-                            .bg(hex(0xffffff))
+                            .bg(hex(theme::WHITE))
                             .border_1()
                             .border_color(hex(theme::TEAL))
                             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
@@ -2700,7 +2689,7 @@ impl AgentPane {
                                     .px_0p5()
                                     .cursor_pointer()
                                     .text_color(hex(theme::SIDEBAR))
-                                    .hover(|s| s.text_color(hex(DANGER)))
+                                    .hover(|s| s.text_color(hex(theme::DANGER)))
                                     .child("×")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if k < this.snippets.len() {
@@ -2720,7 +2709,7 @@ impl AgentPane {
                             .py_0p5()
                             .round_sm()
                             .text_xs()
-                            .bg(hex(0xffffff))
+                            .bg(hex(theme::WHITE))
                             .border_1()
                             .border_color(hex(theme::TEAL))
                             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("image"))
@@ -2731,7 +2720,7 @@ impl AgentPane {
                                     .px_0p5()
                                     .cursor_pointer()
                                     .text_color(hex(theme::SIDEBAR))
-                                    .hover(|s| s.text_color(hex(DANGER)))
+                                    .hover(|s| s.text_color(hex(theme::DANGER)))
                                     .child("×")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if k < this.images.len() {
@@ -2773,12 +2762,11 @@ impl AgentPane {
                             .px(px(10.))
                             .py(px(3.))
                             .text_sm()
-                            .text_color(hex(0xffffff))
+                            .text_color(hex(theme::WHITE))
                             .child(div().flex_none().max_w(relative(0.6)).truncate().font_weight(FontWeight::BOLD).child(self.host.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_xs().child(self.root.clone())),
                     )
-                    // 8px: the box's corner less its 2px border
-                    .child(div().rounded_b(px(8.)).bg(hex(0xffffff)).child(Textarea::new(&self.composer).appearance(false).p_2())),
+                    .child(div().rounded_b(theme::inner_radius(2.)).bg(hex(theme::WHITE)).child(Textarea::new(&self.composer).appearance(false).p_2())),
             )
             .child(
                 h_flex()
@@ -2786,7 +2774,7 @@ impl AgentPane {
                     .child(modes)
                     .child(models)
                     .child(div().flex_1())
-                    .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child("Enter to send · Shift+Enter for a new line"))
+                    .child(div().text_xs().text_color(hex(theme::CHROME)).child("Enter to send · Shift+Enter for a new line"))
                     .child(if busy {
                         Button::new("stop2").small().label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
                     } else {
@@ -2879,6 +2867,7 @@ impl Render for AgentPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_log();
         let rows = cx.processor(|this, ix, window, cx| this.log_row(ix, window, cx));
+        let log = self.log.clone();
         v_flex()
             .size_full()
             .relative()
@@ -2886,7 +2875,7 @@ impl Render for AgentPane {
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(alpha(theme::TEAL, 0.25)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_paths(paths.paths().to_vec(), window, cx)))
             .child(self.header(cx))
-            .child(div().id("agent-log").flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()))
+            .child(div().id("agent-log").relative().flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()).child(seam::scrolled(move |_| seam::list_scroll(&log))))
             .child(self.composer_view(cx))
             .when(self.menu_open, |d| d.child(motion::drop_in(self.sessions_menu(cx), "sessions-in")))
     }
@@ -2927,7 +2916,7 @@ async fn send_one(rpc: &Rpc, it: &crate::upload::Item) -> Result<(), String> {
 pub fn dot(state: State) -> AnyElement {
     let dot = |color| div().size(px(8.)).flex_none().rounded_full().bg(hex(color));
     match state {
-        State::Waiting => dot(WARNING).into_any_element(),
+        State::Waiting => dot(theme::WARNING).into_any_element(),
         State::Busy => motion::beating_dot(hex(theme::TEAL), px(8.)).into_any_element(),
         State::Idle => dot(theme::SIDEBAR).into_any_element(),
     }

@@ -5,6 +5,8 @@
 
 mod agent;
 mod connect;
+#[cfg(test)]
+mod design_tests;
 mod diffview;
 mod files;
 mod git;
@@ -13,6 +15,7 @@ mod inspect;
 mod motion;
 mod review;
 mod rpc;
+mod seam;
 mod servers;
 mod store;
 mod terminal;

@@ -525,14 +525,9 @@ struct Frame {
     sub: f32,
 }
 
-const BG: u32 = 0x272727;
-const FG: u32 = 0xe4e8eb;
+const BG: u32 = theme::TERMINAL;
+const FG: u32 = theme::CARD;
 
-/// Azule's ANSI colours: the 16 a shell's prompt and ls use.
-const ANSI: [u32; 16] = [
-    0x272727, 0xe0533f, 0x2f9e44, 0xd9a400, 0x3d8fd6, 0xb36bd6, 0x00a6a0, 0xc8cdd0, //
-    0x696969, 0xff7a66, 0x5cc46a, 0xf2c94c, 0x6fb0ec, 0xd29bf0, 0x2fd0c8, 0xffffff,
-];
 
 fn rgb(c: Rgb) -> Hsla {
     hex(((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32)
@@ -541,7 +536,7 @@ fn rgb(c: Rgb) -> Hsla {
 /// xterm's 256 colours past the first 16.
 fn indexed(i: u8) -> Hsla {
     match i {
-        0..=15 => hex(ANSI[i as usize]),
+        0..=15 => hex(theme::ANSI[i as usize]),
         16..=231 => {
             let i = i - 16;
             let v = |n: u8| if n == 0 { 0 } else { 55 + 40 * n as u32 };
@@ -567,11 +562,11 @@ fn color(c: Color, colors: &alacritty_terminal::term::color::Colors, fg: bool) -
                 NamedColor::Background => hex(BG),
                 NamedColor::Cursor => hex(theme::TEAL),
                 NamedColor::DimForeground => theme::alpha(FG, 0.66),
-                n if (n as usize) < 16 => hex(ANSI[n as usize]),
+                n if (n as usize) < 16 => hex(theme::ANSI[n as usize]),
                 // the dim ones: their normal colour, faded
                 n => {
                     let base = (n as usize).saturating_sub(NamedColor::DimBlack as usize) % 8;
-                    let mut c = hex(ANSI[base]);
+                    let mut c = hex(theme::ANSI[base]);
                     c.a = if fg { 0.66 } else { 1. };
                     c
                 }

@@ -9,6 +9,7 @@ use crate::icons;
 use crate::motion;
 use crate::upload;
 use crate::rpc::Rpc;
+use crate::seam;
 use crate::theme::{self, Corners as _, hex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -741,6 +742,7 @@ impl Render for FileTree {
             view: cx.entity(),
         };
         let empty_view = cx.entity().downgrade();
+        let scroll = self.scroll.clone();
         let list = uniform_list("files", count, move |range, _, _| range.map(|i| look.row(i, &rows[i])).collect()).track_scroll(&self.scroll).size_full().py_1();
         self.keys(div().debug_selector(|| "file-tree".into()).id("file-tree"), cx)
             .size_full()
@@ -753,6 +755,7 @@ impl Render for FileTree {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_files(String::new(), paths.paths().to_vec(), window, cx)))
             .children(self.upload.clone().map(|(label, frac)| upload_box(label, frac)))
             .child(list)
+            .child(seam::scrolled(move |_| -scroll.0.borrow().base_handle.offset().y))
             .context_menu(move |menu, _, cx| match empty_view.upgrade() {
                 Some(t) => t.update(cx, |t, cx| t.empty_menu(menu, cx)),
                 None => menu,
@@ -854,7 +857,7 @@ impl RowLook {
 
 /// Upload progress, over the bottom of the tree (painted after the list, on top of it).
 fn upload_box(label: String, frac: f32) -> impl IntoElement {
-    let bar = theme::meter("upload-bar", theme::alpha(0xffffff, 0.15), frac, hex(theme::TEAL)).w_full().h(px(4.));
+    let bar = theme::meter("upload-bar", theme::alpha(theme::WHITE, 0.15), frac, hex(theme::TEAL)).w_full().h(px(4.));
     deferred(
         v_flex()
             .absolute()
@@ -864,9 +867,8 @@ fn upload_box(label: String, frac: f32) -> impl IntoElement {
             .gap_1()
             .p_2()
             .bg(hex(theme::INK))
-            .round_lg()
+            .lift()
             .text_xs()
-            .shadow_lg()
             .child(div().truncate().child(label))
             .child(bar),
     )

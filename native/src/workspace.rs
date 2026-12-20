@@ -11,6 +11,7 @@ use crate::git::{GitEvent, GitPanel};
 use crate::inspect::{InspectEvent, InspectView};
 use crate::motion::{self, FLARE, OVERLAP, Stack, Strip, TabColors};
 use crate::rpc::Rpc;
+use crate::seam;
 use crate::terminal::TerminalView;
 use crate::theme::{self, Corners as _, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -959,7 +960,15 @@ impl Workspace {
         let front = self.active.and_then(|i| self.tabs.get(i));
         let key = front.map_or(0, |t| t.id);
         let ground = if front.is_some_and(|t| t.claude.is_none()) { theme::editor::BG } else { theme::PAGE };
-        div().size_full().bg(hex(ground)).child(motion::fade(div().size_full().child(self.pane(cx)), ("pane", key)))
+        // code scrolls under the tabs; what has a strip of its own sees to itself
+        let code = front.filter(|t| t.is_file()).map(|t| t.editor.clone());
+        div()
+            .debug_selector(|| "sheet".into())
+            .relative()
+            .size_full()
+            .bg(hex(ground))
+            .child(motion::fade(div().size_full().child(self.pane(cx)), ("pane", key)))
+            .children(code.map(|e| seam::scrolled(move |cx| -e.read(cx).scroll_offset().y)))
     }
 
     fn pane(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -983,7 +992,7 @@ impl Workspace {
     /// The explorer's two tabs, stacked like the files', over the one in front.
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.show_changes;
-        let colors = TabColors { pane: hex(theme::SIDEBAR), near: hex(0x525252), far: hex(theme::CHROME) };
+        let colors = TabColors { pane: hex(theme::SIDEBAR), near: hex(theme::SIDE_TAB), far: hex(theme::CHROME) };
         let tab = |id: &'static str, label: String, front: bool| {
             h_flex()
                 .id(id)
@@ -1003,16 +1012,21 @@ impl Workspace {
         let changes = tab("side-changes", changes, on).ml(px(-OVERLAP)).on_click(cx.listener(|this, _, _, cx| this.show_side(true, cx)));
         let panel = if on { self.git.clone().into_any_element() } else { self.tree.clone().into_any_element() };
         v_flex()
+            .debug_selector(|| "explorer".into())
+            .relative()
             .size_full()
             .bg(hex(theme::SIDEBAR))
             .child(div().flex_none().h(px(TAB_BAR_H)).pt(px(5.)).bg(hex(theme::CHROME)).child(Stack::new("side-stack", usize::from(on)).wide().tab(0, files).tab(1, changes)))
             .child(div().flex_1().min_h_0().child(motion::fade(div().size_full().child(panel), ("side-pane", u64::from(on)))))
+            .child(seam::shade(seam::From::Right))
     }
 
     fn terminal_box(&self, cx: &App) -> impl IntoElement {
         v_flex()
+            .debug_selector(|| "terminal".into())
+            .relative()
             .size_full()
-            .bg(hex(theme::INK))
+            .bg(hex(theme::TERMINAL))
             .child(
                 h_flex()
                     .h(px(34.))
@@ -1023,9 +1037,10 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hex(theme::PAGE))
                     .child("TERMINAL")
-                    .child(div().px_2().py(px(2.)).round_sm().bg(hex(crate::servers::color(&self.server, cx))).text_color(hex(0xffffff)).child(self.place())),
+                    .child(div().px_2().py(px(2.)).round_sm().bg(hex(crate::servers::color(&self.server, cx))).text_color(hex(theme::WHITE)).child(self.place())),
             )
             .child(div().flex_1().min_h_0().child(self.terminal.clone()))
+            .child(seam::shade(seam::From::Above))
     }
 
     /// The bottom bar for a day of work: where you are (host, branch, changes),
@@ -1040,23 +1055,24 @@ impl Workspace {
         });
         let host = self.place();
         h_flex()
+            .debug_selector(|| "footer".into())
             .h(px(26.))
             .px(px(6.))
             .gap_0p5()
-            .bg(hex(theme::INK))
+            .bg(hex(theme::FOOTER))
             .text_xs()
             .text_color(hex(theme::CARD))
             .child(
                 sb_item("sb-conn")
                     .px_2()
                     .bg(hex(crate::servers::color(&self.server, cx)))
-                    .text_color(hex(0xffffff))
+                    .text_color(hex(theme::WHITE))
                     .tooltip(tip(if self.lost { "Connection lost" } else { "Connected" }))
-                    .child(div().size(px(7.)).rounded_full().bg(if self.lost { hex(0xc22a1f) } else { hex(0xffffff) }))
+                    .child(div().size(px(7.)).rounded_full().bg(if self.lost { hex(theme::DANGER) } else { hex(theme::WHITE) }))
                     .child(if self.lost { format!("{host} (disconnected)") } else { host }),
             )
             .children(self.sb_git(cx))
-            .when(!self.message.is_empty(), |d| d.child(div().px_1p5().text_color(hex(0xfbd5d1)).truncate().child(self.message.clone())))
+            .when(!self.message.is_empty(), |d| d.child(div().px_1p5().text_color(hex(theme::DANGER_SOFT)).truncate().child(self.message.clone())))
             .child(div().flex_1())
             .children(pos.map(|p| sb_item("sb-pos").child(p)))
             .when_some(tab, |d, t| d.child(sb_item("sb-lang").child(pretty_language(t.language))))
@@ -1094,7 +1110,7 @@ impl Workspace {
         let text = [(waiting > 0).then(|| format!("{waiting} waiting for you")), (working > 0).then(|| format!("{working} working"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         Some(
             sb_button("sb-agents")
-                .when(waiting > 0, |d| d.text_color(hex(0xf2c94c)))
+                .when(waiting > 0, |d| d.text_color(hex(theme::WARNING_LIGHT)))
                 .child(crate::agent::dot(if waiting > 0 { State::Waiting } else { State::Busy }))
                 .child(text)
                 .on_click(cx.listener(|this, _, window, cx| this.show_wanting(window, cx))),
@@ -1129,10 +1145,10 @@ impl Workspace {
     fn sb_claude(&self, sum: &HostSummary, cx: &mut Context<Self>) -> impl IntoElement {
         let (text, t, color) = match &sum.claude {
             None => ("Claude …".to_string(), "Checking Claude Code on this host".to_string(), hex(theme::CARD)),
-            Some(ClaudeLine::NotInstalled) => ("Install Claude Code".into(), "Claude Code isn't installed on this host: open the Claude tab to install it".into(), hex(0xf2c94c)),
-            Some(ClaudeLine::LoggedOut) => ("Claude: log in".into(), "Claude Code isn't logged in on this host".into(), hex(0xf2c94c)),
+            Some(ClaudeLine::NotInstalled) => ("Install Claude Code".into(), "Claude Code isn't installed on this host: open the Claude tab to install it".into(), hex(theme::WARNING_LIGHT)),
+            Some(ClaudeLine::LoggedOut) => ("Claude: log in".into(), "Claude Code isn't logged in on this host".into(), hex(theme::WARNING_LIGHT)),
             Some(ClaudeLine::Ready(v, plan, true)) => (format!("Claude {v} · {plan}"), format!("Claude Code {v} on this host, using your {plan} subscription.\nClick to see your plan on claude.ai"), hex(theme::CARD)),
-            Some(ClaudeLine::Ready(v, plan, false)) => (format!("Claude {v} · {plan}"), "Claude Code here bills per token, not your subscription.\nClick to see billing in the Claude Console".into(), hex(0xff8a7a)),
+            Some(ClaudeLine::Ready(v, plan, false)) => (format!("Claude {v} · {plan}"), "Claude Code here bills per token, not your subscription.\nClick to see billing in the Claude Console".into(), hex(theme::DANGER_LIGHT)),
         };
         sb_button("sb-claude").tooltip(tip(t)).text_color(color).child(text).on_click(cx.listener(|this, _, window, cx| {
             // your plan on Anthropic's site when Claude is set up here; the setup card when it isn't
@@ -1148,7 +1164,7 @@ impl Workspace {
     fn usage_popover(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let sum = self.agent.pane.read(cx).host_summary();
         let foot = if !sum.usage_error.is_empty() {
-            div().text_color(hex(0xc22a1f)).child(sum.usage_error.clone())
+            div().text_color(hex(theme::DANGER)).child(sum.usage_error.clone())
         } else {
             div().text_color(hex(theme::CHROME)).child(match sum.usage_age {
                 None => "Checking…".to_string(),
@@ -1205,7 +1221,7 @@ fn sb_item(id: &'static str) -> Stateful<Div> {
 
 /// A status bar item you can click.
 fn sb_button(id: &'static str) -> Stateful<Div> {
-    sb_item(id).cursor_pointer().child(motion::glow(theme::alpha(0xffffff, 0.1), px(4.)))
+    sb_item(id).cursor_pointer().child(motion::glow(theme::alpha(theme::WHITE, 0.1), theme::RADIUS_SM))
 }
 
 /// A tooltip builder for the status bar.
@@ -1216,9 +1232,9 @@ fn tip(t: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView 
 
 fn level_color(pct: u32) -> Hsla {
     if pct >= 95 {
-        hex(0xe0533f)
+        hex(theme::DANGER_FILL)
     } else if pct >= 80 {
-        hex(0xf2c94c)
+        hex(theme::WARNING_LIGHT)
     } else {
         hex(theme::TEAL)
     }
@@ -1226,11 +1242,11 @@ fn level_color(pct: u32) -> Hsla {
 
 /// A small meter for the status bar.
 fn usage_bar(pct: u32) -> Div {
-    theme::meter("meter", theme::alpha(0xffffff, 0.2), pct.max(2) as f32 / 100., level_color(pct)).w(px(40.)).h(px(5.))
+    theme::meter("meter", theme::alpha(theme::WHITE, 0.2), pct.max(2) as f32 / 100., level_color(pct)).w(px(40.)).h(px(5.))
 }
 
 fn usage_bar_wide(label: &str, pct: u32) -> Div {
-    theme::meter(ElementId::Name(format!("meter-{label}").into()), theme::alpha(0x000000, 0.12), pct.max(2) as f32 / 100., level_color(pct)).w_full().h(px(6.))
+    theme::meter(ElementId::Name(format!("meter-{label}").into()), theme::alpha(theme::BLACK, 0.12), pct.max(2) as f32 / 100., level_color(pct)).w_full().h(px(6.))
 }
 
 /// "Current week (all models)" -> "Week", as the status bar has little room.
@@ -1264,7 +1280,7 @@ pub(crate) fn bar_button(id: &'static str, icon: IconName, tip: &'static str) ->
         .round()
         .cursor_pointer()
         .text_color(hex(theme::CARD))
-        .child(motion::glow(theme::alpha(0xffffff, 0.12), theme::RADIUS))
+        .child(motion::glow(theme::alpha(theme::WHITE, 0.12), theme::RADIUS))
         .child(gpui_kit::component::Icon::new(icon).size(px(15.)))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
 }
@@ -1277,9 +1293,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // the server's colour under the top bar and over the footer
-        let color = hex(crate::servers::color(&self.server, cx));
-        let rule = |h: f32| div().flex_none().w_full().h(px(h)).bg(color);
+        let color = crate::servers::color(&self.server, cx);
         v_flex()
             .id("workspace")
             .key_context(CONTEXT)
@@ -1293,21 +1307,22 @@ impl Render for Workspace {
             .size_full()
             .bg(hex(theme::PAGE))
             .child(self.top_bar(cx))
-            .child(rule(4.))
+            .child(seam::accent(color).debug_selector(|| "accent-top".into()))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
+                        .with_handle_appearance(seam::handle(color))
                         .child(resizable_panel().size(px(250.)).size_range(px(160.)..px(600.)).child(self.sidebar(cx)))
                         .child(resizable_panel().child(
                             v_resizable("center-split")
+                                .with_handle_appearance(seam::handle(color))
                                 // the terminal never takes the room Claude's messages and message box need
                                 .child(resizable_panel().size_range(px(300.)..Pixels::MAX).child(v_flex().size_full().child(self.tab_bar(cx)).child(div().flex_1().min_h_0().child(self.editor_area(cx)))))
                                 .child(resizable_panel().size(px(240.)).size_range(px(60.)..Pixels::MAX).visible(self.terminal_open).child(self.terminal_box(cx))),
                         )),
                 ),
             )
-            // keeps the footer apart from the terminal, which is as dark
-            .child(rule(2.))
+            .child(seam::accent(color).debug_selector(|| "accent-bottom".into()))
             .child(self.status_bar(cx))
             .when(self.usage_open, |d| d.child(motion::rise(self.usage_popover(cx), "usage-in")))
             .when(self.lost, |d| {

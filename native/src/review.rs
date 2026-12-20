@@ -1,6 +1,7 @@
 //! Reviewing an edit Claude asks to make, as the VS Code extension does: the
 //! change as a diff, and Claude's version open to change before you accept it.
 
+use crate::seam;
 use crate::theme::{self, Corners as _, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
@@ -131,26 +132,18 @@ impl Render for ReviewView {
                 .cursor_pointer()
                 .border_1()
                 .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
-                .bg(if on { hex(theme::TEAL) } else { hex(0xffffff) })
-                .text_color(if on { hex(0xffffff) } else { hex(theme::CHROME) })
+                .bg(if on { hex(theme::TEAL) } else { hex(theme::WHITE) })
+                .text_color(if on { hex(theme::WHITE) } else { hex(theme::CHROME) })
                 .child(label)
         };
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .h(px(40.))
-                    .flex_none()
-                    .px_3()
-                    .gap_3()
-                    .bg(hex(0xfbe7b8))
-                    .border_b_1()
-                    .border_color(hex(0xb06d00))
-                    .text_sm()
+                seam::strip(theme::WARNING_SOFT)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Claude wants to change"))
                     .child(div().font_family(cx.theme_mono()).truncate().child(self.path.clone()))
                     .child(div().text_xs().text_color(hex(theme::TEAL_STRONG)).child(format!("+{add}")))
-                    .child(div().text_xs().text_color(hex(0xc22a1f)).child(format!("−{del}")))
+                    .child(div().text_xs().text_color(hex(theme::DANGER)).child(format!("−{del}")))
                     .when(mine, |d| d.child(div().text_xs().italic().text_color(hex(theme::CHROME)).child("with your changes")))
                     .child(div().flex_1())
                     .child(

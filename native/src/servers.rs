@@ -104,7 +104,7 @@ pub fn watch<T: 'static>(cx: &mut gpui_kit::Context<T>) -> gpui_kit::Subscriptio
 pub fn button(id: &'static str, label: impl Into<SharedString>, color: u32, cx: &App) -> Button {
     let mut darker = hex(color);
     darker.l *= 0.85;
-    let v = ButtonCustomVariant::new(cx).color(hex(color)).foreground(hex(0xffffff)).hover(darker).active(darker);
+    let v = ButtonCustomVariant::new(cx).color(hex(color)).foreground(hex(crate::theme::WHITE)).hover(darker).active(darker);
     Button::new(id).custom(v).bg(hex(color)).label(label)
 }
 

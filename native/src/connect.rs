@@ -5,6 +5,7 @@
 
 use crate::motion;
 use crate::rpc::Rpc;
+use crate::seam;
 use crate::store::{self, Mode, Recent, Store};
 use crate::theme::{self, Corners as _, alpha, hex};
 use crate::workspace::Carried;
@@ -515,7 +516,7 @@ impl ConnectView {
             .mt_1()
             .max_h(px(220.))
             .overflow_y_scroll()
-            .bg(hex(0xffffff))
+            .bg(hex(theme::WHITE))
             .child(
                 h_flex()
                     .id("use-dir")
@@ -561,7 +562,7 @@ impl ConnectView {
                 .round_lg()
                 .border_1()
                 .border_color(hex(theme::TEAL))
-                .bg(hex(0xffffff))
+                .bg(hex(theme::WHITE))
                 .child(
                     h_flex()
                         .gap_2()
@@ -726,8 +727,7 @@ impl Render for ConnectView {
             .gap_4()
             .p(px(28.))
             .bg(hex(theme::CARD))
-            .rounded(px(16.))
-            .shadow_lg()
+            .lift()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Connect"))
             .child(div().text_sm().text_color(hex(theme::CHROME)).child("Claude Code, a file tree and an editor, on any machine you can SSH to."))
             .child(h_flex().gap(px(22.)).items_start().child(self.hosts_panel(cx)).child(self.form(window, cx)));
@@ -742,14 +742,12 @@ impl Render for ConnectView {
 impl ConnectView {
     /// Hosts on the left: filter, This computer, ~/.ssh/config's hosts and their folders.
     fn hosts_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let head = v_flex()
+        let head = seam::hairline(v_flex())
             .gap_2()
             .p_2()
-            .border_b_1()
-            .border_color(hex(theme::PAGE))
             .child(h_flex().justify_between().child(field_label("Hosts")).child(gear("main", None, cx)))
             .child(Input::new(&self.filter).small());
-        v_flex().w(px(330.)).flex_none().h(px(440.)).round_lg().border_1().border_color(alpha(theme::SIDEBAR, 0.5)).bg(hex(0xffffff)).child(head).child(self.host_list(cx))
+        v_flex().w(px(330.)).flex_none().h(px(440.)).round_lg().border_1().border_color(alpha(theme::SIDEBAR, 0.5)).bg(hex(theme::WHITE)).child(head).child(self.host_list(cx))
     }
 
     /// The form on the right: host, folder (with suggestions), Connect, progress, prompts, errors.
@@ -771,7 +769,7 @@ impl ConnectView {
             .child(connect)
             .when(!self.status.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(self.status.clone())))
             .children(self.prompt_panel(cx))
-            .when(!self.error.is_empty(), |d| d.child(div().id("connect-error").max_h(px(180.)).overflow_y_scroll().text_sm().text_color(hex(0xc22a1f)).child(self.error.clone())))
+            .when(!self.error.is_empty(), |d| d.child(div().id("connect-error").max_h(px(180.)).overflow_y_scroll().text_sm().text_color(hex(theme::DANGER)).child(self.error.clone())))
     }
 }
 
