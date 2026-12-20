@@ -811,7 +811,7 @@ impl RowLook {
             (RowKind::Entry(e), Some((under, t))) if e.path.starts_with(under.as_str()) => *t,
             _ => 1.,
         };
-        let base = h_flex().id(id).w_full().h(px(24.)).gap_1p5().pl(pad).pr_2().round().text_sm();
+        let base = h_flex().id(id).w_full().h(ROW_H).gap_2().pl(pad).pr_2().round().text_sm();
         let row = match &row.kind {
             RowKind::Ghost { folder } => {
                 let input = self.editing.as_ref().map(|(_, i)| i.clone());
@@ -854,6 +854,9 @@ impl RowLook {
             .into_any_element()
     }
 }
+
+/// A file's row, with some air around the name.
+const ROW_H: Pixels = px(28.);
 
 /// Upload progress, over the bottom of the tree (painted after the list, on top of it).
 fn upload_box(label: String, frac: f32) -> impl IntoElement {

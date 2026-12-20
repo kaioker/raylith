@@ -999,6 +999,7 @@ impl Workspace {
                 .debug_selector(|| id.into())
                 .flex_1()
                 .h_full()
+                .pt(px(5.)) // the names in line with the main tabs', which start lower
                 .justify_center()
                 .text_sm()
                 .cursor_pointer()
@@ -1016,7 +1017,7 @@ impl Workspace {
             .relative()
             .size_full()
             .bg(hex(theme::SIDEBAR))
-            .child(div().flex_none().h(px(TAB_BAR_H)).pt(px(5.)).bg(hex(theme::CHROME)).child(Stack::new("side-stack", usize::from(on)).wide().tab(0, files).tab(1, changes)))
+            .child(div().flex_none().h(px(TAB_BAR_H)).bg(hex(theme::CHROME)).child(Stack::new("side-stack", usize::from(on)).wide().tab(0, files).tab(1, changes)))
             .child(div().flex_1().min_h_0().child(motion::fade(div().size_full().child(panel), ("side-pane", u64::from(on)))))
     }
 
