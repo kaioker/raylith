@@ -5,7 +5,7 @@
 
 use crate::rpc::Rpc;
 use crate::store::{self, Mode, Recent, Store};
-use crate::theme::{self, hex};
+use crate::theme::{self, Corners as _, alpha, hex};
 use crate::{PromptMsg, Prompts};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -491,27 +491,23 @@ impl ConnectView {
         if rows.is_empty() {
             rows.push(div().p_3().text_color(hex(theme::CHROME)).child("No matching hosts.").into_any_element());
         }
-        div().id("hosts").flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element()
+        div().id("hosts").flex_1().min_h_0().p_1().overflow_y_scroll().children(rows).into_any_element()
     }
 
     fn suggestion_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let base = if self.suggest_base.is_empty() { "~/".to_string() } else { self.suggest_base.clone() };
-        let mut list = v_flex()
-            .id("suggest")
+        let mut list = theme::menu(v_flex().id("suggest"))
+            .mt_1()
             .max_h(px(220.))
             .overflow_y_scroll()
             .bg(hex(0xffffff))
-            .border_1()
-            .border_color(hex(theme::TEAL))
-            .border_t_0()
             .child(
                 h_flex()
                     .id("use-dir")
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .border_b_1()
-                    .border_color(hex(theme::PAGE))
+                    .round()
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.2)))
                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("USE THIS DIRECTORY"))
@@ -523,6 +519,7 @@ impl ConnectView {
             list = list.child(
                 div()
                     .id(("dir", i))
+                    .round()
                     .px_2()
                     .py_0p5()
                     .text_sm()
@@ -545,6 +542,7 @@ impl ConnectView {
             v_flex()
                 .gap_2()
                 .p_3()
+                .round_lg()
                 .border_1()
                 .border_color(hex(theme::TEAL))
                 .bg(hex(0xffffff))
@@ -583,18 +581,19 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, selected: bool,
         .debug_selector(|| selector.clone())
         .id(SharedString::from(selector.clone()))
         .w_full()
-        .pl(px(26.))
+        .pl(px(22.))
         .pr_2()
         .py_1()
+        .round()
         .cursor_pointer()
-        .when(selected, |d| d.bg(theme::alpha(theme::TEAL, 0.10)).border_1().border_color(hex(theme::TEAL)))
-        .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.20)))
+        .when(selected, |d| d.bg(theme::alpha(theme::TEAL, 0.25)))
+        .hover(move |s| s.bg(theme::alpha(theme::TEAL, if selected { 0.32 } else { 0.15 })))
         .child(
             h_flex()
                 .gap_2()
                 .child(div().flex_1().min_w_0().truncate().text_sm().child(label.to_string()))
                 // the color its windows have, once you've connected
-                .children(crate::servers::known(if matches!(mode, Mode::Local) { "" } else { alias }, cx).map(|c| div().flex_none().size(px(12.)).bg(hex(c)))),
+                .children(crate::servers::known(if matches!(mode, Mode::Local) { "" } else { alias }, cx).map(|c| div().flex_none().size(px(12.)).rounded_full().bg(hex(c)))),
         )
         .when(!detail.is_empty(), |d| d.child(div().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(detail.to_string())))
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -619,9 +618,10 @@ fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
         .debug_selector(|| selector.clone())
         .id(SharedString::from(selector.clone()))
         .w_full()
-        .pl(px(40.))
+        .pl(px(36.))
         .pr_2()
         .py_0p5()
+        .round()
         .cursor_pointer()
         .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.20)))
         .child(
@@ -711,7 +711,8 @@ impl Render for ConnectView {
             .gap_4()
             .p(px(28.))
             .bg(hex(theme::CARD))
-            .shadow_md()
+            .rounded(px(16.))
+            .shadow_lg()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Connect"))
             .child(div().text_sm().text_color(hex(theme::CHROME)).child("Claude Code, a file tree and an editor, on any machine you can SSH to."))
             .child(h_flex().gap(px(22.)).items_start().child(self.hosts_panel(cx)).child(self.form(window, cx)));
@@ -733,7 +734,7 @@ impl ConnectView {
             .border_color(hex(theme::PAGE))
             .child(h_flex().justify_between().child(field_label("Hosts")).child(gear("main", None, cx)))
             .child(Input::new(&self.filter).small());
-        v_flex().w(px(330.)).flex_none().h(px(440.)).border_1().border_color(hex(theme::SIDEBAR)).bg(hex(0xffffff)).child(head).child(self.host_list(cx))
+        v_flex().w(px(330.)).flex_none().h(px(440.)).round_lg().border_1().border_color(alpha(theme::SIDEBAR, 0.5)).bg(hex(0xffffff)).child(head).child(self.host_list(cx))
     }
 
     /// The form on the right: host, folder (with suggestions), Connect, progress, prompts, errors.

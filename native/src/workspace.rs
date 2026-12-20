@@ -11,7 +11,7 @@ use crate::git::{GitEvent, GitPanel};
 use crate::inspect::{InspectEvent, InspectView};
 use crate::rpc::Rpc;
 use crate::terminal::TerminalView;
-use crate::theme::{self, hex};
+use crate::theme::{self, Corners as _, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, TabSize};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -897,13 +897,13 @@ impl Workspace {
                 .pr(px(14.))
                 .text_color(hex(theme::CARD))
                 .child(h_flex().gap(px(10.)).child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor")).child(div().text_xs().opacity(0.55).child(crate::VERSION)))
-                // which server this window is on, in its color, the full height of the bar
+                // which server this window is on, in its color
                 .child(
                     crate::servers::button("server", crate::servers::short(&place), color, cx)
                         .debug_selector(|| "server".into())
                         .flex_none()
-                        .h(px(48.))
-                        .px(px(16.))
+                        .h(px(32.))
+                        .px(px(14.))
                         .text_base()
                         .font_weight(FontWeight::BOLD)
                         .tooltip("The server this window is on. Click to change its color.")
@@ -927,7 +927,10 @@ impl Workspace {
         let mut bar = h_flex()
             .on_children_prepainted(move |bounds, _, _| *widths.borrow_mut() = bounds.iter().map(|b| b.size.width).collect())
             .id("tabs")
-            .h(px(35.))
+            .h(px(36.))
+            .px(px(6.))
+            .pt(px(5.))
+            .gap(px(3.))
             .w_full()
             .flex_none()
             .bg(hex(theme::PAGE))
@@ -965,10 +968,7 @@ impl Workspace {
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .border_r_1()
-            .border_color(hex(theme::PAGE))
-            .bg(if self.claude_active { hex(theme::CARD) } else { hex(0xd5dade) })
-            .when(self.claude_active, |d| d.border_t_2().border_color(hex(theme::TEAL)))
+            .map(|d| tab_shape(d, self.claude_active, theme::CARD))
             .child(gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::TEAL_STRONG)))
             .child(self.claude_label(cx))
             .when(state != State::Idle, |d| d.child(crate::agent::dot(state)))
@@ -1004,10 +1004,7 @@ impl Workspace {
             .pr_1()
             .text_sm()
             .cursor_pointer()
-            .border_r_1()
-            .border_color(hex(theme::PAGE))
-            .bg(if active { hex(theme::editor::BG) } else { hex(0xd5dade) })
-            .when(active, |d| d.border_t_2().border_color(hex(theme::TEAL)))
+            .map(|d| tab_shape(d, active, theme::editor::BG))
             .when(t.review.is_some(), |d| d.text_color(hex(0x8a5500)))
             .when(t.dirty, |d| d.italic())
             .when_some(frozen, |d, w| d.w(w).overflow_hidden())
@@ -1021,6 +1018,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .round_sm()
                     .text_color(hex(theme::CHROME))
                     .hover(|s| s.bg(theme::alpha(0x000000, 0.08)))
                     .child(if t.dirty { "●" } else { "×" })
@@ -1096,6 +1094,7 @@ impl Workspace {
             Some(OpenFile { diff: Some(view), .. }) => view.clone().into_any_element(),
             Some(t) => Editor::new(&t.editor)
                 .bordered(false)
+                .rounded_none() // it fills its pane
                 .p_0()
                 .h(relative(1.))
                 .font_family(cx.theme().mono_font_family.clone())
@@ -1119,7 +1118,8 @@ impl Workspace {
             div()
                 .id(id)
                 .flex_1()
-                .h(px(30.))
+                .h(px(26.))
+                .round()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1136,6 +1136,8 @@ impl Workspace {
             .child(
                 h_flex()
                     .flex_none()
+                    .p(px(5.))
+                    .gap_1()
                     .bg(hex(theme::CHROME))
                     .child(tab("side-files", "Files".into(), !self.show_changes).on_click(cx.listener(|this, _, _, cx| this.show_side(false, cx))))
                     .child(tab("side-changes", if n > 0 { format!("Changes ({n})") } else { "Changes".into() }, self.show_changes).on_click(cx.listener(|this, _, _, cx| this.show_side(true, cx)))),
@@ -1157,7 +1159,7 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hex(theme::PAGE))
                     .child("TERMINAL")
-                    .child(div().px_2().py(px(2.)).bg(hex(crate::servers::color(&self.server, cx))).text_color(hex(0xffffff)).child(self.place())),
+                    .child(div().px_2().py(px(2.)).round_sm().bg(hex(crate::servers::color(&self.server, cx))).text_color(hex(0xffffff)).child(self.place())),
             )
             .child(div().flex_1().min_h_0().child(self.terminal.clone()))
     }
@@ -1174,14 +1176,15 @@ impl Workspace {
         });
         let host = self.place();
         h_flex()
-            .h(px(24.))
-            .pr_1()
+            .h(px(26.))
+            .px(px(6.))
+            .gap_0p5()
             .bg(hex(theme::INK))
             .text_xs()
             .text_color(hex(theme::CARD))
             .child(
                 sb_item("sb-conn")
-                    .px_3()
+                    .px_2()
                     .bg(hex(crate::servers::color(&self.server, cx)))
                     .text_color(hex(0xffffff))
                     .tooltip(tip(if self.lost { "Connection lost" } else { "Connected" }))
@@ -1289,21 +1292,16 @@ impl Workspace {
                 Some(m) => format!("Updated {m} min ago"),
             })
         };
-        v_flex()
+        theme::menu(v_flex().id("usage-pop"))
             .debug_selector(|| "usage-pop".into())
-            .id("usage-pop")
             .absolute()
             .bottom(px(28.))
             .right(px(8.))
             .w(px(300.))
             .p_3()
             .gap_2()
-            .bg(hex(theme::CARD))
             .text_color(hex(theme::INK))
             .text_sm()
-            .border_1()
-            .border_color(hex(theme::CHROME))
-            .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.usage_open = false;
                 cx.notify();
@@ -1338,7 +1336,7 @@ fn menu_item(v: &WeakEntity<Workspace>, label: &str, f: impl Fn(&mut Workspace, 
 
 /// A status bar item.
 fn sb_item(id: &'static str) -> Stateful<Div> {
-    h_flex().debug_selector(|| id.to_string()).id(id).gap_1().px_1p5().h_full().items_center()
+    h_flex().debug_selector(|| id.to_string()).id(id).gap_1().px_1p5().h(px(20.)).round_sm().items_center()
 }
 
 /// A status bar item you can click.
@@ -1364,12 +1362,11 @@ fn level_color(pct: u32) -> Hsla {
 
 /// A small meter for the status bar.
 fn usage_bar(pct: u32) -> Div {
-    let w = 40. * (pct.clamp(2, 100) as f32 / 100.);
-    div().w(px(40.)).h(px(5.)).bg(theme::alpha(0xffffff, 0.2)).child(div().h_full().w(px(w)).bg(level_color(pct)))
+    theme::meter(theme::alpha(0xffffff, 0.2), pct.max(2) as f32 / 100., level_color(pct)).w(px(40.)).h(px(5.))
 }
 
 fn usage_bar_wide(pct: u32) -> Div {
-    div().w_full().h(px(6.)).bg(theme::alpha(0x000000, 0.12)).child(div().h_full().w(relative(pct.clamp(2, 100) as f32 / 100.)).bg(level_color(pct)))
+    theme::meter(theme::alpha(0x000000, 0.12), pct.max(2) as f32 / 100., level_color(pct)).w_full().h(px(6.))
 }
 
 /// "Current week (all models)" -> "Week", as the status bar has little room.
@@ -1385,6 +1382,11 @@ fn short_window(label: &str) -> String {
 }
 
 
+/// A tab standing on its pane: the active one has the pane's colour, so the two join up.
+fn tab_shape(d: Stateful<Div>, active: bool, pane: u32) -> Stateful<Div> {
+    d.rounded_t(px(8.)).bg(if active { hex(pane) } else { theme::alpha(theme::CARD, 0.4) }).when(!active, |d| d.hover(|s| s.bg(theme::alpha(theme::CARD, 0.7))))
+}
+
 /// The tab's name: the file's, or "Untitled-1" for a new document.
 fn tab_name(t: &OpenFile) -> String {
     t.untitled.clone().unwrap_or_else(|| t.path.rsplit('/').next().unwrap_or(&t.path).to_string())
@@ -1398,7 +1400,7 @@ pub(crate) fn bar_button(id: &'static str, icon: IconName, tip: &'static str) ->
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(3.))
+        .round()
         .cursor_pointer()
         .text_color(hex(theme::CARD))
         .hover(|s| s.bg(theme::alpha(0xffffff, 0.12)))

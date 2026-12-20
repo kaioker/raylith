@@ -115,7 +115,7 @@ pub fn color_menu(server: String, place: String, menu: PopupMenu, cx: &App) -> P
     for (name, c) in COLORS {
         let server = server.clone();
         menu = menu.item(
-            PopupMenuItem::element(move |_, _| h_flex().gap_2().child(div().size(px(14.)).bg(hex(c))).child(name))
+            PopupMenuItem::element(move |_, _| h_flex().gap_2().child(div().size(px(14.)).rounded_full().bg(hex(c))).child(name))
                 .accessibility_label(name)
                 .checked(c == now)
                 .on_click(move |_, _, cx| set(&server, name, cx)),

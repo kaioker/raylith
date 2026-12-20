@@ -8,7 +8,7 @@
 use crate::icons;
 use crate::upload;
 use crate::rpc::Rpc;
-use crate::theme::{self, hex};
+use crate::theme::{self, Corners as _, hex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -731,7 +731,7 @@ impl Render for FileTree {
             view: cx.entity(),
         };
         let empty_view = cx.entity().downgrade();
-        let list = uniform_list("files", count, move |range, _, _| range.map(|i| look.row(i, &rows[i])).collect()).track_scroll(&self.scroll).size_full();
+        let list = uniform_list("files", count, move |range, _, _| range.map(|i| look.row(i, &rows[i])).collect()).track_scroll(&self.scroll).size_full().py_1();
         self.keys(div().debug_selector(|| "file-tree".into()).id("file-tree"), cx)
             .size_full()
             .relative()
@@ -786,9 +786,9 @@ struct RowLook {
 
 impl RowLook {
     fn row(&self, i: usize, row: &Row) -> AnyElement {
-        let pad = px(8. + 12. * row.depth as f32);
-        let base = h_flex().id(("row", i)).w_full().h(px(24.)).gap_1p5().pl(pad).pr_2().text_sm();
-        match &row.kind {
+        let pad = px(4. + 12. * row.depth as f32);
+        let base = h_flex().id(("row", i)).w_full().h(px(24.)).gap_1p5().pl(pad).pr_2().round().text_sm();
+        let row = match &row.kind {
             RowKind::Ghost { folder } => {
                 let input = self.editing.as_ref().map(|(_, i)| i.clone());
                 base.child(if *folder { icons::folder_icon(false) } else { icons::file_icon("") })
@@ -796,7 +796,8 @@ impl RowLook {
                     .into_any_element()
             }
             RowKind::Entry(e) => self.entry(base, e),
-        }
+        };
+        div().w_full().px_1().child(row).into_any_element()
     }
 
     /// A file or folder: click, right-click, drop onto it (a folder, or a file's folder).
@@ -810,13 +811,13 @@ impl RowLook {
         let (click, menu_entry) = (e.clone(), e.clone());
         base.when(e.dir, |d| d.font_weight(FontWeight::MEDIUM))
             .cursor_pointer()
-            .when(e.dir, |d| d.drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::alpha(theme::TEAL, 0.5)).border_1().border_color(hex(theme::TEAL))))
+            .when(e.dir, |d| d.drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::alpha(theme::TEAL, 0.7))))
             .on_drop(move |paths: &ExternalPaths, window, cx| {
                 let (dir, paths) = (drop_dir.clone(), paths.paths().to_vec());
                 v3.update(cx, |t, cx| t.drop_files(dir, paths, window, cx));
             })
-            .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.35)))
-            .when(is_sel, |d| d.bg(theme::alpha(theme::TEAL, 0.32)).border_1().border_color(hex(theme::TEAL)))
+            .hover(move |s| s.bg(theme::alpha(theme::TEAL, if is_sel { 0.75 } else { 0.35 })))
+            .when(is_sel, |d| d.bg(theme::alpha(theme::TEAL, 0.65)))
             .child(icon)
             .map(|d| match renaming {
                 Some(input) => d.child(name_box(&input, self.view.clone())),
@@ -833,7 +834,7 @@ impl RowLook {
 
 /// Upload progress, over the bottom of the tree (painted after the list, on top of it).
 fn upload_box(label: String, frac: f32) -> impl IntoElement {
-    let bar = div().w_full().h(px(4.)).bg(theme::alpha(0xffffff, 0.15)).child(div().h_full().w(relative(frac.clamp(0., 1.))).bg(hex(theme::TEAL)));
+    let bar = theme::meter(theme::alpha(0xffffff, 0.15), frac, hex(theme::TEAL)).w_full().h(px(4.));
     deferred(
         v_flex()
             .absolute()
@@ -843,6 +844,7 @@ fn upload_box(label: String, frac: f32) -> impl IntoElement {
             .gap_1()
             .p_2()
             .bg(hex(theme::INK))
+            .round_lg()
             .text_xs()
             .shadow_lg()
             .child(div().truncate().child(label))

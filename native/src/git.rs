@@ -3,7 +3,7 @@
 //! branch's commits as a graph (click one for its files).
 
 use crate::rpc::Rpc;
-use crate::theme::{self, alpha, hex};
+use crate::theme::{self, Corners as _, alpha, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -272,7 +272,7 @@ fn status_badge(s: &str) -> Div {
         "D" => ("D", hex(DANGER_SOFT), hex(DANGER)),
         _ => ("R", hex(0x272727), hex(INK)),
     };
-    div().flex_none().w(px(16.)).h(px(16.)).flex().items_center().justify_center().text_xs().font_weight(FontWeight::BOLD).bg(bg).text_color(fg).child(letter)
+    div().flex_none().w(px(16.)).h(px(16.)).round_sm().flex().items_center().justify_center().text_xs().font_weight(FontWeight::BOLD).bg(bg).text_color(fg).child(letter)
 }
 
 fn split_path(p: &str) -> (String, String) {
@@ -289,6 +289,7 @@ fn file_row(id: impl Into<ElementId>, status: &str, path: &str, tip: String) -> 
         .gap_2()
         .px(px(6.))
         .py(px(3.))
+        .round()
         .text_sm()
         .cursor_pointer()
         .hover(|s| s.bg(alpha(theme::TEAL, 0.35)))
@@ -310,7 +311,7 @@ fn ref_badge(r: &str) -> Div {
     } else {
         (r.to_string(), alpha(theme::TEAL, 0.35), hex(INK), false)
     };
-    div().flex_none().max_w(px(110.)).truncate().px(px(5.)).text_size(px(10.5)).line_height(px(16.)).bg(bg).text_color(fg).when(outline, |d| d.border_1().border_color(alpha(theme::TEAL, 0.35))).child(label)
+    div().flex_none().max_w(px(110.)).truncate().px(px(5.)).round_sm().text_size(px(10.5)).line_height(px(16.)).bg(bg).text_color(fg).when(outline, |d| d.border_1().border_color(alpha(theme::TEAL, 0.35))).child(label)
 }
 
 /// Paints one row of the graph.
@@ -699,7 +700,7 @@ impl GitPanel {
             .child(gh_title("Needs the GitHub CLI"))
             .child(gh_note("Publishing uses GitHub's own command-line tool (gh) on this host, signed in to your account."))
             .child(h_flex().gap(px(6.)).child(action).child(self.gh_cancel(cx)))
-            .when(!cmd.is_empty(), |d| d.child(div().px_2().py_1().bg(hex(0x272727)).font_family(theme::mono(cx)).text_xs().child(cmd)))
+            .when(!cmd.is_empty(), |d| d.child(div().px_2().py_1().round().bg(hex(0x272727)).font_family(theme::mono(cx)).text_xs().child(cmd)))
             .children(self.gh_err())
             .into_any_element()
     }
@@ -824,7 +825,7 @@ impl GitPanel {
             return empty("No commits yet. Once there are some, every branch shows here as a graph.".into());
         }
         let lanes = self.rows.iter().map(|r| r.before.len().max(r.after.len()).max(r.col + 1)).max().unwrap_or(1).clamp(1, MAX_LANES);
-        let mut list = v_flex().mx(px(-8.));
+        let mut list = v_flex().mx(px(-4.));
         for (k, r) in self.rows.iter().enumerate() {
             let c = &r.c;
             let is_head = c.hash == log.head;
@@ -836,10 +837,12 @@ impl GitPanel {
                     .id(("commit", k))
                     .h(px(ROW_H))
                     .pr_2()
+                    .round()
                     .text_sm()
                     .cursor_pointer()
-                    .hover(|st| st.bg(alpha(theme::TEAL, 0.35)))
-                    .when(selected, |d| d.bg(alpha(theme::TEAL, 0.35)).border_1().border_color(hex(theme::TEAL)))
+                    // dark, not teal: the graph's first lane and the branch badges are teal
+                    .hover(move |st| st.bg(alpha(theme::INK, if selected { 0.6 } else { 0.25 })))
+                    .when(selected, |d| d.bg(alpha(theme::INK, 0.5)))
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .child(graph(r, lanes, is_head))
                     .child(
@@ -866,7 +869,7 @@ impl GitPanel {
 
     fn detail_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hash = self.selected.clone()?;
-        let pane = v_flex().flex_none().max_h(px(320.)).px(px(10.)).pt(px(10.)).pb_2().border_t_1().border_color(alpha(theme::TEAL, 0.35)).bg(hex(SURFACE)).text_sm();
+        let pane = v_flex().flex_none().max_h(px(320.)).px(px(10.)).pt(px(10.)).pb_2().rounded_t(px(10.)).bg(hex(SURFACE)).text_sm();
         let d = match &self.detail {
             None => return Some(pane.child(div().text_xs().text_color(hex(INK_DIM)).child("Loading…")).into_any_element()),
             Some(Err(e)) => return Some(pane.child(div().text_xs().text_color(hex(INK_DIM)).child(e.clone())).into_any_element()),
@@ -898,6 +901,7 @@ impl GitPanel {
                             div()
                                 .id("hist-hash")
                                 .px(px(5.))
+                                .round_sm()
                                 .bg(alpha(theme::TEAL, 0.35))
                                 .text_color(hex(INK))
                                 .font_family(theme::mono(cx))
@@ -957,7 +961,7 @@ fn gh_icon() -> gpui_kit::component::Icon {
 }
 
 fn gh_card() -> Div {
-    v_flex().gap_2().mb_2().px_3().py(px(10.)).bg(hex(SURFACE)).border_l_3().border_color(hex(theme::TEAL)).text_sm()
+    theme::card(alpha(theme::TEAL, 0.6)).bg(hex(SURFACE)).gap_2().mb_2().px_3().py(px(10.)).text_sm()
 }
 
 fn gh_title(t: &'static str) -> Div {
@@ -979,6 +983,7 @@ fn gh_link(s: &GhState) -> AnyElement {
         .py(px(6.))
         .mb_2()
         .text_sm()
+        .round()
         .bg(hex(SURFACE))
         .cursor_pointer()
         .hover(|st| st.bg(alpha(theme::TEAL, 0.35)))

@@ -1,7 +1,7 @@
 //! Reviewing an edit Claude asks to make, as the VS Code extension does: the
 //! change as a diff, and Claude's version open to change before you accept it.
 
-use crate::theme::{self, hex};
+use crate::theme::{self, Corners as _, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, TabSize};
@@ -126,6 +126,7 @@ impl Render for ReviewView {
                 .id(id)
                 .px_2()
                 .py_0p5()
+                .round()
                 .text_xs()
                 .cursor_pointer()
                 .border_1()
@@ -154,7 +155,7 @@ impl Render for ReviewView {
                     .child(div().flex_1())
                     .child(
                         h_flex()
-                            .gap_0p5()
+                            .gap_1()
                             .child(tab("rv-diff", "Diff", !self.editing).on_click(cx.listener(|this, _, _, cx| {
                                 this.editing = false;
                                 cx.notify();
@@ -175,7 +176,7 @@ impl Render for ReviewView {
                 if self.editing {
                     d.child(Editor::new(&self.editor).appearance(false).size_full())
                 } else {
-                    d.child(Diff::new(&self.diff).line_number(true).syntax_highlight(true).size_full())
+                    d.child(Diff::new(&self.diff).border_0().line_number(true).syntax_highlight(true).size_full())
                 }
             }))
     }

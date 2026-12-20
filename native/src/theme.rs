@@ -4,7 +4,8 @@
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme, ThemeMode};
 use std::sync::Arc;
-use gpui_kit::{App, Hsla, Rgba, SharedString, px};
+use gpui_kit::component::v_flex;
+use gpui_kit::{App, Div, Hsla, ParentElement as _, Pixels, Rgba, SharedString, Stateful, Styled, div, px, relative};
 
 pub fn hex(v: u32) -> Hsla {
     Rgba { r: ((v >> 16) & 0xff) as f32 / 255., g: ((v >> 8) & 0xff) as f32 / 255., b: (v & 0xff) as f32 / 255., a: 1. }.into()
@@ -23,6 +24,42 @@ pub const CHROME: u32 = 0x414141;
 pub const SIDEBAR: u32 = 0x696969;
 pub const PAGE: u32 = 0xa1acb0;
 pub const CARD: u32 = 0xe4e8eb;
+
+/// The app's corners, in three sizes, so every pane curves the same way.
+pub trait Corners: Styled + Sized {
+    /// badges, chips and other small marks
+    fn round_sm(self) -> Self {
+        self.rounded(px(4.))
+    }
+    /// rows, tabs and controls, like the buttons and inputs (`Theme::radius`)
+    fn round(self) -> Self {
+        self.rounded(RADIUS)
+    }
+    /// cards, menus and panels: anything that holds the two above
+    fn round_lg(self) -> Self {
+        self.rounded(RADIUS_LG)
+    }
+}
+
+impl<T: Styled> Corners for T {}
+
+const RADIUS: Pixels = px(6.);
+const RADIUS_LG: Pixels = px(10.);
+
+/// A card outlined in `edge`, the colour that says what state it's in.
+pub fn card(edge: Hsla) -> Div {
+    v_flex().bg(hex(CARD)).border_1().border_color(edge).round_lg()
+}
+
+/// A floating menu: its rows sit inside the curve.
+pub fn menu(d: Stateful<Div>) -> Stateful<Div> {
+    d.p_1().bg(hex(CARD)).border_1().border_color(alpha(TEAL, 0.6)).round_lg().shadow_lg()
+}
+
+/// A meter: `frac` (0 to 1) of a `track` filled in `color`. Size it yourself.
+pub fn meter(track: Hsla, frac: f32, color: Hsla) -> Div {
+    div().rounded_full().bg(track).child(div().h_full().rounded_full().w(relative(frac.clamp(0., 1.))).bg(color))
+}
 
 /// The editor's own colors: Monaco's light theme ("vs"), which sits well on Azule's cards.
 pub mod editor {
@@ -95,7 +132,6 @@ fn monaco_light() -> Option<HighlightTheme> {
 /// The flat dark top bar, as the web client had it: #272727, 48px, no gradient
 /// and no bottom rule.
 pub fn top_bar() -> gpui_kit::component::TitleBar {
-    use gpui_kit::{Styled as _, px};
     gpui_kit::component::TitleBar::new().bg(hex(INK)).border_b_0().h(px(48.))
 }
 
@@ -107,8 +143,8 @@ pub fn apply(cx: &mut App) {
     if let Some(code) = code {
         t.highlight_theme = Arc::new(code);
     }
-    t.radius = px(0.);
-    t.radius_lg = px(0.);
+    t.radius = RADIUS;
+    t.radius_lg = RADIUS_LG;
     t.font_size = px(14.);
     t.mono_font_family = if cfg!(target_os = "macos") { "Menlo" } else if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" }.into();
     t.mono_font_size = px(13.);
@@ -116,7 +152,7 @@ pub fn apply(cx: &mut App) {
     c.background = hex(0xffffff); // inputs and fields; the page sets its own grey
     c.foreground = hex(INK);
     c.border = hex(PAGE);
-    c.input = hex(SIDEBAR);
+    c.input = hex(0x8a9498); // the outline of fields: 3:1 on white, softer than the sidebar grey
     c.ring = alpha(TEAL, 0.45);
     c.caret = hex(INK);
     c.selection = alpha(TEAL, 0.25);

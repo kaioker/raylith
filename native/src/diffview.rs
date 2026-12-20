@@ -93,6 +93,6 @@ impl Render for DiffView {
                     .child(div().flex_1())
                     .when(working, |d| d.child(Button::new("diff-edit").small().label("Edit file").on_click(cx.listener(move |_, _, _, cx| cx.emit(DiffEvent::Edit(path.clone())))))),
             )
-            .child(div().flex_1().min_h_0().bg(hex(theme::editor::BG)).child(Diff::new(&self.diff).line_number(true).syntax_highlight(true).size_full()))
+            .child(div().flex_1().min_h_0().bg(hex(theme::editor::BG)).child(Diff::new(&self.diff).border_0().line_number(true).syntax_highlight(true).size_full()))
     }
 }
