@@ -186,8 +186,6 @@ pub enum End {
     Foot,
     /// straight down the area's own edge, `FLARE` in from the tab's
     Edge,
-    /// on under the area beside it
-    Under,
 }
 
 /// A tab's background, `depth` tabs behind the front one (0): lower, and darker, the
@@ -222,24 +220,14 @@ fn tab_outline(mut p: PathBuilder, b: Bounds<Pixels>, (start, end): (End, End), 
     let (f, r) = (px(FLARE), px(theme::TAB_RADIUS));
     let (left, right) = (b.left() + f, b.right() - f);
     let arc = |p: &mut PathBuilder, radius: Pixels, outward: bool, x: Pixels, y: Pixels| p.arc_to(point(radius, radius), px(0.), false, outward, point(x, y));
-    if start == End::Under {
+    if start == End::Foot {
         p.move_to(b.bottom_left());
-        p.line_to(b.origin);
+        arc(&mut p, f, false, left, b.bottom() - f);
     } else {
-        if start == End::Foot {
-            p.move_to(b.bottom_left());
-            arc(&mut p, f, false, left, b.bottom() - f);
-        } else {
-            p.move_to(point(left, edge));
-        }
-        p.line_to(point(left, b.top() + r));
-        arc(&mut p, r, true, left + r, b.top());
+        p.move_to(point(left, edge));
     }
-    if end == End::Under {
-        p.line_to(b.top_right());
-        p.line_to(b.bottom_right());
-        return p;
-    }
+    p.line_to(point(left, b.top() + r));
+    arc(&mut p, r, true, left + r, b.top());
     p.line_to(point(right - r, b.top()));
     arc(&mut p, r, true, right, b.top() + r);
     if end == End::Foot {
