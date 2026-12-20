@@ -256,7 +256,8 @@ impl Workspace {
             }))
             .when(self.drag.is_some(), |d| d.child(self.watch_drop(cx)))
             .when(self.frozen.is_some(), |d| d.child(self.thaw(cx)))
-            .child(stack)
+            // the first tab's foot would be past the edge it stands on
+            .child(div().h_full().flex_none().ml(px(-FLARE)).child(stack))
             .child(rest)
             .context_menu(move |menu, _, _| {
                 menu.item(menu_item(&v, "New Claude", |this, window, cx| this.new_claude(window, cx)))
@@ -303,6 +304,9 @@ impl Workspace {
         let closes = claude.is_none() || self.tabs.len() > 1;
         // while closing from the × the tabs keep their widths, so the next × is under the pointer
         let frozen = self.frozen.as_ref().and_then(|f| f.get(i).copied());
+        // the first one stands on the area's edge, unless it's on the move
+        let held = self.drag.as_ref().is_some_and(|d| d.id == id);
+        let start = if i == 0 && !held { End::Edge } else { End::Foot };
         let loose = self.drag.as_ref().is_some_and(|d| d.id == id && d.out);
         let (v, name) = (cx.entity().downgrade(), SharedString::from(self.title(i, cx)));
         let tab = h_flex()
@@ -314,7 +318,7 @@ impl Workspace {
             .pl(px(TAB_PAD))
             .pr(px(if closes { TAB_PAD - 6. } else { TAB_PAD }))
             .block_mouse_except_scroll() // or the tab behind would be clicked too
-            .child(motion::tab(depth, tab_colors(if claude.is_some() { theme::CARD } else { theme::editor::BG })))
+            .child(motion::tab(depth, tab_colors(if claude.is_some() { theme::CARD } else { theme::editor::BG }), (start, End::Foot)))
             .text_sm()
             .cursor_pointer()
             .when(claude.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD).child(gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::TEAL_STRONG))))

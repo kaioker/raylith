@@ -27,6 +27,7 @@ From the bottom up:
 The top bar and the footer are the frame. They aren't in the pile, so they cast nothing; a line in the server's colour runs along each.
 
 - **Areas touch.** No gaps, no cards-in-a-tray. Use `seam::shade`.
+- **Tabs have feet only where there's room for them.** The first tab goes straight down its area's edge, one piece with what's under it; the explorer's last tab runs on under the main area. Two feet meeting at a seam make a pocket that belongs to neither side.
 - **No lines between areas.** A pale line is invisible on one side and glaring on the other. `seam::hairline` is for parts of one card.
 - **The two accent lines match**: `seam::accent`, 2 px, at the top and the bottom, and nowhere else.
 - **Neighbours differ in shade**, so they read as two areas even without the shade between them. That's why the footer isn't the terminal's grey.

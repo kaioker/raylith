@@ -9,7 +9,7 @@ use crate::diffview::{DiffEvent, DiffView, Side as DiffSide};
 use crate::files::{FileTree, TreeEvent};
 use crate::git::{GitEvent, GitPanel};
 use crate::inspect::{InspectEvent, InspectView};
-use crate::motion::{self, FLARE, OVERLAP, Stack, Strip, TabColors};
+use crate::motion::{self, End, FLARE, OVERLAP, Stack, Strip, TabColors};
 use crate::rpc::Rpc;
 use crate::seam;
 use crate::terminal::TerminalView;
@@ -993,7 +993,7 @@ impl Workspace {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.show_changes;
         let colors = TabColors { pane: hex(theme::SIDEBAR), near: hex(theme::SIDE_TAB), far: hex(theme::CHROME) };
-        let tab = |id: &'static str, label: String, front: bool| {
+        let tab = |id: &'static str, label: String, front: bool, ends: (End, End)| {
             h_flex()
                 .id(id)
                 .debug_selector(|| id.into())
@@ -1004,12 +1004,12 @@ impl Workspace {
                 .cursor_pointer()
                 .text_color(hex(theme::CARD))
                 .block_mouse_except_scroll()
-                .child(motion::tab(usize::from(!front), colors))
+                .child(motion::tab(usize::from(!front), colors, ends))
                 .child(label)
         };
         let changes = if self.changes > 0 { format!("Changes ({})", self.changes) } else { "Changes".into() };
-        let files = tab("side-files", "Files".into(), !on).on_click(cx.listener(|this, _, _, cx| this.show_side(false, cx)));
-        let changes = tab("side-changes", changes, on).ml(px(-OVERLAP)).on_click(cx.listener(|this, _, _, cx| this.show_side(true, cx)));
+        let files = tab("side-files", "Files".into(), !on, (End::Edge, End::Foot)).ml(px(-FLARE)).on_click(cx.listener(|this, _, _, cx| this.show_side(false, cx)));
+        let changes = tab("side-changes", changes, on, (End::Foot, End::Under)).ml(px(-OVERLAP)).on_click(cx.listener(|this, _, _, cx| this.show_side(true, cx)));
         let panel = if on { self.git.clone().into_any_element() } else { self.tree.clone().into_any_element() };
         v_flex()
             .debug_selector(|| "explorer".into())

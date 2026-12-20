@@ -179,9 +179,20 @@ impl TabColors {
     }
 }
 
+/// How a tab ends on one side.
+#[derive(Clone, Copy, PartialEq)]
+pub enum End {
+    /// a foot curving out, among other tabs or in the open
+    Foot,
+    /// straight down the area's own edge, `FLARE` in from the tab's
+    Edge,
+    /// on under the area beside it
+    Under,
+}
+
 /// A tab's background, `depth` tabs behind the front one (0): lower, and darker, the
 /// further back it stands. Give the tab an id and make this its first child.
-pub fn tab(depth: usize, colors: TabColors) -> impl IntoElement {
+pub fn tab(depth: usize, colors: TabColors, ends: (End, End)) -> impl IntoElement {
     backdrop(move |bounds, hovered, window, cx| {
         let at = glide("depth", depth as f32, window, cx);
         let rest = colors.at(at);
@@ -192,31 +203,51 @@ pub fn tab(depth: usize, colors: TabColors) -> impl IntoElement {
         let down = px(at.min(3.) * 2.);
         b.origin.y += down;
         b.size.height -= down;
-        if let Ok(p) = tab_outline(PathBuilder::stroke(px(3.)), b).build() {
+        // no line down an area's edge, where the tab is one with what's under it
+        let shoulder = b.top() + px(theme::TAB_RADIUS);
+        if let Ok(p) = tab_outline(PathBuilder::stroke(px(3.)), b, ends, shoulder).build() {
             window.paint_path(p, theme::alpha(theme::BLACK, 0.07));
         }
-        if let Ok(p) = tab_outline(PathBuilder::fill(), b).build() {
+        if let Ok(p) = tab_outline(PathBuilder::fill(), b, ends, b.bottom()).build() {
             window.paint_path(p, color);
         }
-        if let Ok(p) = tab_outline(PathBuilder::stroke(px(1.)), b).build() {
+        if let Ok(p) = tab_outline(PathBuilder::stroke(px(1.)), b, ends, shoulder).build() {
             window.paint_path(p, theme::alpha(theme::BLACK, 0.16));
         }
     })
 }
 
-/// Up from the left foot, over the top and down to the right foot.
-fn tab_outline(mut p: PathBuilder, b: Bounds<Pixels>) -> PathBuilder {
+/// Up the left side, over the top and down the right; a side at the area's edge only from `edge` up.
+fn tab_outline(mut p: PathBuilder, b: Bounds<Pixels>, (start, end): (End, End), edge: Pixels) -> PathBuilder {
     let (f, r) = (px(FLARE), px(theme::TAB_RADIUS));
     let (left, right) = (b.left() + f, b.right() - f);
     let arc = |p: &mut PathBuilder, radius: Pixels, outward: bool, x: Pixels, y: Pixels| p.arc_to(point(radius, radius), px(0.), false, outward, point(x, y));
-    p.move_to(b.bottom_left());
-    arc(&mut p, f, false, left, b.bottom() - f);
-    p.line_to(point(left, b.top() + r));
-    arc(&mut p, r, true, left + r, b.top());
+    if start == End::Under {
+        p.move_to(b.bottom_left());
+        p.line_to(b.origin);
+    } else {
+        if start == End::Foot {
+            p.move_to(b.bottom_left());
+            arc(&mut p, f, false, left, b.bottom() - f);
+        } else {
+            p.move_to(point(left, edge));
+        }
+        p.line_to(point(left, b.top() + r));
+        arc(&mut p, r, true, left + r, b.top());
+    }
+    if end == End::Under {
+        p.line_to(b.top_right());
+        p.line_to(b.bottom_right());
+        return p;
+    }
     p.line_to(point(right - r, b.top()));
     arc(&mut p, r, true, right, b.top() + r);
-    p.line_to(point(right, b.bottom() - f));
-    arc(&mut p, f, false, b.right(), b.bottom());
+    if end == End::Foot {
+        p.line_to(point(right, b.bottom() - f));
+        arc(&mut p, f, false, b.right(), b.bottom());
+    } else {
+        p.line_to(point(right, edge));
+    }
     p
 }
 
