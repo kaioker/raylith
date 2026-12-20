@@ -37,30 +37,36 @@ pub(super) fn name_box(id: ElementId, input: &Entity<InputState>, v: WeakEntity<
 }
 
 impl Workspace {
-    /// A box in tab `i` for its path: an untitled document's first save, or
-    /// renaming a file (the name part selected, so typing replaces it).
+    /// A box in tab `i` for its name: the conversation's, a file's path, or where
+    /// to save an untitled document (the name part selected, so typing replaces it).
     pub(super) fn start_naming(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.tabs.get(i).filter(|t| t.is_file()) else { return };
-        let (initial, select) = match t.untitled {
-            Some(_) => {
+        let Some(t) = self.tabs.get(i).filter(|t| t.is_file() || t.claude.is_some()) else { return };
+        let id = t.id;
+        let hint = if t.claude.is_some() { "Name this conversation" } else { "path/in/project.ext" };
+        let (initial, select) = match (&t.claude, &t.untitled) {
+            (Some(c), _) => {
+                let title = c.pane.read(cx).conversation_title();
+                let n = title.len();
+                (title, 0..n)
+            }
+            (None, Some(_)) => {
                 let dir = self.near_dir();
                 let n = dir.len();
                 (dir, n..n)
             }
-            None => (t.path.clone(), stem_range(&t.path)),
+            (None, None) => (t.path.clone(), stem_range(&t.path)),
         };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("path/in/project.ext").default_value(initial));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(initial));
         input.update(cx, |s, cx| s.set_selected_range(select, cx));
-        let editor = t.editor.clone();
         let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Blur) {
-                this.finish_naming(&editor, None, window, cx);
+                this.finish_naming(id, None, window, cx);
             }
         });
         let focus = input.read(cx).focus_handle(cx);
         self.tabs[i].naming = Some((input, sub));
         self.activate(i, window, cx);
-        // activate focused the editor: the box wins
+        // activate focused what the tab shows: the box wins
         window.defer(cx, move |window, cx| focus.focus(window, cx));
     }
 
@@ -74,11 +80,20 @@ impl Workspace {
     }
 
     /// Enter in the naming box (`to`), or Escape / clicking away (None).
-    pub(super) fn finish_naming(&mut self, editor: &Entity<EditorState>, to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(i) = self.tabs.iter().position(|t| t.is_file() && t.editor == *editor) else { return };
+    pub(super) fn finish_naming(&mut self, id: u64, to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.at(id) else { return };
         if self.tabs[i].naming.take().is_none() {
             return;
         }
+        if let Some(c) = &self.tabs[i].claude {
+            c.pane.update(cx, |a, cx| {
+                a.rename_conversation(&to.unwrap_or_default(), cx); // "": keeps its name
+                a.focus(window, cx);
+            });
+            cx.notify();
+            return;
+        }
+        let editor = self.tabs[i].editor.clone();
         editor.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
         let Some(to) = typed_path(to) else { return };
@@ -94,7 +109,7 @@ impl Workspace {
             return;
         }
         if self.tabs[i].untitled.is_some() {
-            self.save_as(editor.clone(), to, window, cx);
+            self.save_as(editor, to, window, cx);
         } else {
             self.rename_file(i, to, window, cx);
         }
@@ -165,46 +180,6 @@ impl Workspace {
             tree.reveal(to, cx);
         });
         cx.notify();
-    }
-
-    /// Double-click the Claude tab: a box for the conversation's name.
-    pub(super) fn start_claude_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_claude(window, cx);
-        let title = self.agent.read(cx).conversation_title();
-        let n = title.len();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name this conversation").default_value(title));
-        input.update(cx, |s, cx| s.set_selected_range(0..n, cx));
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::Blur) {
-                this.finish_claude_naming(None, window, cx);
-            }
-        });
-        let focus = input.read(cx).focus_handle(cx);
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
-        self.claude_naming = Some((input, sub));
-        cx.notify();
-    }
-
-    /// Enter in the Claude tab's box names the conversation; Escape keeps its name.
-    pub(super) fn finish_claude_naming(&mut self, to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.claude_naming.take().is_none() {
-            return;
-        }
-        if let Some(t) = to {
-            self.agent.update(cx, |a, cx| a.rename_conversation(&t, cx));
-        }
-        self.agent.read(cx).composer_focus(cx).focus(window, cx);
-        cx.notify();
-    }
-
-    /// The Claude tab's title: the conversation's name, or its box while naming.
-    pub(super) fn claude_label(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some((input, _)) = &self.claude_naming {
-            return name_box("claude-name-box".into(), input, cx.entity().downgrade(), |this, to, window, cx| this.finish_claude_naming(to, window, cx));
-        }
-        let title = self.agent.read(cx).conversation_title();
-        let name: SharedString = if title.is_empty() { "Claude".into() } else { title.into() };
-        div().max_w(px(220.)).truncate().child(name).into_any_element()
     }
 }
 

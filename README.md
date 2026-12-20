@@ -20,11 +20,13 @@ Raylith Editor (Rust + GPUI, macOS / Windows / Linux)
 - **Uses your Claude subscription, not the API.** raylithd runs the real `claude` CLI, so it uses whatever account that CLI is logged in with (Pro/Max). It removes `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` from the agent's environment so a stray key can't silently switch you to API billing (`-allow-api-key` turns that off). Raylith never reads or stores credentials.
 - **Permission prompts show in the UI.** Claude's "can I run this?" requests arrive as Allow/Deny cards; "Tell Claude instead…" denies with your own words.
 
-### The Claude tab
+### Claude tabs
 
-Claude is the first tab in the editor area and the one you start on; files open in tabs after it. Double-click the empty part of the tab bar for a new Claude conversation; right-click it for **New Claude** or **New Document**. A new document's first Cmd/Ctrl+S asks for its path in the tab (relative to the project, folders made as needed).
+You start on a tab with your latest conversation with Claude; files and more conversations open in tabs beside it. Double-click the empty part of the tab bar for a new Claude tab; right-click it for **New Claude** or **New Document**. Closing a Claude tab leaves its conversation running on the host; a window's only Claude tab stays if nothing else is open. A new document's first Cmd/Ctrl+S asks for its path in the tab (relative to the project, folders made as needed).
 
-**Double-click a tab's title to rename it.** On the Claude tab it names the conversation, and the tab shows that name. The name is kept the way Claude Code keeps its own (a `custom-title` line in the session file), so it shows in the conversations and past lists, after reconnecting, and in `claude --resume`. On a file it renames the file on disk; the tree follows, and unsaved edits stay. On a new document it saves it under that name.
+**Double-click a tab's title to rename it.** On a Claude tab it names the conversation, and the tab shows that name. The name is kept the way Claude Code keeps its own (a `custom-title` line in the session file), so it shows in the conversations and past lists, after reconnecting, and in `claude --resume`. On a file it renames the file on disk; the tree follows, and unsaved edits stay. On a new document it saves it under that name.
+
+**Drag a tab** along the bar to reorder it. Pull it away from the bar and let go for a window of its own (or right-click it, **Move to New Window**), and drop it on another Raylith window's tab bar, on the same folder, to move it there. Unsaved edits and a half-written message go along; a file's undo history doesn't. Edit reviews stay with their conversation.
 
 - **Several conversations at once.** Each is its own `claude` process on the host. The title button lists the open ones (a dot shows working or waiting for you, and `+N` counts the others) plus **past conversations** in this folder, read from Claude Code's own session files, which reopen with their messages. **New** starts another without stopping the rest.
 - **Editor context.** The file you last looked at, and your selection in it, go along with your message, and so does what you selected in the file tree: a click on a file attaches it, as do Shift and Cmd/Ctrl multi-selects (the chips above the box; click one to stop sharing it). `@` completes files and folders in the project, and you can paste images. Drop files onto the Claude tab to attach them: images go along with your message, anything else (a PDF, a log, a whole folder) is uploaded to `.raylith/attachments/` on the host and @-mentioned so Claude reads it there. `Ctrl/Cmd+L` brings the tree's selected files (as `@` mentions) or selected terminal output along.
@@ -92,7 +94,7 @@ raylithd runs **detached** on the host (its own session, `-detach`), one per pro
 | Path | What |
 |---|---|
 | `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `find.go` (@ file search), `inspect.go` (Inspect, rename, new, trash), `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code sessions), `sessions.go` (rewind, past conversations), `claude.go` (install and login state, commands, usage), `github.go` (Publish to GitHub), `upload.go` (dropped files), `claudeprune.go` and `trashgc.go` (remove old Claude Code versions and old deletes) |
-| `native/src/` | The app: `main.rs` (windows), `connect.rs` (hosts and folders), `workspace.rs` (tabs, status bar, layout; `workspace/naming.rs` renaming from a tab), `agent.rs` (Claude tab), `review.rs` (edit review), `files.rs` (explorer), `upload.rs` (dropped files), `inspect.rs`, `terminal.rs` (alacritty_terminal), `git.rs` (Changes, History, GitHub), `diffview.rs`, `icons.rs`, `theme.rs` (Azule), `motion.rs` (animations and the stacked tabs), `wheel.rs` (smooth wheel scrolling), `rpc.rs` (raylithd's WebSocket), `store.rs` (recent folders), `servers.rs` (a color per server) |
+| `native/src/` | The app: `main.rs` (windows), `connect.rs` (hosts and folders), `workspace.rs` (files, status bar, layout; `workspace/tabs.rs` the tab bar and dragging, `workspace/carry.rs` tabs between windows, `workspace/naming.rs` renaming from a tab), `agent.rs` (a Claude tab), `review.rs` (edit review), `files.rs` (explorer), `upload.rs` (dropped files), `inspect.rs`, `terminal.rs` (alacritty_terminal), `git.rs` (Changes, History, GitHub), `diffview.rs`, `icons.rs`, `theme.rs` (Azule), `motion.rs` (animations and the stacked tabs), `wheel.rs` (smooth wheel scrolling), `rpc.rs` (raylithd's WebSocket), `store.rs` (recent folders), `servers.rs` (a color per server) |
 | `crates/raylith-connect/` | ssh and the daemon: installing raylithd on a host, starting or reattaching to it, port forwarding, ssh prompts (askpass), `~/.ssh/config` |
 | `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles (no Node needed) |
 | `docs/` | Notes, such as which VS Code extensions Raylith could copy and how (written when the client was a Tauri app) |
@@ -101,6 +103,6 @@ Keys: `Ctrl/Cmd+S` save · `Ctrl/Cmd+W` close tab · `Ctrl+Tab` / `Ctrl+Shift+Ta
 
 ## Status
 
-Working: connect, file tree with uploads, editor tabs with live reload and conflict marking, git changes with diffs and revert, history, Publish to GitHub, terminal, the status bar, and the Claude tab described above.
+Working: connect, file tree with uploads, editor tabs with live reload and conflict marking, git changes with diffs and revert, history, Publish to GitHub, terminal, the status bar, and the Claude tabs described above.
 
 Not done yet: search (ripgrep), LSP, multiple terminals, Windows hosts for the auto-installer, reconnecting without a reload, settings UI, Linux and Windows installers, and code signing for releases.

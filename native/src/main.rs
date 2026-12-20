@@ -51,6 +51,11 @@ impl Shell {
         Self { screen: Screen::Connect(Self::connect_view(start, window, cx)), wheel: wheel::Wheel::default() }
     }
 
+    /// A window that starts connected: a tab pulled out of another.
+    fn connected(conn: connect::Connected, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { screen: Screen::Workspace(Self::workspace(conn, window, cx)), wheel: wheel::Wheel::default() }
+    }
+
     fn connect_view(start: Option<connect::Start>, window: &mut Window, cx: &mut Context<Self>) -> Entity<connect::ConnectView> {
         let shell = cx.entity().downgrade();
         window.set_window_title("Raylith Editor");
@@ -67,8 +72,13 @@ impl Shell {
     }
 
     fn open_workspace(&mut self, conn: connect::Connected, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Workspace(Self::workspace(conn, window, cx));
+        cx.notify();
+    }
+
+    fn workspace(conn: connect::Connected, window: &mut Window, cx: &mut Context<Self>) -> Entity<workspace::Workspace> {
         let shell = cx.entity().downgrade();
-        let ws = cx.new(|cx| {
+        cx.new(|cx| {
             workspace::Workspace::new(
                 conn,
                 window,
@@ -80,9 +90,7 @@ impl Shell {
                     });
                 }),
             )
-        });
-        self.screen = Screen::Workspace(ws);
-        cx.notify();
+        })
     }
 }
 
@@ -108,14 +116,27 @@ pub fn open_raylith_window(cx: &mut App) {
 /// A new window that starts on a host (and connects, when a folder is given):
 /// the connect screen's Cmd-click.
 pub fn open_window_at(start: Option<connect::Start>, cx: &mut App) {
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
+    let options = window_options(WindowBounds::centered(None, size(px(1440.), px(900.)), cx));
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(start, window, cx))).detach_and_log_err(cx);
+}
+
+/// A window on a connection that's already there.
+pub fn open_workspace_window(conn: connect::Connected, bounds: Bounds<Pixels>, cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Shell>)>> {
+    gpui_kit::open_window(window_options(WindowBounds::Windowed(bounds)), cx, |window, cx| cx.new(|cx| Shell::connected(conn, window, cx)))
+}
+
+fn window_options(bounds: WindowBounds) -> WindowOptions {
+    let mut options = WindowOptions {
+        window_bounds: Some(bounds),
         window_min_size: Some(size(px(900.), px(560.))),
         app_id: Some("com.raylith.editor".into()),
         focus: !background(),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(start, window, cx))).detach_and_log_err(cx);
+    if let Some(p) = options.titlebar.as_mut().and_then(|t| t.traffic_light_position.as_mut()) {
+        p.y = px(theme::WINDOW_BUTTONS_TOP);
+    }
+    options
 }
 
 /// ssh prompts (PIN, passphrase, key touch) for whichever window is connecting.

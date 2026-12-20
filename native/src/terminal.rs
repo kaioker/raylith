@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 actions!(raylith_terminal, [TermCopy, TermPaste, TermClear]);
 
 const CONTEXT: &str = "RaylithTerminal";
-const FONT_SIZE: f32 = 13.;
+const FONT_SIZE: f32 = theme::CODE_SIZE;
 const PAD: f32 = 6.;
 
 pub fn init(cx: &mut App) {
@@ -134,6 +134,11 @@ impl TerminalView {
         } else {
             self.open(cx);
         }
+    }
+
+    /// A shell is running, or about to.
+    pub fn running(&self) -> bool {
+        self.id.is_some() || self.starting
     }
 
     pub fn has_selection(&self) -> bool {

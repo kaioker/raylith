@@ -33,6 +33,16 @@ fn tab_of(ws: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> Opt
     ws.read_with(cx, |w, _| w.tabs.iter().position(|t| t.path == path && t.is_file()))
 }
 
+/// Whether a conversation is the tab in front.
+fn claude_shown(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    ws.read_with(cx, |w, _| w.active.is_some_and(|i| w.tabs[i].claude.is_some()))
+}
+
+/// The tabs' names, in order.
+fn titles(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    ws.read_with(cx, |w, cx| (0..w.tabs.len()).map(|i| w.title(i, cx)).collect())
+}
+
 /// The text in tab `i`'s editor.
 fn text_of(ws: &Entity<Workspace>, cx: &mut VisualTestContext, i: usize) -> String {
     ws.read_with(cx, |w, cx| w.tabs[i].editor.read(cx).value().to_string())
@@ -72,7 +82,7 @@ fn new_document_saves_where_you_name_it() {
     assert!(ws.read_with(cx, |w, _| w.tabs[i].naming.is_some()), "no name box after Cmd+S");
     let input = ws.read_with(cx, |w, _| w.tabs[i].naming.as_ref().map(|(n, _)| n.clone())).expect("name box");
     input.update_in(cx, |n, window, cx| n.set_value("notes/first.txt", window, cx));
-    ws.update_in(cx, |w, window, cx| w.finish_naming(&editor, Some("notes/first.txt".into()), window, cx));
+    ws.update_in(cx, |w, window, cx| w.finish_naming(w.tabs[i].id, Some("notes/first.txt".into()), window, cx));
     assert!(settle(cx, |_| repo.join("notes/first.txt").exists()), "not written");
     assert_eq!(std::fs::read_to_string(repo.join("notes/first.txt")).ok().as_deref(), Some("hello\n"));
     assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.tabs[i].path == "notes/first.txt" && w.tabs[i].untitled.is_none() && !w.tabs[i].dirty)));
@@ -167,8 +177,8 @@ fn status_bar_shows_usage_and_links_the_plan() {
     let (_d, ws, cx) = open("ui-status");
     assert!(settle(cx, |cx| cx.debug_bounds("sb-git").is_some()), "no branch item");
     // Claude on this computer: installed and logged in here, so the usage meter shows
-    assert!(settle(cx, |cx| ws.read_with(cx, |w, cx| w.agent.read(cx).claude_ready().is_some())));
-    if ws.read_with(cx, |w, cx| w.agent.read(cx).claude_ready()) != Some(true) {
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, cx| w.agent.pane.read(cx).claude_ready().is_some())));
+    if ws.read_with(cx, |w, cx| w.agent.pane.read(cx).claude_ready()) != Some(true) {
         eprintln!("Claude isn't set up here: skipping the usage part");
         return;
     }
@@ -191,23 +201,24 @@ fn tab_bar_double_click_and_close_menus() {
         open_file(&ws, cx, p);
     }
     ws.update_in(cx, |w, window, cx| w.new_document(window, cx));
-    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 3);
-    // double-click the empty bar: a new Claude conversation, shown
-    let at = cx.debug_bounds("tabs-rest").expect("empty bar").center();
-    for n in 1..=2 {
-        cx.simulate_event(MouseDownEvent { position: at, modifiers: Modifiers::none(), button: MouseButton::Left, click_count: n, first_mouse: false });
-        cx.simulate_event(MouseUpEvent { position: at, modifiers: Modifiers::none(), button: MouseButton::Left, click_count: n });
+    assert_eq!(titles(&ws, cx), ["Claude", "a.txt", "README.md", "Untitled-1"]);
+    // double-click the empty bar: a new conversation, in a tab of its own, every time
+    for n in 5..=6 {
+        double_click(cx, "tabs-rest");
+        assert_eq!(ws.read_with(cx, |w, _| (w.tabs.len(), w.active)), (n, Some(n - 1)), "no new tab in front");
+        assert!(claude_shown(&ws, cx));
     }
-    cx.run_until_parked();
-    assert!(ws.read_with(cx, |w, _| w.claude_active), "double-click didn't show Claude");
-    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), 3, "a double-click opened a tab");
-    // Close Others keeps tab 0; the untitled one is clean, so nothing asks
-    ws.update_in(cx, |w, window, cx| w.close_many(Some(0), window, cx));
-    cx.run_until_parked();
-    assert_eq!(ws.read_with(cx, |w, _| w.tabs.iter().map(|t| t.path.clone()).collect::<Vec<_>>()), ["a.txt"]);
+    // closing it goes back to its neighbour
+    ws.update_in(cx, |w, window, cx| w.close_from_x(5, window, cx));
+    assert_eq!(titles(&ws, cx), ["Claude", "a.txt", "README.md", "Untitled-1", "Claude"]);
+    // Close Others keeps a.txt; the untitled one is clean, so nothing asks
+    ws.update_in(cx, |w, window, cx| w.close_many(Some(w.tabs[1].id), window, cx));
+    assert_eq!(titles(&ws, cx), ["a.txt"]);
+    // with everything closed there's Claude, and that one stays
     ws.update_in(cx, |w, window, cx| w.close_many(None, window, cx));
-    cx.run_until_parked();
-    assert!(ws.read_with(cx, |w, _| w.tabs.is_empty()));
+    assert_eq!(titles(&ws, cx), ["Claude"]);
+    cx.simulate_keystrokes("cmd-w ctrl-w");
+    assert_eq!(titles(&ws, cx), ["Claude"]);
 }
 
 #[test]
@@ -265,14 +276,14 @@ fn tree_rename_with_f2_then_enter_opens() {
     ws.update_in(cx, |w, window, cx| w.show_claude(window, cx));
     tree.update_in(cx, |t, window, cx| t.focus_handle(cx).focus(window, cx));
     cx.simulate_keystrokes("enter");
-    assert!(settle(cx, |cx| ws.read_with(cx, |w, _| !w.claude_active && w.active == Some(i))), "Enter didn't open the file");
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.active == Some(i))), "Enter didn't open the file");
 }
 
 #[test]
 #[ignore]
 fn explorer_selection_goes_with_the_message() {
     let (_d, ws, cx) = open("ui-chip");
-    let (tree, agent) = ws.read_with(cx, |w, _| (w.tree.clone(), w.agent.clone()));
+    let (tree, agent) = ws.read_with(cx, |w, _| (w.tree.clone(), w.agent.pane.clone()));
     assert!(settle(cx, |cx| cx.debug_bounds("file-tree").is_some()));
     tree.update(cx, |t, cx| t.reveal("README.md", cx));
     assert!(settle(cx, |cx| agent.read_with(cx, |a, cx| a.tree_files(cx) == ["README.md"])), "the agent didn't get the tree's selection");
@@ -296,7 +307,7 @@ fn double_click(cx: &mut VisualTestContext, selector: &'static str) {
 #[ignore]
 fn tree_click_attaches_and_double_click_opens() {
     let (_d, ws, cx) = open("ui-clicks");
-    let agent = ws.read_with(cx, |w, _| w.agent.clone());
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
     assert!(settle(cx, |cx| cx.debug_bounds("row-a.txt").is_some()), "no row for a.txt");
     // one click: selected, and it goes with the next message; nothing opens
     click(cx, "row-a.txt", Modifiers::none());
@@ -309,7 +320,7 @@ fn tree_click_attaches_and_double_click_opens() {
     // a double-click opens it in the editor, and doesn't start a rename
     double_click(cx, "row-a.txt");
     assert!(settle(cx, |cx| tab_of(&ws, cx, "a.txt").is_some()), "double-click didn't open the file");
-    assert!(ws.read_with(cx, |w, _| !w.claude_active), "the file isn't the tab shown");
+    assert!(!claude_shown(&ws, cx), "the file isn't the tab shown");
     assert!(cx.debug_bounds("row-a.txt").is_some(), "the row turned into a rename box");
 }
 
@@ -323,7 +334,7 @@ fn double_click_a_file_tab_renames_the_file() {
     let editor = ws.read_with(cx, |w, _| w.tabs[i].editor.clone());
     editor.update_in(cx, |e, window, cx| e.replace_all("edited\n", window, cx));
     assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.tabs[i].dirty)));
-    double_click(cx, "tab-0");
+    double_click(cx, "tab-1");
     assert!(ws.read_with(cx, |w, _| w.tabs[i].naming.is_some()), "no name box in the tab");
     // the name part is selected: typing replaces it and keeps .txt
     cx.simulate_input("notes");
@@ -335,7 +346,7 @@ fn double_click_a_file_tab_renames_the_file() {
     let tree = ws.read_with(cx, |w, _| w.tree.clone());
     assert!(settle(cx, |cx| tree.read_with(cx, |t, _| t.selection() == ["notes.txt"])), "the tree didn't follow");
     // a name that's taken: refused, nothing moves
-    double_click(cx, "tab-0");
+    double_click(cx, "tab-1");
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("README.md");
     cx.simulate_keystrokes("enter");
@@ -352,7 +363,7 @@ fn naming_an_untitled_tab_saves_it() {
     let i = ws.read_with(cx, |w, _| w.tabs.len() - 1);
     let editor = ws.read_with(cx, |w, _| w.tabs[i].editor.clone());
     editor.update_in(cx, |e, window, cx| e.replace_all("draft\n", window, cx));
-    double_click(cx, "tab-0");
+    double_click(cx, "tab-1");
     assert!(ws.read_with(cx, |w, _| w.tabs[i].naming.is_some()), "no name box");
     cx.simulate_input("drafts/one.md");
     cx.simulate_keystrokes("enter");
@@ -364,21 +375,22 @@ fn naming_an_untitled_tab_saves_it() {
 #[ignore]
 fn double_click_the_claude_tab_names_the_conversation() {
     let (_d, ws, cx) = open("ui-claude-name");
-    let agent = ws.read_with(cx, |w, _| w.agent.clone());
-    double_click(cx, "tab-claude");
-    assert!(ws.read_with(cx, |w, _| w.claude_naming.is_some() && w.claude_active), "no name box on the Claude tab");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    let naming = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.tabs[0].naming.is_some());
+    double_click(cx, "tab-0");
+    assert!(naming(cx) && claude_shown(&ws, cx), "no name box on the Claude tab");
     cx.simulate_input("Fix the build");
     cx.simulate_keystrokes("enter");
-    assert!(ws.read_with(cx, |w, _| w.claude_naming.is_none()));
+    assert!(!naming(cx));
     assert_eq!(agent.read_with(cx, |a, _| a.conversation_title()), "Fix the build");
     // Escape keeps the name
-    double_click(cx, "tab-claude");
+    double_click(cx, "tab-0");
     cx.simulate_input("Something else");
     cx.simulate_keystrokes("escape");
     assert_eq!(agent.read_with(cx, |a, _| a.conversation_title()), "Fix the build");
-    // the empty bar's double-click still starts a new (unnamed) conversation
+    // a new conversation beside it has none yet
     double_click(cx, "tabs-rest");
-    assert_eq!(agent.read_with(cx, |a, _| a.conversation_title()), "");
+    assert_eq!(titles(&ws, cx), ["Fix the build", "Claude"]);
 }
 
 /// Opens the dropdown at `selector`, moves down `steps` items and picks that one.
@@ -395,7 +407,7 @@ fn pick_from(cx: &mut VisualTestContext, selector: &'static str, steps: usize) {
 #[ignore]
 fn mode_and_model_are_dropdowns() {
     let (_d, ws, cx) = open("ui-pickers");
-    let agent = ws.read_with(cx, |w, _| w.agent.clone());
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
     assert!(settle(cx, |cx| cx.debug_bounds("mode-picker").is_some() && cx.debug_bounds("model-picker").is_some()), "no pickers under the message box");
     let (mode, model) = agent.read_with(cx, |a, _| a.mode_and_model());
     assert_eq!((mode.as_str(), model.as_str()), ("auto", ""), "unexpected starting choices");
@@ -457,27 +469,124 @@ fn stacked_tabs_take_their_own_clicks() {
     let overlap = |cx: &mut VisualTestContext| {
         ws.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        let (a, b) = (cx.debug_bounds("tab-0").expect("tab 0"), cx.debug_bounds("tab-1").expect("tab 1"));
+        let (a, b) = (cx.debug_bounds("tab-1").expect("tab 1"), cx.debug_bounds("tab-2").expect("tab 2"));
         (a.right() - b.left(), gpui::point(b.left() + super::px(super::OVERLAP / 2.), b.center().y))
     };
     assert!(settle(cx, |cx| overlap(cx).0 == super::px(super::OVERLAP)), "{:?}", overlap(cx).0);
 
-    // where tabs 0 and 1 overlap, the one nearer the front is on top
+    // where tabs 1 and 2 overlap, the one nearer the front is on top
     let shared = overlap(cx).1;
     cx.simulate_click(shared, Modifiers::default());
-    assert_eq!(active(cx), Some(1), "tab 2 was in front, so 1 covers 0");
-    click(cx, "tab-claude", Modifiers::default());
-    assert!(ws.read_with(cx, |w, _| w.claude_active));
+    assert_eq!(active(cx), Some(2), "tab 3 was in front, so 2 covers 1");
+    click(cx, "tab-0", Modifiers::default());
+    assert!(claude_shown(&ws, cx));
     cx.simulate_click(shared, Modifiers::default());
-    assert_eq!(active(cx), Some(0), "Claude was in front, so 0 covers 1");
+    assert_eq!(active(cx), Some(1), "Claude was in front, so 1 covers 2");
 
     // closed with their ×, tabs keep their widths until the pointer leaves the bar
-    ws.update_in(cx, |w, window, cx| w.close_from_x(0, window, cx));
+    ws.update_in(cx, |w, window, cx| w.close_from_x(1, window, cx));
     cx.run_until_parked();
     assert!(ws.read_with(cx, |w, _| w.frozen.is_some()));
-    let bar = cx.debug_bounds("tab-claude").expect("claude tab").center();
+    let bar = cx.debug_bounds("tab-0").expect("claude tab").center();
     cx.simulate_mouse_move(bar, None, Modifiers::default());
     assert!(ws.read_with(cx, |w, _| w.frozen.is_some()), "still over the bar");
     cx.simulate_mouse_move(bar + gpui::point(super::px(0.), super::px(200.)), None, Modifiers::default());
     assert!(ws.read_with(cx, |w, _| w.frozen.is_none()), "left the bar");
+}
+
+/// Takes hold of `selector` and moves the pointer to `to`, without letting go.
+fn drag_to(cx: &mut VisualTestContext, selector: &'static str, to: gpui::Point<gpui::Pixels>) {
+    cx.run_until_parked();
+    let from = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't on screen")).center();
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    // the first move takes hold, the rest carry it there
+    for step in [0.1, 0.5, 1.] {
+        cx.simulate_mouse_move(from + (to - from) * step, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+}
+
+#[test]
+#[ignore]
+fn dragging_a_tab_reorders_the_bar() {
+    let (_d, ws, cx) = open("ui-drag");
+    for path in ["README.md", "a.txt", "new.txt"] {
+        open_file(&ws, cx, path);
+    }
+    let end = cx.debug_bounds("tabs-rest").expect("the rest of the bar").center();
+    drag_to(cx, "tab-1", end);
+    assert_eq!(titles(&ws, cx), ["Claude", "a.txt", "new.txt", "README.md"], "it goes along while dragged");
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    assert_eq!(ws.read_with(cx, |w, _| (w.active, w.drag.is_none())), (Some(3), true), "and stays in front");
+    // to the very front, before Claude
+    let start = cx.debug_bounds("tab-0").expect("tab 0");
+    let start = gpui::point(start.left() - super::px(60.), start.center().y);
+    drag_to(cx, "tab-2", start);
+    cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+    assert_eq!(titles(&ws, cx), ["new.txt", "Claude", "a.txt", "README.md"]);
+    // a little off the bar and back changes nothing but its place
+    assert_eq!(cx.cx.windows().len(), 1);
+}
+
+#[test]
+#[ignore]
+fn a_tab_pulled_out_gets_its_own_window_and_can_come_back() {
+    let (_d, ws, cx) = open("ui-pull");
+    let i = open_file(&ws, cx, "a.txt");
+    ws.read_with(cx, |w, _| w.tabs[i].editor.clone()).update_in(cx, |e, window, cx| e.replace_all("not saved\n", window, cx));
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.tabs[i].dirty)));
+    // let go well below the bar
+    let below = cx.debug_bounds("tabs-rest").expect("the rest of the bar").center() + gpui::point(super::px(0.), super::px(300.));
+    drag_to(cx, "tab-1", below);
+    assert_eq!(titles(&ws, cx), ["Claude", "a.txt"], "still held");
+    cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::none());
+    assert!(settle(cx, |cx| cx.cx.windows().len() == 2), "no second window");
+    assert!(settle(cx, |cx| titles(&ws, cx) == ["Claude"]), "it's still here too");
+
+    // the new window has it, unsaved text and all, on a connection of its own
+    let other = cx.cx.windows().into_iter().find(|w| *w != cx.update(|window, _| window.window_handle())).expect("the other window");
+    let there = cx.update(|_, cx| super::carry::workspace_in(other, cx)).expect("a workspace in it");
+    let ocx = VisualTestContext::from_window(other, &cx.cx).into_mut();
+    assert_eq!(titles(&there, ocx), ["a.txt"]);
+    assert_eq!(text_of(&there, ocx, 0), "not saved\n");
+    assert!(there.read_with(ocx, |w, _| w.tabs[0].dirty && w.tabs[0].saved == "a\n" && !w.terminal_open));
+    assert!(settle(ocx, |cx| cx.debug_bounds("row-a.txt").is_some()), "its connection doesn't answer");
+
+    // dragged back over the first window's bar, it joins it there; its own window, left empty, closes
+    let bar = cx.debug_bounds("tab-0").expect("Claude's tab").origin;
+    let offset = cx.update(|window, _| window.bounds().origin) - ocx.update(|window, _| window.bounds().origin);
+    drag_to(ocx, "tab-0", bar + offset + gpui::point(super::px(10.), super::px(15.)));
+    assert!(there.read_with(ocx, |w, _| w.drag.as_ref().is_some()), "the tab came loose by itself");
+    ocx.simulate_mouse_up(bar + offset + gpui::point(super::px(10.), super::px(15.)), MouseButton::Left, Modifiers::none());
+    assert!(settle(cx, |cx| cx.cx.windows().len() == 1), "its window is still there");
+    assert_eq!(titles(&ws, cx), ["a.txt", "Claude"]);
+    assert_eq!(text_of(&ws, cx, 0), "not saved\n");
+    assert!(ws.read_with(cx, |w, _| w.tabs[0].dirty && w.active == Some(0)));
+    // the first window's connection is still up
+    assert!(open_file(&ws, cx, "README.md") > 0);
+}
+
+#[test]
+#[ignore]
+fn a_conversation_moves_with_what_you_were_typing() {
+    let (_d, ws, cx) = open("ui-pull-claude");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    agent.update_in(cx, |a, window, cx| {
+        a.rename_conversation("Plans", cx);
+        a.mention(&["a.txt".to_string()], window, cx);
+    });
+    // Claude is the window's only tab: there's nothing to pull it out of
+    let id = ws.read_with(cx, |w, _| w.tabs[0].id);
+    ws.update_in(cx, |w, window, cx| w.pull_out(id, None, window, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.cx.windows().len(), 1);
+    double_click(cx, "tabs-rest");
+    ws.update_in(cx, |w, window, cx| w.pull_out(id, None, window, cx));
+    assert!(settle(cx, |cx| titles(&ws, cx) == ["Claude"]), "it didn't leave");
+    let other = cx.cx.windows().into_iter().find(|w| *w != cx.update(|window, _| window.window_handle())).expect("the other window");
+    let there = cx.update(|_, cx| super::carry::workspace_in(other, cx)).expect("a workspace in it");
+    let ocx = VisualTestContext::from_window(other, &cx.cx).into_mut();
+    assert_eq!(titles(&there, ocx), ["Plans"]);
+    assert_eq!(there.read_with(ocx, |w, cx| w.agent.pane.read(cx).typed(cx)), "@a.txt ");
+    assert_ne!(ws.read_with(cx, |w, _| w.agent.pane.clone()), agent, "the old pane is still this window's");
 }

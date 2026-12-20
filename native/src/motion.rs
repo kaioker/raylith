@@ -223,9 +223,34 @@ pub struct Stack {
     front: usize,
     /// takes the whole width instead of only what the tabs need
     wide: bool,
-    /// the tabs' widths as laid out, for whoever wants them
-    widths: Rc<RefCell<Vec<Pixels>>>,
+    /// how it was painted, for whoever wants to know
+    strip: Rc<RefCell<Strip>>,
+    /// the tab being dragged and where its left side is in the window
+    held: Option<(u64, Pixels)>,
     tabs: Vec<(u64, AnyElement)>,
+}
+
+/// Where a [`Stack`] was last painted in the window, and its tabs' widths.
+#[derive(Default)]
+pub struct Strip {
+    pub origin: Point<Pixels>,
+    pub widths: Vec<Pixels>,
+}
+
+/// The place for a tab whose left side is at `x` (from the stack's) among others
+/// of these widths: past every one it covers more than half of. The places of
+/// the others don't depend on it, so a tab held still never flips back and forth.
+pub fn place_for(x: Pixels, others: &[Pixels]) -> usize {
+    let mut left = px(0.);
+    let mut place = 0;
+    for w in others {
+        if x <= left + *w / 2. {
+            break;
+        }
+        left += *w - px(OVERLAP);
+        place += 1;
+    }
+    place
 }
 
 /// Where one tab is on its way to.
@@ -234,6 +259,8 @@ struct Slide {
     from: Pixels,
     to: Pixels,
     began: Instant,
+    /// under the pointer: it goes where that goes, and slides home when let go
+    held: bool,
 }
 
 impl Slide {
@@ -246,7 +273,7 @@ impl Slide {
 impl Stack {
     /// `front` is the tab on top, by place. Each tab has a key that stays its own.
     pub fn new(id: impl Into<ElementId>, front: usize) -> Self {
-        Self { id: id.into(), front, wide: false, widths: Rc::default(), tabs: Vec::new() }
+        Self { id: id.into(), front, wide: false, strip: Rc::default(), held: None, tabs: Vec::new() }
     }
 
     pub fn wide(mut self) -> Self {
@@ -254,8 +281,15 @@ impl Stack {
         self
     }
 
-    pub fn widths(mut self, widths: Rc<RefCell<Vec<Pixels>>>) -> Self {
-        self.widths = widths;
+    /// Where to write down how it was painted.
+    pub fn strip(mut self, strip: Rc<RefCell<Strip>>) -> Self {
+        self.strip = strip;
+        self
+    }
+
+    /// The tab being dragged, by key, and where its left side is in the window.
+    pub fn held(mut self, tab: Option<(u64, Pixels)>) -> Self {
+        self.held = tab;
         self
     }
 
@@ -272,21 +306,24 @@ impl Stack {
     }
 
     /// Where every tab is drawn this frame, given where it belongs.
-    fn slide(&self, id: &GlobalElementId, places: &[Pixels], window: &mut Window, cx: &App) -> Vec<Pixels> {
+    fn slide(&self, id: &GlobalElementId, left: Pixels, places: &[Pixels], window: &mut Window, cx: &App) -> Vec<Pixels> {
         let (now, still) = (Instant::now(), cx.reduce_motion());
         let (at, moving) = window.with_element_state(id, |old: Option<HashMap<u64, Slide>>, _| {
             let opening = old.is_none();
             let old = old.unwrap_or_default();
             let (mut new, mut at, mut moving) = (HashMap::new(), Vec::new(), false);
             for ((key, _), &to) in self.tabs.iter().zip(places) {
-                let slide = match old.get(key) {
-                    _ if still || opening => Slide { from: to, to, began: now },
-                    Some(s) if s.to == to => *s,
-                    Some(s) => Slide { from: s.at(now).0, to, began: now },
+                let go = |from| Slide { from, to, began: now, held: false };
+                let slide = match (self.held, old.get(key)) {
+                    (Some((k, x)), _) if k == *key => Slide { held: true, ..go((x - left).max(px(0.))) },
+                    _ if still || opening => go(to),
+                    (_, Some(s)) if s.held => go(s.from),
+                    (_, Some(s)) if s.to == to => *s,
+                    (_, Some(s)) => go(s.at(now).0),
                     // a new tab comes out from behind the one before it
-                    None => Slide { from: to - px(OVERLAP), to, began: now },
+                    (_, None) => go(to - px(OVERLAP)),
                 };
-                let (x, done) = if slide.from == slide.to { (to, true) } else { slide.at(now) };
+                let (x, done) = if slide.held { (slide.from, true) } else if slide.from == to { (to, true) } else { slide.at(now) };
                 moving |= !done;
                 at.push(x);
                 new.insert(*key, slide);
@@ -324,9 +361,9 @@ impl Element for Stack {
 
     fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, ids: &mut Vec<LayoutId>, window: &mut Window, cx: &mut App) {
         let laid: Vec<Bounds<Pixels>> = ids.iter().map(|id| window.layout_bounds(*id)).collect();
-        *self.widths.borrow_mut() = laid.iter().map(|b| b.size.width).collect();
+        *self.strip.borrow_mut() = Strip { origin: bounds.origin, widths: laid.iter().map(|b| b.size.width).collect() };
         let places: Vec<Pixels> = laid.iter().map(|b| b.left() - bounds.left()).collect();
-        let at = id.map_or_else(|| places.clone(), |id| self.slide(id, &places, window, cx));
+        let at = id.map_or_else(|| places.clone(), |id| self.slide(id, bounds.left(), &places, window, cx));
         // in painting order here too: the tab on top gets the click
         for i in self.back_to_front() {
             let offset = point(at[i] - places[i], px(0.));
@@ -344,7 +381,7 @@ impl Element for Stack {
 #[cfg(test)]
 mod tests {
     // by name: gpui_kit::* would bring its own `test` macro
-    use super::{SOFT, Slide, Stack, TabColors};
+    use super::{OVERLAP, SOFT, Slide, Stack, TabColors, place_for};
     use gpui_kit::{div, hsla, px};
     use std::time::Instant;
 
@@ -359,11 +396,25 @@ mod tests {
     #[test]
     fn a_tab_slides_to_its_place_and_stops() {
         let began = Instant::now();
-        let s = Slide { from: px(100.), to: px(40.), began };
+        let s = Slide { from: px(100.), to: px(40.), began, held: false };
         assert_eq!(s.at(began), (px(100.), false));
         let (mid, done) = s.at(began + SOFT / 2);
         assert!(mid < px(70.) && mid > px(40.) && !done, "eases out: {mid:?}");
         assert_eq!(s.at(began + SOFT), (px(40.), true));
+    }
+
+    #[test]
+    fn a_dragged_tab_takes_the_place_it_mostly_covers() {
+        let others = [px(100.), px(60.), px(100.)];
+        // where the others start without it: 0, then 100 and 60 less the overlap
+        let (second, third) = (100. - OVERLAP, 160. - 2. * OVERLAP);
+        assert_eq!(place_for(px(0.), &others), 0);
+        assert_eq!(place_for(px(50.), &others), 0, "half covered: stays");
+        assert_eq!(place_for(px(51.), &others), 1);
+        assert_eq!(place_for(px(second + 31.), &others), 2);
+        assert_eq!(place_for(px(third + 51.), &others), 3, "past the last");
+        assert_eq!(place_for(px(-40.), &others), 0);
+        assert_eq!(place_for(px(500.), &[]), 0);
     }
 
     #[test]

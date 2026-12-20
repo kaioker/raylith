@@ -60,6 +60,14 @@ impl DiffView {
         matches!(self.side, Side::Working(_))
     }
 
+    /// Both texts, when neither follows a tab.
+    pub fn fixed(&self) -> Option<(String, String)> {
+        match &self.side {
+            Side::Working(_) => None,
+            Side::Fixed(now) => Some((self.original.clone(), now.clone())),
+        }
+    }
+
     fn current(&self, cx: &App) -> String {
         match &self.side {
             Side::Working(e) => e.read(cx).value().to_string(),

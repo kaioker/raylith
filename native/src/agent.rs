@@ -273,8 +273,10 @@ pub enum AgentEvent {
     OpenFile(String),
     /// a turn ended: files may have changed
     TurnEnd,
-    /// the conversations' combined state changed (for the Claude tab)
+    /// a conversation's state or name changed (for the tabs and the status bar)
     State,
+    /// show this conversation: in its own tab if it has one, else here
+    Show(String),
     /// open an edit Claude asks to make, to change it before accepting
     Review(ReviewRequest),
     /// that edit was answered (here, in another window, or by Claude giving up)
@@ -299,7 +301,35 @@ enum RewindState {
     Failed(String),
 }
 
+/// What a new pane starts on.
+pub enum Begin {
+    /// the conversation used last, if any is open
+    Latest,
+    This(Box<Draft>),
+}
+
+/// A conversation and the message being written in it, to show in a new tab or
+/// carry to another window. Empty: a new conversation.
+#[derive(Clone, Default)]
+pub struct Draft {
+    sid: Option<String>,
+    title: Option<String>,
+    mode: String,
+    model: String,
+    text: String,
+    images: Vec<Attachment>,
+    snippets: Vec<(String, String)>,
+}
+
+impl Draft {
+    /// An open conversation, with nothing typed yet.
+    pub fn of(sid: String) -> Self {
+        Self { sid: Some(sid), ..Self::default() }
+    }
+}
+
 /// An image going along with the next message.
+#[derive(Clone)]
 struct Attachment {
     name: String,
     media: String,
@@ -368,7 +398,10 @@ enum Item {
 }
 
 pub struct AgentPane {
+    /// this pane's own connection: the daemon streams one conversation to each
     rpc: Rpc,
+    /// what to show once attached
+    begin: Option<Begin>,
     root: String,
     host: String,
     /// the ssh host as picked, "" for this computer: whose color the message box has
@@ -434,13 +467,16 @@ pub struct AgentPane {
 impl EventEmitter<AgentEvent> for AgentPane {}
 
 impl AgentPane {
-    pub fn new(rpc: Rpc, root: String, server: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `rpc` is the pane's alone, and closes with it.
+    pub fn new(rpc: Rpc, root: String, server: String, begin: Begin, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let draft = if let Begin::This(d) = &begin { (**d).clone() } else { Draft::default() };
         let host = if server.is_empty() { "this computer".to_string() } else { server.clone() };
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
                 .submit_on_enter(true)
                 .placeholder(format!("Ask Claude on {host}…  @ for files, / for commands"))
+                .default_value(draft.text)
         });
         let subs = vec![crate::servers::watch(cx), cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.submit(window, cx),
@@ -467,6 +503,7 @@ impl AgentPane {
         tasks.extend(Self::watch_claude(&rpc, cx));
         let mut pane = Self {
             rpc,
+            begin: Some(begin),
             root,
             host,
             server,
@@ -485,8 +522,8 @@ impl AgentPane {
             turn_start: None,
             replaying: false,
             composer,
-            mode: DEFAULT_MODE.into(),
-            model: String::new(),
+            mode: if draft.mode.is_empty() { DEFAULT_MODE.into() } else { draft.mode },
+            model: draft.model,
             commands: Vec::new(),
             term_commands: Vec::new(),
             saw_init: false,
@@ -496,7 +533,7 @@ impl AgentPane {
             share_editor: true,
             tree_selection: Vec::new(),
             share_tree: true,
-            pending_title: None,
+            pending_title: draft.title,
             claude: None,
             probe: None,
             probe_error: String::new(),
@@ -504,8 +541,8 @@ impl AgentPane {
             answers: HashMap::new(),
             to_review: Vec::new(),
             rewind: None,
-            images: Vec::new(),
-            snippets: Vec::new(),
+            images: draft.images,
+            snippets: draft.snippets,
             uploading: None,
             feedback: None,
             setup: Setup::Idle,
@@ -520,6 +557,34 @@ impl AgentPane {
         };
         pane.set_commands(Vec::new(), Vec::new());
         pane
+    }
+
+    /// This conversation and what's typed but not sent, for a pane in another window.
+    pub fn draft(&self, cx: &App) -> Draft {
+        Draft {
+            sid: self.current.clone(),
+            title: self.pending_title.clone(),
+            text: self.composer.read(cx).value().to_string(),
+            images: self.images.clone(),
+            snippets: self.snippets.clone(),
+            ..self.blank()
+        }
+    }
+
+    /// A new conversation like this one: same permission mode and model.
+    pub fn blank(&self) -> Draft {
+        Draft { mode: self.mode.clone(), model: self.model.clone(), ..Draft::default() }
+    }
+
+    /// The conversation shown, None for one not started yet.
+    pub fn shown(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+
+    /// A conversation that wants you: one waiting for an answer, else one working.
+    pub fn wanting(&self) -> Option<String> {
+        let of = |f: fn(&SessionInfo) -> bool| self.sessions.values().filter(|s| f(s)).max_by_key(|s| s.updated).map(|s| s.sid.clone());
+        of(|s| s.waiting).or_else(|| of(|s| s.busy))
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -545,10 +610,11 @@ impl AgentPane {
             }
             // the plan's limits move with every turn in any window; /usage keeps them honest
             while !r.is_closed() {
-                smol::Timer::after(std::time::Duration::from_secs(300)).await;
+                smol::Timer::after(std::time::Duration::from_secs(310)).await;
                 let Ok(ready) = this.update(cx, |this, _| this.claude_ready() == Some(true)) else { return };
                 if ready {
-                    load_probe(r.clone(), this.clone(), true, cx).await;
+                    // the daemon keeps it 5 minutes, so several Claude tabs share one reading
+                    load_probe(r.clone(), this.clone(), false, cx).await;
                 }
             }
         });
@@ -704,15 +770,9 @@ impl AgentPane {
         }
     }
 
-    /// Every conversation together: one waiting on you wins, then one working.
+    /// The shown conversation's: waiting on you, working, or neither.
     pub fn state(&self) -> State {
-        if self.sessions.values().any(|s| s.waiting) {
-            State::Waiting
-        } else if self.sessions.values().any(|s| s.busy) {
-            State::Busy
-        } else {
-            State::Idle
-        }
+        state_of(self.current_session())
     }
 
     pub fn current_session(&self) -> Option<&SessionInfo> {
@@ -798,18 +858,29 @@ impl AgentPane {
         for s in list.into_iter().filter_map(|v| serde_json::from_value::<SessionInfo>(v).ok()) {
             self.sessions.insert(s.sid.clone(), s);
         }
-        let pick = self.sessions.values().max_by_key(|s| s.updated).map(|s| (s.sid.clone(), s.busy));
-        if let Some((sid, busy)) = pick {
-            self.open(sid, cx);
-            if busy {
-                self.note("Claude kept working while you were away; still going.");
+        match self.begin.take() {
+            Some(Begin::This(d)) => {
+                if let Some(sid) = d.sid {
+                    self.open(sid, cx);
+                }
             }
+            // attaching is asynchronous: leave a conversation started meanwhile alone
+            Some(Begin::Latest) if self.current.is_none() && !self.opening => {
+                let pick = self.sessions.values().max_by_key(|s| s.updated).map(|s| (s.sid.clone(), s.busy));
+                if let Some((sid, busy)) = pick {
+                    self.open(sid, cx);
+                    if busy {
+                        self.note("Claude kept working while you were away; still going.");
+                    }
+                }
+            }
+            _ => {}
         }
         cx.emit(AgentEvent::State);
         cx.notify();
     }
 
-    fn open(&mut self, sid: String, cx: &mut Context<Self>) {
+    pub fn open(&mut self, sid: String, cx: &mut Context<Self>) {
         self.open_seq += 1;
         let seq = self.open_seq;
         self.opening = true;
@@ -874,6 +945,12 @@ impl AgentPane {
         self.menu_open = false;
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// What's in the message box (for tests).
+    #[cfg(test)]
+    pub fn typed(&self, cx: &App) -> String {
+        self.composer.read(cx).value().to_string()
     }
 
     /// The permission mode and model the next message uses (for tests).
@@ -2070,7 +2147,8 @@ impl AgentPane {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu_open = false;
-                        this.open(sid.clone(), cx);
+                        cx.emit(AgentEvent::Show(sid.clone()));
+                        cx.notify();
                     })),
             );
         }
@@ -2791,6 +2869,12 @@ impl AgentPane {
     }
 }
 
+impl Drop for AgentPane {
+    fn drop(&mut self) {
+        self.rpc.close(); // Claude keeps working on the host
+    }
+}
+
 impl Render for AgentPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_log();
@@ -2898,7 +2982,7 @@ mod tests {
 /// The conversation on screen, with a real raylithd behind it (see testkit).
 #[cfg(test)]
 mod view {
-    use super::{AgentPane, Item};
+    use super::{AgentPane, Begin, Item};
     use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
     use gpui_kit::Entity;
     use serde_json::json;
@@ -2928,7 +3012,7 @@ mod view {
         let mut cx = crate::testkit::ui_app();
         let d = crate::testkit::local_daemon("agent-view");
         let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
-        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), window, cx));
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx));
         let pane = handle.root(&mut cx).expect("agent window");
         let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
         let following = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.log.is_following_tail());

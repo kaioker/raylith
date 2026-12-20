@@ -2,14 +2,14 @@
 //! read and written through raylithd (fs.read / fs.write), so the same window
 //! works on this computer and on any SSH host.
 
-use crate::agent::{AgentEvent, AgentPane, ClaudeLine, EditorContext, HostSummary, ReviewRequest, State};
+use crate::agent::{AgentEvent, AgentPane, Begin, ClaudeLine, Draft, EditorContext, HostSummary, ReviewRequest, State};
 use crate::review::{ReviewEvent, ReviewView};
-use crate::connect::Connected;
+use crate::connect::{Connected, Link};
 use crate::diffview::{DiffEvent, DiffView, Side as DiffSide};
 use crate::files::{FileTree, TreeEvent};
 use crate::git::{GitEvent, GitPanel};
 use crate::inspect::{InspectEvent, InspectView};
-use crate::motion::{self, FLARE, OVERLAP, Stack, TabColors};
+use crate::motion::{self, FLARE, OVERLAP, Stack, Strip, TabColors};
 use crate::rpc::Rpc;
 use crate::terminal::TerminalView;
 use crate::theme::{self, Corners as _, hex};
@@ -20,12 +20,12 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use raylith_connect::{Session, Target};
+use raylith_connect::Target;
 use serde::Deserialize;
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 actions!(raylith_workspace, [Save, CloseTab, NextTab, PrevTab, AskClaude, ToggleTerminal]);
@@ -52,7 +52,11 @@ struct Info {
     os: String,
 }
 
-struct OpenFile {
+/// A tab: a file, a diff, a review, or a conversation with Claude.
+struct Tab {
+    /// its own, whatever it shows and wherever it's dragged
+    id: u64,
+    /// "" for Claude
     path: String,
     editor: Entity<EditorState>,
     saved: String,
@@ -61,21 +65,41 @@ struct OpenFile {
     conflict: bool,
     /// a new document not saved anywhere yet: its tab name ("Untitled-1")
     untitled: Option<String>,
-    /// the inline box asking where to save an untitled document
+    /// the inline box for its name: the file's, or the conversation's
     naming: Option<(Entity<InputState>, Subscription)>,
     language: &'static str,
-    /// a review of an edit Claude asks to make: (the view, its conversation)
-    review: Option<(Entity<ReviewView>, String)>,
+    /// a conversation with Claude; `editor` is then an empty one nobody sees
+    claude: Option<Claude>,
+    /// a review of an edit Claude asks to make: (the view, the pane that asked)
+    review: Option<(Entity<ReviewView>, WeakEntity<AgentPane>)>,
     /// a diff tab (HEAD vs working, or a commit); `editor` is then the file's, shared
     diff: Option<Entity<DiffView>>,
     _sub: Subscription,
 }
 
-impl OpenFile {
-    /// a file's own tab (not a review or a diff)
-    fn is_file(&self) -> bool {
-        self.review.is_none() && self.diff.is_none()
+impl Tab {
+    fn new(path: String, editor: Entity<EditorState>, sub: Subscription) -> Self {
+        let language = language_for(&path);
+        Self { id: next_id(), path, editor, saved: String::new(), dirty: false, conflict: false, untitled: None, naming: None, language, claude: None, review: None, diff: None, _sub: sub }
     }
+
+    /// a file's own tab (not Claude's, a review or a diff)
+    fn is_file(&self) -> bool {
+        self.claude.is_none() && self.review.is_none() && self.diff.is_none()
+    }
+}
+
+/// A number no other tab has, in any window.
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A conversation's pane, and this window listening to it.
+#[derive(Clone)]
+struct Claude {
+    pane: Entity<AgentPane>,
+    _sub: Rc<Subscription>,
 }
 
 type OnDisconnect = Box<dyn Fn(&mut Window, &mut App)>;
@@ -83,7 +107,8 @@ type OnDisconnect = Box<dyn Fn(&mut Window, &mut App)>;
 pub struct Workspace {
     rpc: Rpc,
     target: Target,
-    session: Arc<Session>,
+    /// shared with the windows pulled out of this one; None once disconnected
+    link: Option<Rc<Link>>,
     server: String,
     info: Info,
     tree: Entity<FileTree>,
@@ -93,22 +118,25 @@ pub struct Workspace {
     changes: usize,
     /// the plan-usage popover over the status bar
     usage_open: bool,
-    agent: Entity<AgentPane>,
+    /// the conversation used last: the status bar's, and where files are mentioned.
+    /// Its tab may be closed (or never opened); showing Claude then opens one.
+    agent: Claude,
     terminal: Entity<TerminalView>,
     terminal_open: bool,
-    /// AI first: the Claude tab is pinned first and shown unless a file is
-    claude_active: bool,
-    /// the Claude tab's box while you name the conversation
-    claude_naming: Option<(Entity<InputState>, Subscription)>,
-    tabs: Vec<OpenFile>,
+    tabs: Vec<Tab>,
+    /// the tab in front (None only while there are none)
     active: Option<usize>,
+    /// the file looked at last, by tab: it goes along with messages to Claude
+    looked_at: Option<u64>,
+    /// the tab being dragged
+    drag: Option<tabs::Drag>,
     message: SharedString,
     focus: FocusHandle,
     on_disconnect: Option<OnDisconnect>,
     lost: bool,
     untitled_count: usize,
-    /// the tab bar's children widths as last painted (Claude's tab first)
-    tab_widths: Rc<RefCell<Vec<Pixels>>>,
+    /// the tab bar as last painted
+    strip: Rc<RefCell<Strip>>,
     /// closing with ×: tab widths held still until the pointer leaves the bar
     frozen: Option<Vec<Pixels>>,
     /// disconnecting or closing after being asked: no more unsaved-changes prompts
@@ -184,19 +212,20 @@ fn pretty_language(lang: &str) -> &'static str {
 
 impl Workspace {
     pub fn new(conn: Connected, window: &mut Window, cx: &mut Context<Self>, on_disconnect: OnDisconnect) -> Self {
-        let Connected { rpc, target, session, server, open_file } = conn;
+        let Connected { rpc, target, link, server, open_file, tab } = conn;
         let tree = cx.new(|cx| FileTree::new(rpc.clone(), target.root.clone(), cx));
         let git = cx.new(|cx| GitPanel::new(rpc.clone(), window, cx));
         crate::servers::assign(&server, cx);
-        let agent = cx.new(|cx| AgentPane::new(rpc.clone(), target.root.clone(), server.clone(), window, cx));
+        let begin = match &tab {
+            None => Begin::Latest,
+            Some(Carried::Claude(draft)) => Begin::This(draft.clone()),
+            Some(_) => Begin::This(Box::default()),
+        };
+        let agent = Self::new_pane(&rpc, &target.root, &server, begin, window, cx);
         let terminal = cx.new(|cx| TerminalView::new(rpc.clone(), cx));
-        // what you're looking at in the editor goes along with your messages
-        let weak = cx.weak_entity();
-        agent.update(cx, |a, _| a.set_context_source(move |cx| weak.upgrade()?.read(cx).editor_context(cx)));
         let subs = vec![
             crate::servers::watch(cx),
             cx.subscribe_in(&tree, window, Self::on_tree),
-            cx.subscribe_in(&agent, window, Self::on_agent),
             cx.subscribe_in(&git, window, Self::on_git),
             // commits, branch switches and pulls made outside Raylith show when you come back
             cx.observe_window_activation(window, |this, window, cx| {
@@ -205,15 +234,15 @@ impl Workspace {
                 }
             }),
         ];
-        agent.read(cx).composer_focus(cx).focus(window, cx);
+        carry::register(window, cx);
         let tasks = vec![Self::load_info(&rpc, window, cx), Self::watch_closed(&rpc, cx), Self::watch_disk(&rpc, window, cx)];
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| weak.upgrade().is_none_or(|ws| ws.update(cx, |this, cx| this.may_close(window, cx))));
         let focus = cx.focus_handle();
-        let this = Self {
+        let mut this = Self {
             rpc,
             target,
-            session,
+            link: Some(link),
             server,
             info: Info::default(),
             tree,
@@ -223,27 +252,44 @@ impl Workspace {
             usage_open: false,
             agent,
             terminal,
-            terminal_open: true,
-            claude_active: true,
-            claude_naming: None,
+            terminal_open: tab.is_none(), // a pulled-out tab has its window to itself
             tabs: Vec::new(),
             active: None,
+            looked_at: None,
+            drag: None,
             message: "".into(),
             focus,
             on_disconnect: Some(on_disconnect),
             lost: false,
             untitled_count: 0,
-            tab_widths: Rc::default(),
+            strip: Rc::default(),
             frozen: None,
             leaving: false,
             _subs: subs,
             _tasks: tasks,
         };
+        match tab {
+            None | Some(Carried::Claude(_)) => this.show_claude(window, cx),
+            Some(t) => {
+                let here = this.adopt(t, 0, window, cx);
+                debug_assert!(here, "nothing is open yet that could be in its way");
+            }
+        }
         // the connect screen's gear: the ssh config, open and ready to edit
         if let Some(f) = open_file {
             cx.defer_in(window, move |this, window, cx| this.open(f, window, cx));
         }
         this
+    }
+
+    /// A conversation's pane on its own connection, with this window around it.
+    fn new_pane(rpc: &Rpc, root: &str, server: &str, begin: Begin, window: &mut Window, cx: &mut Context<Self>) -> Claude {
+        let pane = cx.new(|cx| AgentPane::new(rpc.another(), root.to_string(), server.to_string(), begin, window, cx));
+        // what you're looking at in the editor goes along with your messages
+        let weak = cx.weak_entity();
+        pane.update(cx, |a, _| a.set_context_source(move |cx| weak.upgrade()?.read(cx).editor_context(cx)));
+        let sub = cx.subscribe_in(&pane, window, Self::on_agent);
+        Claude { pane, _sub: Rc::new(sub) }
     }
 
     fn on_tree(&mut self, _: &Entity<FileTree>, ev: &TreeEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -258,12 +304,14 @@ impl Workspace {
             }
             TreeEvent::Selection => {
                 let sel = self.tree.read(cx).selection();
-                self.agent.update(cx, |a, cx| a.set_tree_selection(sel, cx));
+                for pane in self.panes() {
+                    pane.update(cx, |a, cx| a.set_tree_selection(sel.clone(), cx));
+                }
             }
         }
     }
 
-    fn on_agent(&mut self, _: &Entity<AgentPane>, ev: &AgentEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_agent(&mut self, pane: &Entity<AgentPane>, ev: &AgentEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             AgentEvent::OpenFile(path) => self.open(path.clone(), window, cx),
             AgentEvent::TurnEnd => {
@@ -275,8 +323,12 @@ impl Workspace {
                 cx.notify();
             }
             AgentEvent::State => cx.notify(),
+            AgentEvent::Show(sid) => match self.tab_showing(sid, cx) {
+                Some(i) => self.activate(i, window, cx),
+                None => pane.update(cx, |a, cx| a.open(sid.clone(), cx)),
+            },
             AgentEvent::RunInTerminal(cmd) => self.run_in_terminal(cmd, cx),
-            AgentEvent::Review(r) => self.open_review(r, window, cx),
+            AgentEvent::Review(r) => self.open_review(pane, r, window, cx),
             AgentEvent::ReviewClosed(id) => {
                 if let Some(i) = self.tabs.iter().position(|t| t.review.as_ref().is_some_and(|(r, _)| r.read(cx).id == *id)) {
                     self.remove_tab(i, window, cx);
@@ -416,12 +468,12 @@ impl Workspace {
                 cx.notify();
             }
         });
-        self.tabs.push(OpenFile { path, editor, saved: content, dirty: false, conflict: false, untitled, naming: None, language, review: None, diff: None, _sub: sub });
+        self.tabs.push(Tab { saved: content, untitled, ..Tab::new(path, editor, sub) });
         self.activate(self.tabs.len() - 1, window, cx);
     }
 
     /// An edit Claude asks to make, in a tab of its own beside the file's.
-    fn open_review(&mut self, r: &ReviewRequest, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_review(&mut self, pane: &Entity<AgentPane>, r: &ReviewRequest, window: &mut Window, cx: &mut Context<Self>) {
         let ReviewRequest { sid, id, path, original, proposed } = r;
         let (sid, path, proposed) = (sid.clone(), path.clone(), proposed.clone());
         if let Some(i) = self.tabs.iter().position(|t| t.review.as_ref().is_some_and(|(r, _)| r.read(cx).id == *id)) {
@@ -430,18 +482,18 @@ impl Workspace {
         }
         let language = language_for(&path);
         let view = cx.new(|cx| ReviewView::new(id.clone(), path.clone(), original.clone(), proposed.clone(), language, window, cx));
-        let s = sid.clone();
-        let sub = cx.subscribe(&view, move |this, view, ev: &ReviewEvent, cx| {
-            let id = view.read(cx).id.clone();
-            let sid = s.clone();
-            this.agent.update(cx, |a, cx| match ev {
+        let asked = pane.downgrade();
+        let sub = cx.subscribe(&view, move |_, view, ev: &ReviewEvent, cx| {
+            let (id, sid) = (view.read(cx).id.clone(), sid.clone());
+            // a review closes with its conversation's tab, so the pane is there
+            let _ = asked.update(cx, |a, cx| match ev {
                 ReviewEvent::Accept(content) => a.accept_review(sid, id, content.clone(), cx),
                 ReviewEvent::Reject => a.reject_review(sid, id, cx),
             });
             // the tab closes when the answer comes back (ReviewClosed)
         });
         let editor = view.read(cx).editor.clone();
-        self.tabs.push(OpenFile { path, editor, saved: proposed, dirty: false, conflict: false, untitled: None, naming: None, language, review: Some((view, sid)), diff: None, _sub: sub });
+        self.tabs.push(Tab { saved: proposed, review: Some((view, pane.downgrade())), ..Tab::new(path, editor, sub) });
         self.activate(self.tabs.len() - 1, window, cx);
     }
 
@@ -457,7 +509,7 @@ impl Workspace {
     /// Shows Claude with `paths` @-mentioned in the message box.
     fn mention(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.show_claude(window, cx);
-        self.agent.update(cx, |a, cx| a.mention(&paths, window, cx));
+        self.agent.pane.update(cx, |a, cx| a.mention(&paths, window, cx));
     }
 
     /// Cmd/Ctrl+L: Claude, bringing along the explorer's selection or the
@@ -472,7 +524,7 @@ impl Workspace {
             self.mention(files, window, cx);
         }
         if let Some(out) = out {
-            self.agent.update(cx, |a, cx| a.add_snippet("terminal output", out, window, cx));
+            self.agent.pane.update(cx, |a, cx| a.add_snippet("terminal output", out, window, cx));
         }
     }
 
@@ -505,7 +557,7 @@ impl Workspace {
             let t = &self.tabs[i];
             let hit = t.review.is_none() && (t.path == from || t.path.starts_with(&inner));
             if hit && !t.dirty {
-                if !self.claude_active && self.active == Some(i) {
+                if self.active == Some(i) {
                     reopen = to.as_ref().map(|to| format!("{to}{}", &t.path[from.len()..]));
                 }
                 self.remove_tab(i, window, cx);
@@ -518,9 +570,9 @@ impl Workspace {
         }
     }
 
-    /// The file you last looked at (the Claude tab keeps it), with your selection.
+    /// The file you last looked at, with your selection.
     fn editor_context(&self, cx: &App) -> Option<EditorContext> {
-        let tab = self.tabs.get(self.active?).filter(|t| t.untitled.is_none())?;
+        let tab = self.tabs.get(self.at(self.looked_at?)?).filter(|t| t.untitled.is_none())?;
         let ed = tab.editor.read(cx);
         let range = ed.selected_range();
         let selection = (!range.is_empty()).then(|| {
@@ -535,25 +587,39 @@ impl Workspace {
         Some(EditorContext { path: tab.path.clone(), selection })
     }
 
+    /// Shows the conversation used last, opening a tab for it if it has none.
     fn show_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.claude_active = true;
-        self.agent.read(cx).composer_focus(cx).focus(window, cx);
-        cx.notify();
+        let i = self.tabs.iter().position(|t| t.claude.as_ref().is_some_and(|c| c.pane == self.agent.pane)).unwrap_or_else(|| self.add_claude(self.agent.clone(), window, cx));
+        self.activate(i, window, cx);
     }
 
+    /// Puts tab `i` in front, with the keyboard.
     fn activate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.claude_active = false;
-        self.active = Some(i);
+        self.bring(i, cx);
         let tab = &self.tabs[i];
         let path = tab.path.clone();
-        tab.editor.read(cx).focus_handle(cx).focus(window, cx);
-        self.tree.update(cx, |t, cx| t.reveal(&path, cx));
+        match &tab.claude {
+            Some(c) => c.pane.read(cx).composer_focus(cx).focus(window, cx),
+            None => {
+                tab.editor.read(cx).focus_handle(cx).focus(window, cx);
+                self.tree.update(cx, |t, cx| t.reveal(&path, cx));
+            }
+        }
+    }
+
+    /// Puts tab `i` in front, leaving the keyboard where it is.
+    fn bring(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.active = Some(i);
+        match &self.tabs[i].claude {
+            Some(c) => self.agent = c.clone(),
+            None => self.looked_at = Some(self.tabs[i].id),
+        }
         cx.notify();
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(i) = self.active.filter(|_| !self.claude_active) else { return };
-        if self.tabs[i].review.is_some() {
+        let Some(i) = self.active else { return };
+        if self.tabs[i].review.is_some() || self.tabs[i].claude.is_some() {
             return; // a review is answered with Accept, not saved
         }
         // a diff tab saves its file
@@ -606,17 +672,12 @@ impl Workspace {
         })
     }
 
-    fn close_tab_action(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.claude_active {
-            return; // Claude's tab stays
-        }
-        if let Some(i) = self.active {
-            self.close_tab(i, window, cx);
-        }
-    }
-
     /// Closes tab `i`; an unsaved one asks first (Save, Don't Save, Cancel).
+    /// Closing Claude's leaves the conversation running; a window's last one stays.
     fn close_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() == 1 && self.tabs[i].claude.is_some() {
+            return;
+        }
         if !self.tabs[i].dirty {
             self.remove_tab(i, window, cx);
             return;
@@ -660,28 +721,35 @@ impl Workspace {
     }
 
     fn remove_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.remove(i);
+        let gone = self.tabs.remove(i);
+        let front = self.active == Some(i);
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(a) if a > i => Some(a - 1),
-            Some(a) if a == i => Some(i.min(self.tabs.len() - 1)),
-            a => a,
+            Some(a) => Some(a.min(self.tabs.len() - 1)),
+            None => None,
         };
+        if let Some(c) = gone.claude {
+            self.left(&c.pane, window, cx);
+        }
         match self.active {
-            Some(a) if !self.claude_active => self.activate(a, window, cx),
+            Some(a) if front => self.activate(a, window, cx),
             None => self.show_claude(window, cx),
             _ => {}
         }
         cx.notify();
     }
 
-    /// Ctrl+Tab through Claude and the files, Claude counting as tab 0.
-    fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.tabs.len() as isize + 1;
-        let at = if self.claude_active { 0 } else { self.active.map_or(0, |a| a as isize + 1) };
-        match (at + step).rem_euclid(n) {
-            0 => self.show_claude(window, cx),
-            i => self.activate(i as usize - 1, window, cx),
+    /// A conversation's tab closed: its reviews go too, and another open
+    /// conversation is the one used last.
+    fn left(&mut self, pane: &Entity<AgentPane>, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(r) = self.tabs.iter().position(|t| t.review.as_ref().is_some_and(|(_, p)| *p == pane.downgrade())) {
+            self.remove_tab(r, window, cx);
+        }
+        if self.agent.pane == *pane
+            && let Some(c) = self.tabs.iter().rev().find_map(|t| t.claude.clone())
+        {
+            self.agent = c;
         }
     }
 
@@ -700,7 +768,8 @@ impl Workspace {
             return;
         }
         self.leaving = true;
-        self.session.close();
+        self.rpc.close();
+        self.link = None; // windows pulled out of this one keep it up
         if let Some(go) = self.on_disconnect.take() {
             go(window, cx);
         }
@@ -716,25 +785,18 @@ impl Workspace {
     }
 
     fn add_diff_tab(&mut self, view: Entity<DiffView>, editor: Entity<EditorState>, window: &mut Window, cx: &mut Context<Self>) {
-        let (path, language) = {
-            let v = view.read(cx);
-            (v.path.clone(), language_for(&v.path))
-        };
+        let path = view.read(cx).path.clone();
         let sub = cx.subscribe_in(&view, window, |this, _, ev: &DiffEvent, window, cx| match ev {
             DiffEvent::Edit(path) => this.open(path.clone(), window, cx),
         });
-        self.tabs.push(OpenFile { path, editor, saved: String::new(), dirty: false, conflict: false, untitled: None, naming: None, language, review: None, diff: Some(view), _sub: sub });
-        self.claude_active = false;
-        self.active = Some(self.tabs.len() - 1);
-        cx.notify();
+        self.tabs.push(Tab { diff: Some(view), ..Tab::new(path, editor, sub) });
+        self.bring(self.tabs.len() - 1, cx);
     }
 
     /// HEAD against the working file, in a tab that follows your edits.
     fn open_diff(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.read(cx).is_working() && d.read(cx).path == path)) {
-            self.claude_active = false;
-            self.active = Some(i);
-            cx.notify();
+            self.bring(i, cx);
             return;
         }
         let rpc = self.rpc.clone();
@@ -759,9 +821,9 @@ impl Workspace {
                         let i = match this.tabs.iter().position(|t| t.is_file() && t.path == path) {
                             Some(i) => i,
                             None => {
-                                let keep = (this.claude_active, this.active);
+                                let keep = this.active;
                                 this.add_tab(path.clone(), content, None, window, cx);
-                                (this.claude_active, this.active) = keep;
+                                this.active = keep;
                                 this.tabs.len() - 1
                             }
                         };
@@ -781,9 +843,7 @@ impl Workspace {
     fn open_commit_diff(&mut self, path: String, parent: String, hash: String, old: String, window: &mut Window, cx: &mut Context<Self>) {
         let short = hash[..hash.len().min(7)].to_string();
         if let Some(i) = self.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.read(cx).path == path && d.read(cx).label == short)) {
-            self.claude_active = false;
-            self.active = Some(i);
-            cx.notify();
+            self.bring(i, cx);
             return;
         }
         let rpc = self.rpc.clone();
@@ -844,34 +904,7 @@ impl Workspace {
         self.untitled_count += 1;
         let n = self.untitled_count;
         // never a project path: those don't start like this
-        self.add_tab(format!("untitled:{n}"), String::new(), Some(format!("Untitled-{n}")), window, cx);
-    }
-
-    /// A fresh conversation in the Claude tab (the others keep running).
-    fn new_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_claude(window, cx);
-        self.agent.update(cx, |a, cx| a.new_conversation(window, cx));
-    }
-
-    /// The × on a tab: like Chrome, the tabs keep their places until the
-    /// pointer leaves the bar, and the ones after the closed tab take its
-    /// width, so the next × slides in under the pointer.
-    fn close_from_x(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs[i].dirty {
-            self.close_tab(i, window, cx); // asks first; no freezing for that
-            return;
-        }
-        let mut widths = self.frozen.take().unwrap_or_else(|| self.tab_widths.borrow().clone());
-        // [Claude, tabs..., filler]: the bar's children as painted
-        if widths.len() > i + 1 {
-            let w = widths[i + 1];
-            for x in widths.iter_mut().skip(i + 2) {
-                *x = w;
-            }
-            widths.remove(i + 1);
-            self.frozen = Some(widths);
-        }
-        self.remove_tab(i, window, cx);
+        self.add_tab(format!("untitled:{}", next_id()), String::new(), Some(format!("Untitled-{n}")), window, cx);
     }
 
     // ---- rendering ---------------------------------------------------------
@@ -921,223 +954,29 @@ impl Workspace {
         )
     }
 
-    /// Claude's tab, then a tab per file, diff or review; the rest of the bar
-    /// starts a new conversation on double-click.
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let front = self.active.filter(|_| !self.claude_active).map_or(0, |i| i + 1);
-        let depth = |place: usize| place.abs_diff(front);
-        let mut stack = Stack::new("tab-stack", front).widths(self.tab_widths.clone()).tab(0, self.claude_tab(depth(0), cx));
-        for (i, t) in self.tabs.iter().enumerate() {
-            stack = stack.tab(t.editor.entity_id().as_u64(), self.file_tab(i, depth(i + 1), cx));
-        }
-        let rest = div().debug_selector(|| "tabs-rest".into()).id("tabs-rest").flex_1().h_full().min_w(px(40.)).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-            if ev.click_count() == 2 {
-                this.new_claude(window, cx);
-            }
-        }));
-        let v = cx.entity().downgrade();
-        h_flex()
-            .id("tabs")
-            .h(px(TAB_BAR_H))
-            .pt(px(5.))
-            .w_full()
-            .flex_none()
-            .bg(hex(theme::PAGE))
-            .overflow_x_scroll()
-            .when(self.frozen.is_some(), |d| d.child(self.thaw(cx)))
-            .child(stack)
-            .child(rest)
-            .context_menu(move |menu, _, _| {
-                menu.item(menu_item(&v, "New Claude", |this, window, cx| this.new_claude(window, cx)))
-                    .item(menu_item(&v, "New Document", |this, window, cx| this.new_document(window, cx)))
-            })
-    }
-
-    /// Lets the tabs have their own widths again once the pointer leaves the bar.
-    fn thaw(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
-        canvas(
-            |_, _, _| {},
-            move |bar, (), window, _| {
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && !bar.contains(&ev.position) {
-                        // the workspace may be gone by now, and then so are its tabs
-                        let _ = this.update(cx, |this, cx| {
-                            this.frozen = None;
-                            cx.notify();
-                        });
-                    }
-                });
-            },
-        )
-        .absolute()
-        .inset_0()
-    }
-
-    fn claude_tab(&self, depth: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.agent.read(cx).state();
-        h_flex()
-            .debug_selector(|| "tab-claude".into())
-            .id("tab-claude")
-            .h_full()
-            .flex_none()
-            .gap_2()
-            .px(px(TAB_PAD))
-            .block_mouse_except_scroll() // or the tab behind would be clicked too
-            .child(motion::tab(depth, tab_colors(theme::CARD)))
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .child(gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::TEAL_STRONG)))
-            .child(self.claude_label(cx))
-            .when(state != State::Idle, |d| d.child(crate::agent::dot(state)))
-            .when(self.claude_naming.is_none(), |d| {
-                d.tooltip(tip(if cfg!(target_os = "macos") { "Claude (⌘L). Double-click to name the conversation." } else { "Claude (Ctrl+L). Double-click to name the conversation." }))
-            })
-            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                if ev.click_count() == 2 {
-                    this.start_claude_naming(window, cx);
-                } else {
-                    this.show_claude(window, cx);
-                }
-            }))
-    }
-
-    /// Tab `i`: its name (or the save-as box), the close button, its menu.
-    fn file_tab(&self, i: usize, depth: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = &self.tabs[i];
-        // while closing from the × the tabs keep their widths, so the next × is under the pointer
-        let frozen = self.frozen.as_ref().and_then(|f| f.get(i + 1).copied());
-        let tab_tip: SharedString = match &t.untitled {
-            Some(u) => format!("{u} (not saved yet; {} to pick a name)", if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" }).into(),
-            None => t.path.clone().into(),
-        };
-        let id = ("tab", t.editor.entity_id().as_u64());
-        let tab = h_flex()
-            .debug_selector(|| format!("tab-{i}"))
-            .id(id)
-            .h_full()
-            .flex_none()
-            .gap_2()
-            .pl(px(TAB_PAD))
-            .pr(px(TAB_PAD - 6.))
-            .block_mouse_except_scroll()
-            .child(motion::tab(depth, tab_colors(theme::editor::BG)))
-            .text_sm()
-            .cursor_pointer()
-            .when(t.review.is_some(), |d| d.text_color(hex(0x8a5500)))
-            .when(t.dirty, |d| d.italic())
-            .when_some(frozen, |d, w| d.w(w))
-            .when(t.naming.is_none(), |d| d.tooltip(tip(tab_tip)))
-            .child(div().flex_1().min_w_0().overflow_hidden().child(self.tab_label(i, cx)))
-            .child(
-                div()
-                    .id(("close", i))
-                    .flex_none()
-                    .size(px(18.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(hex(theme::CHROME))
-                    .child(motion::glow(theme::alpha(0x000000, 0.1), px(4.)))
-                    .child(if t.dirty { "●" } else { "×" })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_from_x(i, window, cx);
-                    })),
-            )
-            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                // a double-click renames the file (names an untitled one)
-                if ev.click_count() == 2 {
-                    this.start_naming(i, window, cx);
-                } else {
-                    this.activate(i, window, cx);
-                }
-            }))
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(i, window, cx)))
-            .context_menu(self.tab_menu(i, cx));
-        motion::fade(div().h_full().flex_none().ml(px(-OVERLAP)).child(tab), "tab-in")
-    }
-
-    /// Right-click a tab: Close, and Close Others / Close All when there are others.
-    fn tab_menu(&self, i: usize, cx: &mut Context<Self>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let v = cx.entity().downgrade();
-        let count = self.tabs.len();
-        move |menu, _, _| {
-            let menu = menu.item(menu_item(&v, "Close", move |this, window, cx| this.close_tab(i, window, cx)));
-            if count < 2 {
-                return menu;
-            }
-            menu.item(menu_item(&v, "Close Others", move |this, window, cx| this.close_many(Some(i), window, cx)))
-                .item(menu_item(&v, "Close All", |this, window, cx| this.close_many(None, window, cx)))
-        }
-    }
-
-    /// The tab's name ("Diff: x", "x @ abc1234", "Review: x"), or its save-as box while naming.
-    fn tab_label(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
-        let t = &self.tabs[i];
-        if let Some((input, _)) = &t.naming {
-            let editor = t.editor.clone();
-            return naming::name_box(("tab-name-box", i).into(), input, cx.entity().downgrade(), move |this, to, window, cx| this.finish_naming(&editor, to, window, cx));
-        }
-        let name = tab_name(t);
-        let name = match &t.diff {
-            _ if t.review.is_some() => format!("Review: {name}"),
-            Some(d) if d.read(cx).is_working() => format!("Diff: {name}"),
-            Some(d) => format!("{name} @ {}", d.read(cx).label),
-            None => name,
-        };
-        h_flex()
-            .min_w_0()
-            .gap_1()
-            .child(div().truncate().child(name))
-            .when(t.conflict, |d| d.child(div().flex_none().text_color(hex(0xb06d00)).child("⚠")))
-            .into_any_element()
-    }
-
-    /// Close Others (`keep`) / Close All: clean tabs go at once, edited ones ask.
-    fn close_many(&mut self, keep: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        // from the end, so closing one doesn't move the ones still to close
-        for i in (0..self.tabs.len()).rev() {
-            if Some(i) != keep && i < self.tabs.len() {
-                self.close_tab(i, window, cx);
-            }
-        }
-    }
-
     /// What the front tab shows. Another tab's fades in.
     fn editor_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let file = self.active.filter(|_| !self.claude_active).and_then(|i| self.tabs.get(i));
-        let key = file.map_or(0, |t| t.editor.entity_id().as_u64());
-        let ground = if file.is_some() { theme::editor::BG } else { theme::PAGE };
+        let front = self.active.and_then(|i| self.tabs.get(i));
+        let key = front.map_or(0, |t| t.id);
+        let ground = if front.is_some_and(|t| t.claude.is_none()) { theme::editor::BG } else { theme::PAGE };
         div().size_full().bg(hex(ground)).child(motion::fade(div().size_full().child(self.pane(cx)), ("pane", key)))
     }
 
     fn pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.claude_active {
-            return self.agent.clone().into_any_element();
-        }
         match self.active.and_then(|i| self.tabs.get(i)) {
-            Some(OpenFile { review: Some((view, _)), .. }) => view.clone().into_any_element(),
-            Some(OpenFile { diff: Some(view), .. }) => view.clone().into_any_element(),
+            Some(Tab { claude: Some(c), .. }) => c.pane.clone().into_any_element(),
+            Some(Tab { review: Some((view, _)), .. }) => view.clone().into_any_element(),
+            Some(Tab { diff: Some(view), .. }) => view.clone().into_any_element(),
             Some(t) => Editor::new(&t.editor)
                 .bordered(false)
                 .rounded_none() // it fills its pane
                 .p_0()
                 .h(relative(1.))
                 .font_family(cx.theme().mono_font_family.clone())
-                .text_size(px(13.))
+                .text_size(px(theme::CODE_SIZE))
                 .bg(hex(theme::editor::BG))
                 .into_any_element(),
-            None => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .text_color(hex(theme::CHROME))
-                .child("Select a file and press Enter to open it.")
-                .child(div().text_xs().child(if cfg!(target_os = "macos") { "⌘S saves · ⌘W closes the tab" } else { "Ctrl+S saves · Ctrl+W closes the tab" }))
-                .into_any_element(),
+            None => div().into_any_element(), // only before the first one opens
         }
     }
 
@@ -1193,8 +1032,8 @@ impl Workspace {
     /// the conversation (model, mode, context), what's left of your plan
     /// (usage windows) and Claude on this host (version, plan).
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = self.active.and_then(|i| self.tabs.get(i)).filter(|t| !self.claude_active && t.is_file());
-        let sum = self.agent.read(cx).host_summary();
+        let tab = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.is_file());
+        let sum = self.agent.pane.read(cx).host_summary();
         let pos = tab.map(|t| {
             let p = t.editor.read(cx).cursor_position();
             format!("Ln {}, Col {}", p.line + 1, p.character + 1)
@@ -1246,9 +1085,9 @@ impl Workspace {
         )
     }
 
-    /// Other conversations working or waiting for you; clicking shows Claude.
+    /// Conversations working or waiting for you; clicking shows one.
     fn sb_agents(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (working, waiting) = self.agent.read(cx).counts();
+        let (working, waiting) = self.agent.pane.read(cx).counts();
         if working + waiting == 0 {
             return None;
         }
@@ -1258,7 +1097,7 @@ impl Workspace {
                 .when(waiting > 0, |d| d.text_color(hex(0xf2c94c)))
                 .child(crate::agent::dot(if waiting > 0 { State::Waiting } else { State::Busy }))
                 .child(text)
-                .on_click(cx.listener(|this, _, window, cx| this.show_claude(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.show_wanting(window, cx))),
         )
     }
 
@@ -1279,7 +1118,7 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.usage_open = !this.usage_open;
                     if this.usage_open {
-                        this.agent.update(cx, |a, cx| a.refresh_usage(cx));
+                        this.agent.pane.update(cx, |a, cx| a.refresh_usage(cx));
                     }
                     cx.notify();
                 })),
@@ -1297,7 +1136,7 @@ impl Workspace {
         };
         sb_button("sb-claude").tooltip(tip(t)).text_color(color).child(text).on_click(cx.listener(|this, _, window, cx| {
             // your plan on Anthropic's site when Claude is set up here; the setup card when it isn't
-            let agent = this.agent.read(cx);
+            let agent = this.agent.pane.read(cx);
             match agent.claude_ready() {
                 Some(true) => cx.open_url(if agent.on_subscription() { "https://claude.ai/settings/billing" } else { "https://console.anthropic.com/settings/billing" }),
                 _ => this.show_claude(window, cx),
@@ -1307,7 +1146,7 @@ impl Workspace {
 
     /// The plan-usage popover: every window, when it resets, Refresh, claude.ai.
     fn usage_popover(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let sum = self.agent.read(cx).host_summary();
+        let sum = self.agent.pane.read(cx).host_summary();
         let foot = if !sum.usage_error.is_empty() {
             div().text_color(hex(0xc22a1f)).child(sum.usage_error.clone())
         } else {
@@ -1346,7 +1185,7 @@ impl Workspace {
                     .child(foot)
                     .child(div().flex_1())
                     .child(Button::new("usage-site").small().ghost().label("claude.ai ↗").on_click(|_, _, cx| cx.open_url("https://claude.ai/settings/usage")))
-                    .child(Button::new("usage-refresh").small().ghost().label("Refresh").on_click(cx.listener(|this, _, _, cx| this.agent.update(cx, |a, cx| a.refresh_usage(cx))))),
+                    .child(Button::new("usage-refresh").small().ghost().label("Refresh").on_click(cx.listener(|this, _, _, cx| this.agent.pane.update(cx, |a, cx| a.refresh_usage(cx))))),
             )
     }
 }
@@ -1408,16 +1247,9 @@ fn short_window(label: &str) -> String {
 
 
 const TAB_BAR_H: f32 = 36.;
-/// From a tab's side to its text: the curved foot, what a neighbour may cover, and some air.
-const TAB_PAD: f32 = OVERLAP - FLARE + 10.;
-
-/// The main tabs' colours, over a `pane` of this one.
-fn tab_colors(pane: u32) -> TabColors {
-    TabColors { pane: hex(pane), near: hex(0xc3cbcf), far: hex(0x98a4a9) }
-}
 
 /// The tab's name: the file's, or "Untitled-1" for a new document.
-fn tab_name(t: &OpenFile) -> String {
+fn tab_name(t: &Tab) -> String {
     t.untitled.clone().unwrap_or_else(|| t.path.rsplit('/').next().unwrap_or(&t.path).to_string())
 }
 
@@ -1499,11 +1331,15 @@ impl Render for Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        self.session.close();
+        self.rpc.close();
     }
 }
 
+mod carry;
 mod naming;
+mod tabs;
+
+pub use carry::Carried;
 
 #[cfg(test)]
 mod ui_tests;

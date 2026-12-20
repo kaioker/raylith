@@ -135,12 +135,34 @@ fn monaco_light() -> Option<HighlightTheme> {
 /// The flat dark top bar, as the web client had it: #272727, 48px, no gradient
 /// and no bottom rule.
 pub fn top_bar() -> gpui_kit::component::TitleBar {
-    gpui_kit::component::TitleBar::new().bg(hex(INK)).border_b_0().h(px(48.))
+    gpui_kit::component::TitleBar::new().bg(hex(INK)).border_b_0().h(px(TOP_BAR_H))
 }
+
+/// Code, diffs and the terminal, in pixels.
+pub const CODE_SIZE: f32 = 12.;
+
+/// DM Mono where it's installed, else what the system has.
+fn code_font(installed: &[String]) -> &'static str {
+    const FIRST: &str = "DM Mono";
+    if installed.iter().any(|f| f == FIRST) {
+        FIRST
+    } else if cfg!(target_os = "macos") {
+        "Menlo"
+    } else if cfg!(windows) {
+        "Consolas"
+    } else {
+        "DejaVu Sans Mono"
+    }
+}
+
+/// How far down the window buttons go to sit in the middle of the top bar (they're 14 px tall).
+pub const WINDOW_BUTTONS_TOP: f32 = (TOP_BAR_H - 14.) / 2.;
+const TOP_BAR_H: f32 = 48.;
 
 pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Light, None, cx);
     let code = monaco_light();
+    let mono = code_font(&cx.text_system().all_font_names());
     // Theme::update rebuilds the tokens components paint with, and the base theme
     Theme::update(cx, move |t| {
     if let Some(code) = code {
@@ -149,8 +171,8 @@ pub fn apply(cx: &mut App) {
     t.radius = RADIUS;
     t.radius_lg = RADIUS_LG;
     t.font_size = px(14.);
-    t.mono_font_family = if cfg!(target_os = "macos") { "Menlo" } else if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" }.into();
-    t.mono_font_size = px(13.);
+    t.mono_font_family = mono.into();
+    t.mono_font_size = px(CODE_SIZE);
     let c = &mut t.colors;
     c.background = hex(0xffffff); // inputs and fields; the page sets its own grey
     c.foreground = hex(INK);

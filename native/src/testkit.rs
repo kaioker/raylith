@@ -66,7 +66,7 @@ impl Daemon {
 
     /// What the connect screen hands the workspace.
     pub fn connected(&self) -> crate::connect::Connected {
-        crate::connect::Connected { rpc: self.rpc.clone(), target: self.target.clone(), session: self.session.clone(), server: String::new(), open_file: None }
+        crate::connect::Connected { rpc: self.rpc.clone(), target: self.target.clone(), link: std::rc::Rc::new(crate::connect::Link(self.session.clone())), server: String::new(), open_file: None, tab: None }
     }
 }
 

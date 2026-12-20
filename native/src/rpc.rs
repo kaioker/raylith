@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+type Socket = async_tungstenite::WebSocketStream<smol::net::TcpStream>;
 type Reply = Result<Value, String>;
 /// A prefix and where events starting with it go, with their names.
 type Stream = (String, smol::channel::Sender<(String, Value)>);
@@ -21,6 +22,9 @@ type Stream = (String, smol::channel::Sender<(String, Value)>);
 pub struct Rpc(Arc<Inner>);
 
 struct Inner {
+    /// host:port, and the URL with its token: for [`Rpc::another`]
+    addr: String,
+    request: String,
     next: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
     out: smol::channel::Sender<String>,
@@ -34,12 +38,45 @@ impl Rpc {
     /// `url` is ws://127.0.0.1:PORT/ws, as raylith_connect hands it out.
     pub async fn connect(url: &str, token: &str) -> Result<Rpc, String> {
         let addr = url.strip_prefix("ws://").and_then(|r| r.split('/').next()).ok_or_else(|| format!("not a ws:// url: {url}"))?;
-        let stream = smol::net::TcpStream::connect(addr).await.map_err(|e| format!("could not connect to {url}: {e}"))?;
-        let request = format!("{url}?token={}", encode(token));
-        let (ws, _) = async_tungstenite::client_async(request, stream).await.map_err(|e| format!("could not connect to {url}: {e}"))?;
-        let (mut sink, mut source) = ws.split();
+        let (rpc, out) = Self::unconnected(addr.to_string(), format!("{url}?token={}", encode(token)));
+        let ws = rpc.handshake().await?;
+        rpc.0.clone().run(ws, out);
+        Ok(rpc)
+    }
+
+    /// One more connection to the same raylithd, with its own events: a Claude
+    /// tab's (the daemon streams one conversation per connection), or another
+    /// window's. Calls made before it's up wait for it.
+    pub fn another(&self) -> Rpc {
+        let (rpc, out) = Self::unconnected(self.0.addr.clone(), self.0.request.clone());
+        let new = rpc.clone();
+        smol::spawn(async move {
+            match new.handshake().await {
+                Ok(ws) => new.0.run(ws, out),
+                Err(_) => new.0.hung_up(),
+            }
+        })
+        .detach();
+        rpc
+    }
+
+    /// Sends what's waiting, then hangs up. For the owner of the connection.
+    pub fn close(&self) {
+        self.0.out.close();
+    }
+
+    async fn handshake(&self) -> Result<Socket, String> {
+        let failed = |e: &dyn std::fmt::Display| format!("could not connect to {}: {e}", self.0.addr);
+        let stream = smol::net::TcpStream::connect(&self.0.addr).await.map_err(|e| failed(&e))?;
+        let (ws, _) = async_tungstenite::client_async(&self.0.request, stream).await.map_err(|e| failed(&e))?;
+        Ok(ws)
+    }
+
+    fn unconnected(addr: String, request: String) -> (Rpc, smol::channel::Receiver<String>) {
         let (out, out_rx) = smol::channel::unbounded::<String>();
         let inner = Arc::new(Inner {
+            addr,
+            request,
             next: AtomicU64::new(1),
             pending: Mutex::default(),
             out,
@@ -47,36 +84,7 @@ impl Rpc {
             streams: Mutex::default(),
             closed: AtomicBool::new(false),
         });
-        smol::spawn(async move {
-            while let Ok(text) = out_rx.recv().await {
-                if sink.send(Message::Text(text.into())).await.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        let reader = inner.clone();
-        smol::spawn(async move {
-            while let Some(Ok(msg)) = source.next().await {
-                if let Message::Text(t) = msg
-                    && let Ok(v) = serde_json::from_str::<Value>(&t) {
-                        reader.dispatch(v);
-                    }
-            }
-            reader.closed.store(true, Ordering::SeqCst);
-            for (_, tx) in reader.pending.lock().unwrap().drain() {
-                let _ = tx.send(Err("disconnected".into()));
-            }
-            reader.streams.lock().unwrap().clear();
-            reader.listeners.lock().unwrap().retain(|(name, tx)| {
-                if name == "_closed" {
-                    let _ = tx.try_send(Value::Null);
-                }
-                false
-            });
-        })
-        .detach();
-        Ok(Rpc(inner))
+        (Rpc(inner), out_rx)
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -116,12 +124,55 @@ impl Rpc {
     /// Every pushed `event`, from now on; "_closed" fires once when the socket closes.
     pub fn subscribe(&self, event: &str) -> smol::channel::Receiver<Value> {
         let (tx, rx) = smol::channel::unbounded();
-        self.0.listeners.lock().unwrap().push((event.to_string(), tx));
+        self.0.listeners.lock().unwrap().push((event.to_string(), tx.clone()));
+        if event == "_closed" && self.is_closed() {
+            let _ = tx.try_send(Value::Null); // it closed before anyone asked
+        }
         rx
     }
 }
 
 impl Inner {
+    /// Writes and reads the socket until it closes, or everything sent after [`Rpc::close`].
+    fn run(self: Arc<Self>, ws: Socket, out: smol::channel::Receiver<String>) {
+        let (mut sink, mut source) = ws.split();
+        smol::spawn(async move {
+            while let Ok(text) = out.recv().await {
+                if sink.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+            let _ = sink.close(None).await; // already closed from the other side: fine
+        })
+        .detach();
+        smol::spawn(async move {
+            while let Some(Ok(msg)) = source.next().await {
+                if let Message::Text(t) = msg
+                    && let Ok(v) = serde_json::from_str::<Value>(&t) {
+                        self.dispatch(v);
+                    }
+            }
+            self.hung_up();
+        })
+        .detach();
+    }
+
+    /// Nothing more will arrive: every waiting call fails and the event streams end.
+    fn hung_up(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.out.close();
+        for (_, tx) in self.pending.lock().unwrap().drain() {
+            let _ = tx.send(Err("disconnected".into()));
+        }
+        self.streams.lock().unwrap().clear();
+        self.listeners.lock().unwrap().retain(|(name, tx)| {
+            if name == "_closed" {
+                let _ = tx.try_send(Value::Null);
+            }
+            false
+        });
+    }
+
     fn dispatch(&self, v: Value) {
         if let Some(event) = v.get("event").and_then(Value::as_str) {
             let data = v.get("data").cloned().unwrap_or(Value::Null);

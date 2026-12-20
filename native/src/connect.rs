@@ -7,6 +7,7 @@ use crate::motion;
 use crate::rpc::Rpc;
 use crate::store::{self, Mode, Recent, Store};
 use crate::theme::{self, Corners as _, alpha, hex};
+use crate::workspace::Carried;
 use crate::{PromptMsg, Prompts};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -15,6 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use raylith_connect::{Session, Target, askpass, ssh_config};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,11 +26,23 @@ pub fn init(_cx: &mut App) {}
 pub struct Connected {
     pub rpc: Rpc,
     pub target: Target,
-    pub session: Arc<Session>,
+    pub link: Rc<Link>,
     /// The ssh host as picked, or "" for this computer: names the window.
     pub server: String,
     /// a file to open once connected, relative to the root (the gear's ssh config)
     pub open_file: Option<String>,
+    /// a tab pulled out of another window: what this one starts with
+    pub tab: Option<Carried>,
+}
+
+/// The tunnel (or local raylithd) under a connection. Windows made by pulling a
+/// tab out share it; it closes with the last of them.
+pub struct Link(pub Arc<Session>);
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 /// A connection to make: where, and what to do once connected.
@@ -387,7 +401,7 @@ impl ConnectView {
             self.store.save();
         }
         if let Some(done) = self.on_connected.take() {
-            done(Connected { rpc, target, session, server, open_file }, window, cx);
+            done(Connected { rpc, target, link: Rc::new(Link(session)), server, open_file, tab: None }, window, cx);
         }
     }
 
