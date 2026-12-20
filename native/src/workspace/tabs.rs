@@ -256,7 +256,7 @@ impl Workspace {
             }))
             .when(self.drag.is_some(), |d| d.child(self.watch_drop(cx)))
             .when(self.frozen.is_some(), |d| d.child(self.thaw(cx)))
-            // the first tab's foot would be past the edge it stands on
+            // the first tab begins under the explorer
             .child(div().h_full().flex_none().ml(px(-FLARE)).child(stack))
             .child(rest)
             .context_menu(move |menu, _, _| {
@@ -304,9 +304,9 @@ impl Workspace {
         let closes = claude.is_none() || self.tabs.len() > 1;
         // while closing from the × the tabs keep their widths, so the next × is under the pointer
         let frozen = self.frozen.as_ref().and_then(|f| f.get(i).copied());
-        // the first one stands on the area's edge, unless it's on the move
+        // the first one comes out from under the explorer, unless it's on the move
         let held = self.drag.as_ref().is_some_and(|d| d.id == id);
-        let start = if i == 0 && !held { End::Edge } else { End::Foot };
+        let start = if i == 0 && !held { End::Under } else { End::Foot };
         let loose = self.drag.as_ref().is_some_and(|d| d.id == id && d.out);
         let (v, name) = (cx.entity().downgrade(), SharedString::from(self.title(i, cx)));
         let tab = h_flex()

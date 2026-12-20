@@ -1,7 +1,7 @@
 //! Where two areas of the window meet. One rule for all of them: areas touch,
 //! and the one on top casts a shade on the one below. docs/design.md says why.
 //!
-//! From the bottom up: the explorer, the terminal, the sheet (the open tab),
+//! From the bottom up: the terminal, the sheet (the open tab), the explorer,
 //! and whatever floats (menus, cards being dragged: `theme::Corners::lift`).
 
 use crate::motion;
@@ -35,14 +35,14 @@ pub fn strip(ground: u32) -> Div {
 #[derive(Clone, Copy)]
 pub enum From {
     Above,
-    Right,
+    Left,
 }
 
 /// A shade's colours, `strength` 0 to 1.
 fn gradient(from: From, strength: f32) -> Background {
     let angle = match from {
         From::Above => 180.,
-        From::Right => 270.,
+        From::Left => 90.,
     };
     linear_gradient(angle, linear_color_stop(alpha(BLACK, DARK * strength), 0.), linear_color_stop(alpha(BLACK, 0.), 1.))
 }
@@ -50,10 +50,10 @@ fn gradient(from: From, strength: f32) -> Background {
 /// The shade on an area from the one on top of it. Make it the last child of
 /// the lower one, which has to be `relative`.
 pub fn shade(from: From) -> Div {
-    let strip = div().absolute().top_0().right_0().bg(gradient(from, 1.));
+    let strip = div().absolute().top_0().left_0().bg(gradient(from, 1.));
     match from {
-        From::Above => strip.left_0().h(SHADE),
-        From::Right => strip.bottom_0().w(SHADE),
+        From::Above => strip.right_0().h(SHADE),
+        From::Left => strip.bottom_0().w(SHADE),
     }
 }
 

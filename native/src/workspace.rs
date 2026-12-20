@@ -1009,7 +1009,7 @@ impl Workspace {
         };
         let changes = if self.changes > 0 { format!("Changes ({})", self.changes) } else { "Changes".into() };
         let files = tab("side-files", "Files".into(), !on, (End::Edge, End::Foot)).ml(px(-FLARE)).on_click(cx.listener(|this, _, _, cx| this.show_side(false, cx)));
-        let changes = tab("side-changes", changes, on, (End::Foot, End::Under)).ml(px(-OVERLAP)).on_click(cx.listener(|this, _, _, cx| this.show_side(true, cx)));
+        let changes = tab("side-changes", changes, on, (End::Foot, End::Edge)).mr(px(-FLARE)).ml(px(-OVERLAP)).on_click(cx.listener(|this, _, _, cx| this.show_side(true, cx)));
         let panel = if on { self.git.clone().into_any_element() } else { self.tree.clone().into_any_element() };
         v_flex()
             .debug_selector(|| "explorer".into())
@@ -1018,7 +1018,6 @@ impl Workspace {
             .bg(hex(theme::SIDEBAR))
             .child(div().flex_none().h(px(TAB_BAR_H)).pt(px(5.)).bg(hex(theme::CHROME)).child(Stack::new("side-stack", usize::from(on)).wide().tab(0, files).tab(1, changes)))
             .child(div().flex_1().min_h_0().child(motion::fade(div().size_full().child(panel), ("side-pane", u64::from(on)))))
-            .child(seam::shade(seam::From::Right))
     }
 
     fn terminal_box(&self, cx: &App) -> impl IntoElement {
@@ -1314,11 +1313,18 @@ impl Render for Workspace {
                         .with_handle_appearance(seam::handle(color))
                         .child(resizable_panel().size(px(250.)).size_range(px(160.)..px(600.)).child(self.sidebar(cx)))
                         .child(resizable_panel().child(
-                            v_resizable("center-split")
-                                .with_handle_appearance(seam::handle(color))
-                                // the terminal never takes the room Claude's messages and message box need
-                                .child(resizable_panel().size_range(px(300.)..Pixels::MAX).child(v_flex().size_full().child(self.tab_bar(cx)).child(div().flex_1().min_h_0().child(self.editor_area(cx)))))
-                                .child(resizable_panel().size(px(240.)).size_range(px(60.)..Pixels::MAX).visible(self.terminal_open).child(self.terminal_box(cx))),
+                            // all of it lies under the explorer
+                            div()
+                                .relative()
+                                .size_full()
+                                .child(
+                                    v_resizable("center-split")
+                                        .with_handle_appearance(seam::handle(color))
+                                        // the terminal never takes the room Claude's messages and message box need
+                                        .child(resizable_panel().size_range(px(300.)..Pixels::MAX).child(v_flex().size_full().child(self.tab_bar(cx)).child(div().flex_1().min_h_0().child(self.editor_area(cx)))))
+                                        .child(resizable_panel().size(px(240.)).size_range(px(60.)..Pixels::MAX).visible(self.terminal_open).child(self.terminal_box(cx))),
+                                )
+                                .child(seam::shade(seam::From::Left)),
                         )),
                 ),
             )

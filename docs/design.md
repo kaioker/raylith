@@ -19,15 +19,15 @@ From the bottom up:
 
 | Layer | What | Edge |
 |---|---|---|
-| Explorer | Files and Changes | shaded along its right side by the two areas beside it |
-| Terminal | the shell | shaded along its top by the sheet |
-| Sheet | the open tab: code, Claude, a diff | square: it runs straight along the terminal |
+| Terminal | the shell | shaded along its top by the sheet, and on the left by the explorer |
+| Sheet | the open tab: code, Claude, a diff | shaded on the left by the explorer, tabs and all |
+| Explorer | Files and Changes | on top of both: nothing shades it |
 | Floating | menus, dialogs, a tab being dragged | `lift()`: large corners and a shadow all round |
 
 The top bar and the footer are the frame. They aren't in the pile, so they cast nothing; a line in the server's colour runs along each.
 
 - **Areas touch.** No gaps, no cards-in-a-tray. Use `seam::shade`.
-- **Tabs have feet only where there's room for them.** The first tab goes straight down its area's edge, one piece with what's under it; the explorer's last tab runs on under the main area. Two feet meeting at a seam make a pocket that belongs to neither side.
+- **Tabs have feet only where there's room for them.** The area on top has a tab that goes straight down its edge, one piece with what's under it (the explorer's **Changes**); the area below has one that comes out from under it (the first tab). Two feet meeting at a seam make a pocket that belongs to neither side.
 - **No lines between areas.** A pale line is invisible on one side and glaring on the other. `seam::hairline` is for parts of one card.
 - **The two accent lines match**: `seam::accent`, 2 px, at the top and the bottom, and nowhere else.
 - **Neighbours differ in shade**, so they read as two areas even without the shade between them. That's why the footer isn't the terminal's grey.
