@@ -34,6 +34,7 @@ func main() {
 	root := flag.String("root", ".", "project folder to serve")
 	listen := flag.String("listen", "127.0.0.1:0", "address to listen on (keep it on 127.0.0.1)")
 	claudeBin := flag.String("claude", "claude", "path to the claude CLI")
+	codexBin := flag.String("codex", "codex-acp", "path to codex-acp, which runs Codex conversations")
 	flag.StringVar(&ghBin, "gh", "gh", "path to the GitHub CLI (Publish to GitHub)")
 	permMode := flag.String("permission-mode", "default", "claude permission mode: default, acceptEdits, plan, ...")
 	model := flag.String("model", "", "claude model (empty = your Claude Code default)")
@@ -81,6 +82,7 @@ func main() {
 
 	srv := NewServer(absRoot, *token, AgentConfig{
 		Bin:         *claudeBin,
+		CodexBin:    *codexBin,
 		Mode:        *permMode,
 		Model:       *model,
 		AllowAPIKey: *allowAPIKey,

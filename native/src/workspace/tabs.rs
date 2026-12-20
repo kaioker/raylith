@@ -82,7 +82,13 @@ impl Workspace {
 
     /// A new conversation in a new tab (the others keep running).
     pub(super) fn new_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.agent.pane.read(cx).blank();
+        let draft = self.agent.pane.read(cx).blank_for("");
+        self.open_claude(draft, window, cx);
+    }
+
+    /// A new Codex conversation in a new tab.
+    pub(super) fn new_codex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.agent.pane.read(cx).blank_for(crate::agent::CODEX);
         self.open_claude(draft, window, cx);
     }
 
@@ -260,6 +266,7 @@ impl Workspace {
             .child(rest)
             .context_menu(move |menu, _, _| {
                 menu.item(menu_item(&v, "New Claude", |this, window, cx| this.new_claude(window, cx)))
+                    .item(menu_item(&v, "New Codex", |this, window, cx| this.new_codex(window, cx)))
                     .item(menu_item(&v, "New Document", |this, window, cx| this.new_document(window, cx)))
             })
     }
@@ -323,7 +330,7 @@ impl Workspace {
             .when(loose, |d| d.opacity(0.35))
             .when_some(frozen, |d, w| d.w(w))
             .when(t.naming.is_none(), |d| {
-                d.tooltip(tip(self.tab_tip(i))).on_drag(TabDrag(id), move |_, grab, window, cx| {
+                d.tooltip(tip(self.tab_tip(i, cx))).on_drag(TabDrag(id), move |_, grab, window, cx| {
                     // only a window that's closing has no workspace to tell
                     let _ = v.update(cx, |this, cx| this.lift(id, grab.x, window, cx));
                     cx.new(|_| Ghost { ws: v.clone(), name: name.clone() })
@@ -365,11 +372,11 @@ impl Workspace {
             }))
     }
 
-    fn tab_tip(&self, i: usize) -> SharedString {
+    fn tab_tip(&self, i: usize, cx: &App) -> SharedString {
         let mac = cfg!(target_os = "macos");
         let t = &self.tabs[i];
-        if t.claude.is_some() {
-            return format!("Claude ({}). Double-click to name the conversation.", if mac { "⌘L" } else { "Ctrl+L" }).into();
+        if let Some(c) = &t.claude {
+            return format!("{} ({}). Double-click to name the conversation.", c.pane.read(cx).who(), if mac { "⌘L" } else { "Ctrl+L" }).into();
         }
         match &t.untitled {
             Some(u) => format!("{u} (not saved yet; {} to pick a name)", if mac { "⌘S" } else { "Ctrl+S" }).into(),
@@ -403,7 +410,7 @@ impl Workspace {
     pub(super) fn title(&self, i: usize, cx: &App) -> String {
         let t = &self.tabs[i];
         if let Some(c) = &t.claude {
-            return Some(c.pane.read(cx).conversation_title()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Claude".into());
+            return Some(c.pane.read(cx).conversation_title()).filter(|n| !n.is_empty()).unwrap_or_else(|| c.pane.read(cx).who().into());
         }
         let name = tab_name(t);
         match &t.diff {

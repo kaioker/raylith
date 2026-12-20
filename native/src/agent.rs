@@ -29,6 +29,11 @@ use std::time::Instant;
 pub const DEFAULT_MODE: &str = "auto";
 const MODES: [(&str, &str); 4] = [("default", "Ask"), ("acceptEdits", "Edit automatically"), ("plan", "Plan"), ("auto", "Auto")];
 const MODELS: [(&str, &str); 4] = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
+/// Who a new conversation talks to: "" is Claude; Codex lists its own modes and models.
+const AGENTS: [(&str, &str); 2] = [("", "Claude"), (CODEX, "Codex")];
+pub const CODEX: &str = "codex";
+/// What a dropdown offers: (value, label).
+type Options = Vec<(String, String)>;
 const EDIT_TOOLS: [&str; 4] = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
 
 /// Commands Raylith handles itself, before Claude sees them.
@@ -105,6 +110,19 @@ pub struct SessionInfo {
     pub created: i64,
     pub updated: i64,
     pub context: Option<ContextUsage>,
+    /// "codex", or empty for Claude
+    pub agent: String,
+    /// what the agent offers, when it isn't Claude
+    pub modes: Vec<Choice>,
+    pub models: Vec<Choice>,
+}
+
+/// A mode or model the agent offers.
+#[derive(Deserialize, Clone, Default, Debug)]
+#[serde(default)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Deserialize, Clone, Default, Debug)]
@@ -298,6 +316,11 @@ enum RewindState {
     Failed(String),
 }
 
+/// The message box's hint.
+fn hint(who: &str, host: &str) -> String {
+    format!("Ask {who} on {host}…  @ for files, / for commands")
+}
+
 /// What a new pane starts on.
 pub enum Begin {
     /// the conversation used last, if any is open
@@ -311,6 +334,7 @@ pub enum Begin {
 pub struct Draft {
     sid: Option<String>,
     title: Option<String>,
+    agent: String,
     mode: String,
     model: String,
     text: String,
@@ -420,6 +444,10 @@ pub struct AgentPane {
     replaying: bool,
 
     composer: Entity<TextareaState>,
+    /// who a new conversation here talks to (AGENTS); an open one says itself
+    agent: String,
+    /// the agent the message box's hint names
+    hint_for: &'static str,
     mode: String,
     model: String,
     commands: Vec<String>,
@@ -468,11 +496,12 @@ impl AgentPane {
     pub fn new(rpc: Rpc, root: String, server: String, begin: Begin, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft = if let Begin::This(d) = &begin { (**d).clone() } else { Draft::default() };
         let host = if server.is_empty() { "this computer".to_string() } else { server.clone() };
+        let who = if draft.agent == CODEX { "Codex" } else { "Claude" };
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 12)
                 .submit_on_enter(true)
-                .placeholder(format!("Ask Claude on {host}…  @ for files, / for commands"))
+                .placeholder(hint(who, &host))
                 .default_value(draft.text)
         });
         let subs = vec![crate::servers::watch(cx), cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| match ev {
@@ -519,7 +548,10 @@ impl AgentPane {
             turn_start: None,
             replaying: false,
             composer,
-            mode: if draft.mode.is_empty() { DEFAULT_MODE.into() } else { draft.mode },
+            hint_for: who,
+            // Codex says which modes it has once it starts
+            mode: if draft.mode.is_empty() && draft.agent.is_empty() { DEFAULT_MODE.into() } else { draft.mode },
+            agent: draft.agent,
             model: draft.model,
             commands: Vec::new(),
             term_commands: Vec::new(),
@@ -568,9 +600,54 @@ impl AgentPane {
         }
     }
 
-    /// A new conversation like this one: same permission mode and model.
+    /// A new conversation like this one: same agent, permission mode and model.
     pub fn blank(&self) -> Draft {
-        Draft { mode: self.mode.clone(), model: self.model.clone(), ..Draft::default() }
+        Draft { agent: self.agent().to_string(), mode: self.mode.clone(), model: self.model.clone(), ..Draft::default() }
+    }
+
+    /// A new conversation with `agent`: like this one if it's the same agent.
+    pub fn blank_for(&self, agent: &str) -> Draft {
+        if agent == self.agent() { self.blank() } else { Draft { agent: agent.to_string(), ..Draft::default() } }
+    }
+
+    /// Who the shown conversation talks to, or a new one would: "" is Claude.
+    pub fn agent(&self) -> &str {
+        self.current_session().map_or(self.agent.as_str(), |s| s.agent.as_str())
+    }
+
+    pub fn is_codex(&self) -> bool {
+        self.agent() == CODEX
+    }
+
+    /// The agent's name, for what the pane says.
+    pub fn who(&self) -> &'static str {
+        if self.is_codex() { "Codex" } else { "Claude" }
+    }
+
+    /// Picks who a new conversation talks to; the modes and models are that agent's.
+    fn set_agent(&mut self, agent: &str, cx: &mut Context<Self>) {
+        if self.current.is_some() || agent == self.agent {
+            return;
+        }
+        self.agent = agent.to_string();
+        self.mode = if agent.is_empty() { DEFAULT_MODE.into() } else { String::new() };
+        self.model.clear();
+        cx.emit(AgentEvent::State);
+        cx.notify();
+    }
+
+    /// The modes and models to pick from: Claude's own, or what the agent offered.
+    fn choices(&self) -> (Options, Options) {
+        let own = |l: &[(&str, &str)]| l.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect();
+        if !self.is_codex() {
+            return (own(&MODES), own(&MODELS));
+        }
+        let s = self.current_session();
+        let list = |c: Option<&Vec<Choice>>| -> Options {
+            let v: Vec<_> = c.map(|c| c.iter().map(|c| (c.id.clone(), c.name.clone())).collect()).unwrap_or_default();
+            if v.is_empty() { vec![(String::new(), "Default".into())] } else { v }
+        };
+        (list(s.map(|s| &s.modes)), list(s.map(|s| &s.models)))
     }
 
     /// The conversation shown, None for one not started yet.
@@ -758,10 +835,10 @@ impl AgentPane {
             usage_age: self.probe.as_ref().map(|p| ((now - p.at) / 60000).max(0)),
             usage_error: self.probe_error.clone(),
             conversation: current.map(|c| {
-                let model = MODELS.iter().find(|(v, _)| *v == c.model).map_or(c.model.as_str(), |(_, l)| l);
-                let mode = if c.mode.is_empty() { "default" } else { c.mode.as_str() };
-                let mode = MODES.iter().find(|(v, _)| *v == mode).map_or(mode, |(_, l)| l);
-                format!("{model} · {mode}")
+                let (modes, models) = self.choices();
+                let name = |list: &[(String, String)], v: &str| list.iter().find(|(id, _)| id == v).map_or(v.to_string(), |(_, l)| l.clone());
+                let mode = if c.mode.is_empty() && c.agent.is_empty() { "default" } else { c.mode.as_str() };
+                format!("{} · {}", name(&models, &c.model), name(&modes, mode))
             }),
             context: current.and_then(|c| c.context.clone()),
         }
@@ -1131,13 +1208,13 @@ impl AgentPane {
     fn send(&mut self, out: Value, cx: &mut Context<Self>) {
         let rpc = self.rpc.clone();
         let current = self.current.clone();
-        let (mode, model) = (self.mode.clone(), self.model.clone());
+        let (agent, mode, model) = (self.agent.clone(), self.mode.clone(), self.model.clone());
         let title = if current.is_none() { self.pending_title.take() } else { None };
         self.log.set_follow_mode(FollowMode::Tail);
         self._tasks.push(cx.spawn(async move |this, cx| {
             let sid = match current {
                 Some(sid) => sid,
-                None => match rpc.get::<SessionInfo>("agent.new", json!({ "mode": mode, "model": model, "title": title })).await {
+                None => match rpc.get::<SessionInfo>("agent.new", json!({ "agent": agent, "mode": mode, "model": model, "title": title })).await {
                     Ok(s) => {
                         let sid = s.sid.clone();
                         let _ = this.update(cx, |this, cx| {
@@ -1169,6 +1246,8 @@ impl AgentPane {
     /// /clear, /plan, /model, /help, /resume: true when handled here (the rest go to Claude).
     fn slash(&mut self, name: &str, args: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match name {
+            // Codex has its own: they go to it
+            "plan" | "model" | "login" | "doctor" if self.is_codex() => return false,
             "clear" | "new" => self.new_conversation(window, cx),
             "resume" => {
                 if !self.menu_open {
@@ -1744,12 +1823,17 @@ impl AgentPane {
             return false;
         }
         match m["type"].as_str().unwrap_or_default() {
-            "system" if m["subtype"] == "init" => {
-                let banner = format!("Claude Code {} · {}", m["claude_code_version"].as_str().unwrap_or_default(), m["model"].as_str().unwrap_or_default());
-                if banner != self.banner {
-                    self.note(banner.clone());
+            "system" if m["subtype"] == "raylith_note" => self.note(m["text"].as_str().unwrap_or_default().to_string()),
+            "system" if m["subtype"] == "init" || m["subtype"] == "commands" => {
+                if m["subtype"] == "init" {
+                    let parts = [m["agent"].as_str().unwrap_or("Claude Code"), m["claude_code_version"].as_str().unwrap_or_default()];
+                    let model = m["model"].as_str().unwrap_or_default();
+                    let banner = format!("{} · {model}", parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" "));
+                    if banner != self.banner {
+                        self.note(banner.clone());
+                    }
+                    self.banner = banner;
                 }
-                self.banner = banner;
                 if let Some(list) = m["slash_commands"].as_array() {
                     self.saw_init = true;
                     let term = m["terminal_slash_commands"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -1939,7 +2023,15 @@ impl AgentPane {
         let input = &block["input"];
         let file = input["file_path"].as_str().or(input["notebook_path"].as_str()).filter(|p| self.in_project(p)).map(|p| (self.rel(p), EDIT_TOOLS.contains(&name.as_str())));
         let id = block["id"].as_str().unwrap_or_default().to_string();
-        self.items.push(Item::Tool { summary: self.summarize(&name, input), detail: tool_detail(&name, input), name, result: None, open: false, file });
+        let (summary, detail) = (self.summarize(&name, input), tool_detail(&name, input));
+        // shown again (Codex says more about a tool as it goes): the same row, updated
+        if let Some(&i) = self.tools.get(&id)
+            && let Some(Item::Tool { result, open, .. }) = self.items.get(i) {
+                let (result, open) = (result.clone(), *open);
+                self.items[i] = Item::Tool { summary, detail, name, result, open, file };
+                return;
+            }
+        self.items.push(Item::Tool { summary, detail, name, result: None, open: false, file });
         self.tools.insert(id, self.items.len() - 1);
     }
 
@@ -1990,7 +2082,8 @@ impl AgentPane {
                 detail: tool_detail(tool, input),
             }
         };
-        let edit = EDIT_TOOLS.contains(&tool) && tool != "NotebookEdit" && input["file_path"].as_str().is_some_and(|p| self.in_project(p));
+        // Codex takes a change as it is or not at all: nothing to review and edit
+        let edit = !self.is_codex() && EDIT_TOOLS.contains(&tool) && tool != "NotebookEdit" && input["file_path"].as_str().is_some_and(|p| self.in_project(p));
         if edit {
             self.to_review.push((request_id.clone(), tool.to_string(), input.clone()));
         }
@@ -2172,6 +2265,9 @@ impl AgentPane {
     /// Claude Code (official installer, in the terminal) and goes straight on to
     /// the subscription login; another just logs in.
     fn setup_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.is_codex() {
+            return None; // Claude Code's install and login: nothing to do with Codex
+        }
         let s = self.claude.as_ref()?;
         let api_only = s.logged_in && !s.uses_subscription();
         if self.setup == Setup::Idle && (s.uses_subscription() || (api_only && self.setup_not_now)) {
@@ -2476,7 +2572,7 @@ impl AgentPane {
             return card.child(div().text_xs().text_color(hex(theme::CHROME)).child(done.clone())).into_any_element();
         }
         let mut actions = h_flex().flex_wrap().gap_2().pt_1();
-        let feedback_label: (&'static str, &'static str);
+        let feedback_label: Option<(&'static str, &'static str)>;
         match perm {
             Perm::Tool { .. } => {
                 let (a, b) = (id.clone(), id.clone());
@@ -2493,14 +2589,15 @@ impl AgentPane {
                             .on_click(cx.listener(move |this, _, _, cx| this.open_review(&r, cx))),
                     );
                 }
-                feedback_label = ("Tell Claude instead…", "What should Claude do instead?");
+                // Codex takes no reason with a refusal: you tell it in your next message
+                feedback_label = (!self.is_codex()).then_some(("Tell Claude instead…", "What should Claude do instead?"));
             }
             Perm::Plan { .. } => {
                 let (a, b) = (id.clone(), id.clone());
                 actions = actions
                     .child(Button::new(("plan-auto", i)).primary().small().label("Approve, edit automatically").on_click(cx.listener(move |this, _, _, cx| this.answer(a.clone(), json!({ "allow": true, "mode": "acceptEdits" }), cx))))
                     .child(Button::new(("plan-ask", i)).small().label("Approve, ask before edits").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": true, "mode": "default" }), cx))));
-                feedback_label = ("Keep planning…", "What should change in the plan?");
+                feedback_label = Some(("Keep planning…", "What should change in the plan?"));
             }
             Perm::Ask { questions, .. } => {
                 let (a, b) = (id.clone(), id.clone());
@@ -2508,11 +2605,13 @@ impl AgentPane {
                     actions = actions.child(Button::new(("ask-go", i)).primary().small().label("Answer").on_click(cx.listener(move |this, _, _, cx| this.submit_answers(a.clone(), cx))));
                 }
                 actions = actions.child(Button::new(("ask-skip", i)).small().ghost().label("Skip").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": false, "message": "The user declined to answer." }), cx))));
-                feedback_label = ("Something else…", "Your answer, in your own words");
+                feedback_label = Some(("Something else…", "Your answer, in your own words"));
             }
         }
-        let f = id.clone();
-        actions = actions.child(Button::new(("fb", i)).small().ghost().label(feedback_label.0).on_click(cx.listener(move |this, _, window, cx| this.open_feedback(f.clone(), feedback_label.1, window, cx))));
+        if let Some((label, prompt)) = feedback_label {
+            let f = id.clone();
+            actions = actions.child(Button::new(("fb", i)).small().ghost().label(label).on_click(cx.listener(move |this, _, window, cx| this.open_feedback(f.clone(), prompt, window, cx))));
+        }
         card = card.child(actions);
         if let Some((fid, input)) = &self.feedback
             && fid == request_id {
@@ -2571,8 +2670,8 @@ impl AgentPane {
 
     /// A dropdown under the message box: every option, the current one ticked;
     /// picking one changes it at once (for the running conversation too).
-    fn picker(&self, key: &'static str, title: &'static str, options: &'static [(&'static str, &'static str)], current: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let label = options.iter().find(|(v, _)| *v == current).map_or(current, |(_, l)| l);
+    fn picker(&self, key: &'static str, title: &'static str, options: Options, current: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = options.iter().find(|(v, _)| v == current).map_or(current.to_string(), |(_, l)| l.clone());
         let view = cx.entity().downgrade();
         let current = current.to_string();
         Button::new(SharedString::from(format!("{key}-picker")))
@@ -2582,9 +2681,9 @@ impl AgentPane {
             .dropdown_caret(true)
             .label(format!("{title}: {label}"))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                for (v, l) in options {
-                    let view = view.clone();
-                    let item = PopupMenuItem::new(*l).checked(*v == current).on_click(move |_, _, cx| {
+                for (v, l) in &options {
+                    let (view, v) = (view.clone(), v.clone());
+                    let item = PopupMenuItem::new(l.clone()).checked(v == current).on_click(move |_, _, cx| {
                         // the pane may have closed while the menu was open: nothing to change then
                         let _ = view.update(cx, |this, cx| this.configure(json!({ key: v }), cx));
                     });
@@ -2594,12 +2693,37 @@ impl AgentPane {
             })
     }
 
+    /// Who a new conversation talks to; once it starts, that's settled.
+    fn agent_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity().downgrade();
+        let current = self.agent.clone();
+        Button::new("agent-picker")
+            .debug_selector(|| "agent-picker".into())
+            .xsmall()
+            .outline()
+            .dropdown_caret(true)
+            .label(format!("Agent: {}", self.who()))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                for (v, l) in AGENTS {
+                    let view = view.clone();
+                    let item = PopupMenuItem::new(l).checked(v == current).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.set_agent(v, cx));
+                    });
+                    menu = menu.item(item);
+                }
+                menu
+            })
+    }
+
     fn composer_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let modes = self.picker("mode", "Permission mode", &MODES, &self.mode, cx);
-        let models = self.picker("model", "Model", &MODELS, &self.model, cx);
+        let (mode_list, model_list) = self.choices();
+        let agent = self.current.is_none().then(|| self.agent_picker(cx));
+        let modes = self.picker("mode", if self.is_codex() { "Mode" } else { "Permission mode" }, mode_list, &self.mode, cx);
+        let models = self.picker("model", "Model", model_list, &self.model, cx);
         let busy = state_of(self.current_session()) != State::Idle;
         let color = crate::servers::color(&self.server, cx);
         // the file you're looking at (and your selection) goes along; click to stop sharing it
+        let who = self.who();
         let context = self.editor_context(cx).map(|c| {
             let on = self.share_editor;
             h_flex()
@@ -2618,7 +2742,7 @@ impl AgentPane {
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child(if c.selection.is_some() { "selection" } else { "file" }))
                 .child(c.label())
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(if on { "Claude sees this. Click to stop sharing it." } else { "Not shared with Claude. Click to share it." }).build(window, cx)
+                    gpui_kit::component::tooltip::Tooltip::new(if on { format!("{who} sees this. Click to stop sharing it.") } else { format!("Not shared with {who}. Click to share it.") }).build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.share_editor = !this.share_editor;
@@ -2631,7 +2755,7 @@ impl AgentPane {
             let on = self.share_tree;
             let tip = format!(
                 "{}\n\n{}",
-                if on { "Claude sees what you selected in the explorer. Click to stop sharing it." } else { "Not shared with Claude. Click to share your explorer selection." },
+                if on { format!("{who} sees what you selected in the explorer. Click to stop sharing it.") } else { format!("Not shared with {who}. Click to share your explorer selection.") },
                 sel.join("\n")
             );
             h_flex()
@@ -2771,6 +2895,7 @@ impl AgentPane {
             .child(
                 h_flex()
                     .gap_3()
+                    .children(agent)
                     .child(modes)
                     .child(models)
                     .child(div().flex_1())
@@ -2822,8 +2947,8 @@ impl AgentPane {
                     .gap_2()
                     .text_color(hex(theme::CHROME))
                     .child(Icon::new(IconName::Bot).size(px(32.)).text_color(hex(theme::TEAL)))
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child("What should Claude do?"))
-                    .child(div().text_sm().child("Claude works in this folder on the host. Conversations keep running when you disconnect.")),
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(format!("What should {} do?", self.who())))
+                    .child(div().text_sm().child(format!("{} works in this folder on the host. Conversations keep running when you disconnect.", self.who()))),
             )
         })
     }
@@ -2864,8 +2989,13 @@ impl Drop for AgentPane {
 }
 
 impl Render for AgentPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_log();
+        if self.hint_for != self.who() {
+            let (who, host) = (self.who(), self.host.clone());
+            self.hint_for = who;
+            self.composer.update(cx, |c, cx| c.set_placeholder(hint(who, &host), window, cx));
+        }
         let rows = cx.processor(|this, ix, window, cx| this.log_row(ix, window, cx));
         let log = self.log.clone();
         v_flex()
@@ -2997,6 +3127,32 @@ mod view {
 
     #[test]
     #[ignore]
+    fn codex_is_drawn_like_claude() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-codex");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let draft = super::Draft { agent: super::CODEX.into(), ..Default::default() };
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::This(Box::new(draft)), window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        pane.update(cx, |p, _| {
+            assert_eq!((p.who(), p.mode_and_model()), ("Codex", (String::new(), String::new())), "Codex starts on its own defaults");
+            p.apply("agent", json!({"m": {"type": "system", "subtype": "init", "agent": "Codex", "claude_code_version": "9.9", "model": "GPT-5"}}));
+            p.apply("agent", json!({"m": {"type": "system", "subtype": "raylith_note", "text": "Sign in first."}}));
+            let tool = |name: &str, input: serde_json::Value| json!({"m": {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c1", "name": name, "input": input}]}}});
+            p.apply("agent", tool("Bash", json!({"command": "ls"})));
+            p.apply("agent", tool("Edit", json!({"file_path": "/x/a.rs", "old_string": "a", "new_string": "b"})));
+            let notes: Vec<_> = p.items.iter().filter_map(|i| if let Item::Note(n) = i { Some(n.as_str()) } else { None }).collect();
+            assert_eq!(notes, ["Codex 9.9 · GPT-5", "Sign in first."]);
+            let tools: Vec<_> = p.items.iter().filter_map(|i| if let Item::Tool { name, .. } = i { Some(name.as_str()) } else { None }).collect();
+            assert_eq!(tools, ["Edit"], "a tool shown again is one row, updated");
+        });
+        pane.update(cx, |p, cx| p.set_agent("", cx));
+        assert_eq!(pane.read_with(cx, |p, _| (p.who(), p.mode_and_model().0)), ("Claude", super::DEFAULT_MODE.to_string()));
+    }
+
+    #[test]
+    #[ignore]
     fn follows_the_text_until_you_scroll_up_and_keeps_thinking_open() {
         let mut cx = crate::testkit::ui_app();
         let d = crate::testkit::local_daemon("agent-view");
@@ -3060,6 +3216,21 @@ mod wire {
             assert_eq!(r.title, "Ship it");
             assert!(d.rpc.call("agent.rename", json!({ "sid": s.sid, "title": "   " })).await.is_err(), "an empty name was taken");
             assert!(d.rpc.call("agent.rename", json!({ "sid": "nope", "title": "x" })).await.is_err(), "renamed a conversation that isn't there");
+            d.rpc.call("agent.close", json!({ "sid": s.sid })).await.expect("agent.close");
+        });
+    }
+    #[test]
+    #[ignore]
+    fn codex_conversations() {
+        let d = crate::testkit::daemon("codex");
+        smol::block_on(async {
+            assert!(d.rpc.call("agent.new", json!({ "agent": "gpt" })).await.is_err(), "took an agent there isn't");
+            // Codex names its modes and models once it starts: none yet
+            let s: super::SessionInfo = d.rpc.get("agent.new", json!({ "agent": "codex", "mode": "", "model": "" })).await.expect("agent.new");
+            assert_eq!((s.agent.as_str(), s.mode.as_str(), s.running), ("codex", "", false));
+            d.rpc.call("agent.config", json!({ "sid": s.sid, "model": "gpt-5" })).await.expect("a model picked before it starts");
+            let e = d.rpc.call("agent.rewind", json!({ "sid": s.sid, "uuid": "x", "dryRun": true })).await.expect_err("rewound Codex");
+            assert!(e.contains("can't be rewound"), "{e}");
             d.rpc.call("agent.close", json!({ "sid": s.sid })).await.expect("agent.close");
         });
     }

@@ -35,6 +35,7 @@ import (
 
 type AgentConfig struct {
 	Bin         string
+	CodexBin    string // codex-acp, for Codex conversations (codex.go)
 	Mode        string
 	Model       string
 	AllowAPIKey bool
@@ -79,6 +80,8 @@ type Session struct {
 	lastAsst     string     // uuid of the latest top-level assistant message (a fork point)
 	unpaired     []*UserMsg // sent messages claude hasn't echoed yet (FIFO)
 	userCount    int
+
+	codex *codexState // set for a Codex conversation, which leaves the Claude fields unused
 
 	// guarded by a.hmu
 	history   []event
@@ -127,6 +130,9 @@ type SessionInfo struct {
 	Created  int64         `json:"created"`
 	Updated  int64         `json:"updated"`
 	Context  *ContextUsage `json:"context,omitempty"`
+	Agent    string        `json:"agent,omitempty"` // "codex"; empty for Claude
+	Modes    []Choice      `json:"modes,omitempty"` // what the agent offers, when it isn't Claude
+	Models   []Choice      `json:"models,omitempty"`
 }
 
 const maxHistory = 20000 // events per session; partial-text deltas are not kept
@@ -268,17 +274,24 @@ func (a *Agents) withSession(fn func(*Session, *Conn, json.RawMessage) (any, err
 
 // ---- sessions -----------------------------------------------------------
 
-func (a *Agents) create(claudeID, mode, model string) *Session {
-	if mode == "" {
-		mode = a.cfg.Mode
-	}
-	if model == "" {
-		model = a.cfg.Model
+func (a *Agents) create(agent, claudeID, mode, model string) *Session {
+	var codex *codexState
+	if agent == agentCodex {
+		// Codex says which modes and models it has once it starts; these wait till then
+		codex = &codexState{perms: map[string]codexPerm{}, wantMode: mode, wantModel: model}
+		mode, model = "", ""
+	} else {
+		if mode == "" {
+			mode = a.cfg.Mode
+		}
+		if model == "" {
+			model = a.cfg.Model
+		}
 	}
 	now := time.Now()
 	s := &Session{
 		a: a, ID: randID(), created: now, updated: now,
-		claudeID: claudeID, mode: mode, model: model,
+		claudeID: claudeID, mode: mode, model: model, codex: codex,
 		pending: map[string]json.RawMessage{}, ctrl: map[string]chan ctrlReply{},
 	}
 	a.mu.Lock()
@@ -290,17 +303,24 @@ func (a *Agents) create(claudeID, mode, model string) *Session {
 func (s *Session) Info() SessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return SessionInfo{
+	info := SessionInfo{
 		Sid: s.ID, Title: s.title, ClaudeID: s.claudeID,
 		Running: s.cmd != nil, Busy: s.busy, Waiting: len(s.pending) > 0,
 		Mode: s.mode, Model: s.model, Context: s.context,
 		Created: s.created.UnixMilli(), Updated: s.updated.UnixMilli(),
 	}
+	if s.codex != nil {
+		info.Agent, info.Modes, info.Models = agentCodex, s.codex.modes, s.codex.models
+	}
+	return info
 }
 
 func (a *Agents) handleNew(c *Conn, raw json.RawMessage) (any, error) {
-	p, _ := decode[struct{ Mode, Model, Title string }](raw)
-	s := a.create("", p.Mode, p.Model)
+	p, _ := decode[struct{ Agent, Mode, Model, Title string }](raw)
+	if p.Agent != "" && p.Agent != agentCodex {
+		return nil, errors.New("unknown agent " + p.Agent)
+	}
+	s := a.create(p.Agent, "", p.Mode, p.Model)
 	if t := cleanTitle(p.Title); t != "" { // named before the first message
 		s.mu.Lock()
 		s.title, s.named, s.titleUnsaved = t, true, true
@@ -604,7 +624,9 @@ func (s *Session) refreshContext() {
 }
 
 func (a *Agents) handleContext(s *Session, c *Conn, _ json.RawMessage) (any, error) {
-	s.refreshContext()
+	if !s.isCodex() { // Codex reports it as it goes
+		s.refreshContext()
+	}
 	return s.Info().Context, nil
 }
 
@@ -622,6 +644,9 @@ func (a *Agents) handleSend(s *Session, c *Conn, raw json.RawMessage) (any, erro
 	}
 	if strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
 		return nil, errors.New("empty message")
+	}
+	if s.isCodex() {
+		return nil, a.codexSend(s, p.Text, p.Prelude, p.Context, p.Images)
 	}
 	if err := s.ensureRunning(); err != nil {
 		return nil, err
@@ -684,6 +709,9 @@ func (a *Agents) handlePermission(s *Session, c *Conn, raw json.RawMessage) (any
 		return nil, err
 	}
 	edited := len(p.UpdatedInput) > 0 && string(p.UpdatedInput) != "null"
+	if s.isCodex() {
+		return nil, a.codexPermission(s, p.RequestID, p.Allow, edited, p.Message)
+	}
 	s.mu.Lock()
 	input, ok := s.pending[p.RequestID]
 	if !ok {
@@ -728,6 +756,9 @@ func (a *Agents) handlePermission(s *Session, c *Conn, raw json.RawMessage) (any
 // handleInterrupt asks claude to stop the current turn; if it doesn't within a
 // few seconds the process is killed (the session stays resumable).
 func (a *Agents) handleInterrupt(s *Session, c *Conn, _ json.RawMessage) (any, error) {
+	if s.isCodex() {
+		return nil, a.codexInterrupt(s)
+	}
 	s.mu.Lock()
 	cmd := s.cmd
 	err := s.writeLocked(map[string]any{
@@ -757,6 +788,11 @@ func (a *Agents) handleConfig(s *Session, c *Conn, raw json.RawMessage) (any, er
 	p, err := decode[struct{ Mode, Model *string }](raw)
 	if err != nil {
 		return nil, err
+	}
+	if s.isCodex() {
+		err := a.codexConfig(s, p.Mode, p.Model)
+		a.broadcastStatus(s)
+		return s.Info(), err
 	}
 	running := s.Info().Running
 	if p.Mode != nil {
@@ -789,6 +825,10 @@ func (a *Agents) handleConfig(s *Session, c *Conn, raw json.RawMessage) (any, er
 
 // Stop ends the claude process (the conversation stays resumable).
 func (s *Session) Stop() {
+	if s.isCodex() {
+		s.codexStop()
+		return
+	}
 	s.mu.Lock()
 	cmd := s.cmd
 	if s.stdin != nil {

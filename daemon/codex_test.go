@@ -1,0 +1,340 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The test binary doubles as a fake codex-acp: run with RAYLITH_FAKE_ACP=1 it
+// speaks the Agent Client Protocol on stdin and stdout.
+func TestMain(m *testing.M) {
+	if os.Getenv("RAYLITH_FAKE_ACP") == "1" {
+		fakeACP()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+type fakeAgent struct {
+	in  *bufio.Scanner
+	out *json.Encoder
+}
+
+func (f *fakeAgent) send(v map[string]any) {
+	v["jsonrpc"] = "2.0"
+	f.out.Encode(v)
+}
+
+func (f *fakeAgent) update(u map[string]any) {
+	f.send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "t1", "update": u}})
+}
+
+func fakeModels(current string) []any {
+	return []any{map[string]any{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": current,
+		"options": []any{map[string]any{"value": "gpt-5", "name": "GPT-5"}, map[string]any{"group": "small", "name": "Small", "options": []any{map[string]any{"value": "gpt-5-mini", "name": "GPT-5 mini"}}}}}}
+}
+
+func fakeACP() {
+	f := &fakeAgent{in: bufio.NewScanner(os.Stdin), out: json.NewEncoder(os.Stdout)}
+	f.in.Buffer(make([]byte, 1<<20), 1<<20)
+	authed := false
+	for f.in.Scan() {
+		var m struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		if json.Unmarshal(f.in.Bytes(), &m) != nil {
+			continue
+		}
+		reply := func(r any) { f.send(map[string]any{"id": m.ID, "result": r}) }
+		switch m.Method {
+		case "initialize":
+			reply(map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true},
+				"agentInfo": map[string]any{"name": "fake", "version": "9.9"}, "authMethods": []any{map[string]any{"id": "api-key", "name": "Key"}, map[string]any{"id": "chat-gpt-device-code"}}})
+		case "authenticate":
+			authed = m.Params["methodId"] == "api-key"
+			if m.Params["methodId"] == "chat-gpt-device-code" {
+				authed = f.deviceCode()
+			}
+			reply(map[string]any{})
+		case "session/new":
+			if !authed {
+				f.send(map[string]any{"id": m.ID, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
+				continue
+			}
+			reply(map[string]any{"sessionId": "t1", "configOptions": fakeModels("gpt-5"),
+				"modes": map[string]any{"currentModeId": "auto", "availableModes": []any{map[string]any{"id": "read-only", "name": "Read Only"}, map[string]any{"id": "auto", "name": "Default"}}}})
+		case "session/set_mode":
+			reply(map[string]any{})
+			f.update(map[string]any{"sessionUpdate": "current_mode_update", "currentModeId": m.Params["modeId"]})
+		case "session/set_config_option":
+			reply(map[string]any{"configOptions": fakeModels(m.Params["value"].(string))})
+		case "session/prompt":
+			f.turn()
+			reply(map[string]any{"stopReason": "end_turn"})
+		}
+	}
+}
+
+// deviceCode asks the client to show ChatGPT's page and code, as codex-acp does.
+func (f *fakeAgent) deviceCode() bool {
+	f.send(map[string]any{"id": 200, "method": "elicitation/create", "params": map[string]any{"mode": "url", "requestId": 1, "elicitationId": "e1",
+		"url": "https://auth.example/device", "message": "Sign in to ChatGPT and enter this code: ABCD-1234"}})
+	for f.in.Scan() {
+		var r struct {
+			ID     int `json:"id"`
+			Result struct {
+				Action string `json:"action"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(f.in.Bytes(), &r) == nil && r.ID == 200 {
+			return r.Result.Action == "accept"
+		}
+	}
+	return false
+}
+
+// turn thinks, talks, asks to run a command, edits a file and plans.
+func (f *fakeAgent) turn() {
+	text := func(kind, s string) {
+		f.update(map[string]any{"sessionUpdate": kind, "content": map[string]any{"type": "text", "text": s}})
+	}
+	text("agent_thought_chunk", "Looking ")
+	text("agent_thought_chunk", "around.")
+	text("agent_message_chunk", "Hello ")
+	text("agent_message_chunk", "world")
+	// as codex-acp 2.16 sends a command: one string, output beside the update
+	f.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls -la", "kind": "execute", "status": "in_progress",
+		"content": []any{map[string]any{"type": "terminal", "terminalId": "c1"}}, "rawInput": map[string]any{"command": `/bin/zsh -lc "ls -la"`}})
+	f.send(map[string]any{"id": 100, "method": "session/request_permission", "params": map[string]any{"sessionId": "t1",
+		"toolCall": map[string]any{"toolCallId": "c1"},
+		"options":  []any{map[string]any{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, map[string]any{"optionId": "no", "name": "Deny", "kind": "reject_once"}}}})
+	status := "failed"
+	for f.in.Scan() { // the permission's answer
+		var r struct {
+			ID     int `json:"id"`
+			Result struct {
+				Outcome struct {
+					OptionID string `json:"optionId"`
+				} `json:"outcome"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(f.in.Bytes(), &r) == nil && r.ID == 100 {
+			if r.Result.Outcome.OptionID == "yes" {
+				status = "completed"
+			}
+			break
+		}
+	}
+	f.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "c1", "_meta": map[string]any{"terminal_output_delta": map[string]any{"data": "a.rs\n"}}})
+	f.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": status,
+		"_meta": map[string]any{"terminal_output_delta": map[string]any{"data": "b.rs"}, "terminal_exit": map[string]any{"exit_code": 0}}})
+	f.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "Edit a.rs", "kind": "edit", "status": "completed",
+		"content": []any{map[string]any{"type": "diff", "path": "/p/a.rs", "oldText": "fn a() {}", "newText": "fn a() { b() }"}}})
+	f.update(map[string]any{"sessionUpdate": "plan", "entries": []any{map[string]any{"content": "Fix a", "priority": "high", "status": "completed"}}})
+	f.update(map[string]any{"sessionUpdate": "usage_update", "used": 5000, "size": 200000})
+	text("agent_message_chunk", "Done.")
+}
+
+func newCodexTest(t *testing.T, model string) (*Agents, *Session) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RAYLITH_FAKE_ACP", "1")
+	t.Setenv("CODEX_API_KEY", "")
+	t.Setenv("OPENAI_API_KEY", "test")
+	srv := &Server{root: t.TempDir()}
+	srv.agent = NewAgents(srv, AgentConfig{CodexBin: exe})
+	s := srv.agent.create(agentCodex, "", "", model)
+	t.Cleanup(s.Stop)
+	return srv.agent, s
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// messages lists the kept stream-json messages: "type" or "type:block[:name]".
+func messages(a *Agents, s *Session) ([]string, []map[string]any) {
+	a.hmu.Lock()
+	defer a.hmu.Unlock()
+	var kinds []string
+	var all []map[string]any
+	for _, ev := range s.history {
+		d, ok := ev.Data.(map[string]any)
+		if ev.Event != "agent" || !ok {
+			continue
+		}
+		var m map[string]any
+		json.Unmarshal(d["m"].(json.RawMessage), &m)
+		all = append(all, m)
+		kind, _ := m["type"].(string)
+		if msg, ok := m["message"].(map[string]any); ok {
+			b := msg["content"].([]any)[0].(map[string]any)
+			kind += ":" + b["type"].(string)
+			if n, ok := b["name"].(string); ok {
+				kind += ":" + n
+			}
+		}
+		kinds = append(kinds, kind)
+	}
+	return kinds, all
+}
+
+func TestCodexTurn(t *testing.T) {
+	a, s := newCodexTest(t, "gpt-5-mini")
+	if err := a.codexSend(s, "hi", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the permission prompt", func() bool { return s.Info().Waiting })
+	if err := a.codexSend(s, "again", "", nil, nil); err == nil {
+		t.Fatal("took a second message mid-turn")
+	}
+	s.mu.Lock()
+	var rid string
+	for id := range s.pending {
+		rid = id
+	}
+	s.mu.Unlock()
+	if err := a.codexPermission(s, rid, true, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the turn to end", func() bool { return !s.Info().Busy })
+
+	info := s.Info()
+	if info.Agent != agentCodex || info.Mode != "auto" || info.Model != "gpt-5-mini" || len(info.Models) != 2 || len(info.Modes) != 2 {
+		t.Fatalf("info: %+v", info)
+	}
+	if info.Context == nil || info.Context.Used != 5000 || info.Context.Pct != 2 {
+		t.Fatalf("context: %+v", info.Context)
+	}
+	kinds, all := messages(a, s)
+	want := "system,assistant:thinking,assistant:text,assistant:tool_use:Bash,control_request,user:tool_result,assistant:tool_use:Edit,user:tool_result," +
+		"assistant:tool_use:TodoWrite,user:tool_result,assistant:text,result"
+	if got := strings.Join(kinds, ","); got != want {
+		t.Fatalf("messages:\n got %s\nwant %s", got, want)
+	}
+	check := func(i int, path []string, want any) {
+		t.Helper()
+		var v any = all[i]
+		for _, k := range path {
+			switch x := v.(type) {
+			case map[string]any:
+				v = x[k]
+			case []any:
+				v = x[0]
+			}
+		}
+		if v != want {
+			t.Fatalf("message %d %v = %v, want %v", i, path, v, want)
+		}
+	}
+	check(1, []string{"message", "content", "0", "thinking"}, "Looking around.")
+	check(2, []string{"message", "content", "0", "text"}, "Hello world")
+	check(3, []string{"message", "content", "0", "input", "command"}, "ls -la")
+	check(5, []string{"message", "content", "0", "content"}, "a.rs\nb.rs")
+	check(5, []string{"message", "content", "0", "is_error"}, false)
+	check(6, []string{"message", "content", "0", "input", "new_string"}, "fn a() { b() }")
+	check(11, []string{"is_error"}, nil)
+}
+
+func TestCodexModeAndModel(t *testing.T) {
+	a, s := newCodexTest(t, "")
+	ro := "read-only"
+	if err := a.codexConfig(s, &ro, nil); err != nil { // before it runs: kept for the start
+		t.Fatal(err)
+	}
+	if err := s.startCodex(); err != nil {
+		t.Fatal(err)
+	}
+	if m := s.Info().Mode; m != "read-only" {
+		t.Fatalf("mode %q", m)
+	}
+	mini := "gpt-5-mini"
+	if err := a.codexConfig(s, nil, &mini); err != nil {
+		t.Fatal(err)
+	}
+	if m := s.Info().Model; m != mini {
+		t.Fatalf("model %q", m)
+	}
+}
+
+func TestCodexDeviceCodeSignIn(t *testing.T) {
+	a, s := newCodexTest(t, "")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22") // no browser to sign in with
+	if err := s.startCodex(); err != nil {
+		t.Fatal(err)
+	}
+	_, all := messages(a, s)
+	text, _ := all[0]["message"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(text, "ABCD-1234") || !strings.Contains(text, "(https://auth.example/device)") {
+		t.Fatalf("sign-in shown as %q", text)
+	}
+}
+
+func TestPickAuth(t *testing.T) {
+	newIDs := []string{"api-key", "chat-gpt", "chat-gpt-device-code"}
+	oldIDs := []string{"chatgpt", "codex-api-key", "openai-api-key"}
+	for _, c := range []struct {
+		methods                []string
+		codexKey, openai, here bool
+		want                   string
+	}{
+		{newIDs, false, true, true, "api-key"},
+		{newIDs, false, false, true, "chat-gpt"},
+		{newIDs, false, false, false, "chat-gpt-device-code"},
+		{oldIDs, true, false, false, "codex-api-key"},
+		{oldIDs, false, true, true, "openai-api-key"},
+		{oldIDs, false, false, true, "chatgpt"},
+		{oldIDs, false, false, false, ""}, // nothing it can do from here
+	} {
+		if got, _ := pickAuth(c.methods, c.codexKey, c.openai, c.here); got != c.want {
+			t.Errorf("%v key=%v/%v local=%v: got %q, want %q", c.methods, c.codexKey, c.openai, c.here, got, c.want)
+		}
+	}
+}
+
+func TestUnwrapShellString(t *testing.T) {
+	for in, want := range map[string]string{
+		"/bin/zsh -lc \"ls -la\ncat x\"":                                 "ls -la\ncat x",
+		`/bin/zsh -lc "printf 'hi\\n' > a \"b\" \$HOME"`:                 `printf 'hi\n' > a "b" $HOME`,
+		`bash -c 'git diff; ls'`:                                         "git diff; ls",
+		`/bin/zsh -lc "sed -i '' 's/"'^    a - b$/    a + b/'"' lib.rs"`: `sed -i '' 's/^    a - b$/    a + b/' lib.rs`,
+		`/bin/zsh -lc "unclosed`:                                         `/bin/zsh -lc "unclosed`,
+		`/bin/zsh -lc "a" "b"`:                                           `/bin/zsh -lc "a" "b"`,
+		`echo zsh -lc "x"`:                                               `echo zsh -lc "x"`,
+		`git status`:                                                     "git status",
+	} {
+		if got := unwrapShellString(in); got != want {
+			t.Errorf("%s: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestUnwrapShell(t *testing.T) {
+	for argv, want := range map[string]string{
+		"/bin/bash|-lc|ls -la": "ls -la",
+		"zsh|-c|echo hi":       "echo hi",
+		"rg|-n|foo":            "rg -n foo",
+		"git|status":           "git status",
+	} {
+		if got := unwrapShell(strings.Split(argv, "|")); got != want {
+			t.Errorf("%s: got %q, want %q", argv, got, want)
+		}
+	}
+}

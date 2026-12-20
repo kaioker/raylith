@@ -42,6 +42,18 @@ You start on a tab with your latest conversation with Claude; files and more con
 - **One ssh process per window.** It forwards a local port to the daemon; closing it leaves nothing listening on your computer (the daemon itself keeps running on the host, see below).
 - The daemon listens on `127.0.0.1` only and requires a random token per run.
 
+### Codex (GPT)
+
+A new conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** under the message box before the first message, or right-click the tab bar for **New Codex**. raylithd runs [codex-acp](https://github.com/agentclientprotocol/codex-acp) on the host and speaks the [Agent Client Protocol](https://agentclientprotocol.com) to it (`acp.go`, `codex.go`), turning what Codex sends into the same messages Claude's are drawn from (`codexstream.go`). So thinking, text, tools, edits as diffs, permission prompts, the to-do list, context use, Stop, and running on after you disconnect all look and work the same. The mode and model menus list what Codex offers.
+
+- **Install:** codex-acp is a Node package that brings Codex with it (about 390 MB), so the host needs Node. Install it without its scripts and link it onto the PATH (or `~/.local/bin`), or pass `-codex /path/to/codex-acp` to raylithd:
+  ```sh
+  npm install --prefix ~/.local/share/codex-acp --ignore-scripts @agentclientprotocol/codex-acp
+  ln -s ~/.local/share/codex-acp/node_modules/.bin/codex-acp ~/.local/bin/codex-acp
+  ```
+- **Sign-in:** an `OPENAI_API_KEY` or `CODEX_API_KEY` in raylithd's environment, else ChatGPT. On this computer that opens the browser; on a remote host Codex sends a link and a one-time code, which show in the conversation. The sign-in is kept in the host's `~/.codex`.
+- **Not there for Codex:** rewind, past conversations, plan limits, editing a change before allowing it, and a reason with a refusal (tell it in your next message instead). One message at a time: Codex takes none while it works.
+
 ### Files, git and GitHub
 
 - **Drop files from your computer onto the file tree** to upload them to the host: onto a folder, onto a file (its folder), or onto empty space (the project folder). Folders keep their structure; large files go up in 1 MB pieces with a progress bar; Raylith asks once before replacing anything.
@@ -93,7 +105,7 @@ raylithd runs **detached** on the host (its own session, `-detach`), one per pro
 
 | Path | What |
 |---|---|
-| `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `find.go` (@ file search), `inspect.go` (Inspect, rename, new, trash), `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code sessions), `sessions.go` (rewind, past conversations), `claude.go` (install and login state, commands, usage), `github.go` (Publish to GitHub), `upload.go` (dropped files), `claudeprune.go` and `trashgc.go` (remove old Claude Code versions and old deletes) |
+| `daemon/` | raylithd: `server.go` (WebSocket RPC), `fs.go`, `find.go` (@ file search), `inspect.go` (Inspect, rename, new, trash), `watch.go`, `term.go`, `git.go`, `agent.go` (Claude Code sessions), `acp.go`, `codex.go` and `codexstream.go` (Codex conversations), `sessions.go` (rewind, past conversations), `claude.go` (install and login state, commands, usage), `github.go` (Publish to GitHub), `upload.go` (dropped files), `claudeprune.go` and `trashgc.go` (remove old Claude Code versions and old deletes) |
 | `native/src/` | The app: `main.rs` (windows), `connect.rs` (hosts and folders), `workspace.rs` (files, status bar, layout; `workspace/tabs.rs` the tab bar and dragging, `workspace/carry.rs` tabs between windows, `workspace/naming.rs` renaming from a tab), `agent.rs` (a Claude tab), `review.rs` (edit review), `files.rs` (explorer), `upload.rs` (dropped files), `inspect.rs`, `terminal.rs` (alacritty_terminal), `git.rs` (Changes, History, GitHub), `diffview.rs`, `icons.rs`, `theme.rs` (Azule), `seam.rs` (where areas meet), `design_tests.rs` (holds the code to the design guide), `motion.rs` (animations and the stacked tabs), `wheel.rs` (smooth wheel scrolling), `rpc.rs` (raylithd's WebSocket), `store.rs` (recent folders), `servers.rs` (a color per server) |
 | `crates/raylith-connect/` | ssh and the daemon: installing raylithd on a host, starting or reattaching to it, port forwarding, ssh prompts (askpass), `~/.ssh/config` |
 | `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles (no Node needed) |

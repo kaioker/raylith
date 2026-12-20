@@ -29,6 +29,9 @@ func (a *Agents) handleRewind(s *Session, c *Conn, raw json.RawMessage) (any, er
 	if err != nil {
 		return nil, err
 	}
+	if s.isCodex() {
+		return nil, errors.New("Codex conversations can't be rewound")
+	}
 	if p.UUID == "" {
 		return nil, errors.New("that message has no checkpoint yet")
 	}
@@ -294,7 +297,7 @@ func (a *Agents) handleResumePast(c *Conn, raw json.RawMessage) (any, error) {
 	if path == "" {
 		return nil, errors.New("that conversation isn't stored on this host")
 	}
-	s := a.create(p.ClaudeID, p.Mode, p.Model)
+	s := a.create("", p.ClaudeID, p.Mode, p.Model)
 	history, title, lastAsst, truncated := loadTranscript(path, s.ID)
 	named := lastCustomTitle(path)
 	s.mu.Lock()
