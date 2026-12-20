@@ -5,7 +5,7 @@ use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme, ThemeMode};
 use std::sync::Arc;
 use gpui_kit::component::v_flex;
-use gpui_kit::{App, Div, Hsla, ParentElement as _, Pixels, Rgba, SharedString, Stateful, Styled, div, px, relative};
+use gpui_kit::{AnimationExt as _, App, Div, ElementId, Hsla, ParentElement as _, Pixels, Rgba, SharedString, SpringAnimation, SpringConfig, Stateful, Styled, div, px, relative};
 
 pub fn hex(v: u32) -> Hsla {
     Rgba { r: ((v >> 16) & 0xff) as f32 / 255., g: ((v >> 8) & 0xff) as f32 / 255., b: (v & 0xff) as f32 / 255., a: 1. }.into()
@@ -43,7 +43,7 @@ pub trait Corners: Styled + Sized {
 
 impl<T: Styled> Corners for T {}
 
-const RADIUS: Pixels = px(6.);
+pub const RADIUS: Pixels = px(6.);
 const RADIUS_LG: Pixels = px(10.);
 
 /// A card outlined in `edge`, the colour that says what state it's in.
@@ -56,9 +56,12 @@ pub fn menu(d: Stateful<Div>) -> Stateful<Div> {
     d.p_1().bg(hex(CARD)).border_1().border_color(alpha(TEAL, 0.6)).round_lg().shadow_lg()
 }
 
-/// A meter: `frac` (0 to 1) of a `track` filled in `color`. Size it yourself.
-pub fn meter(track: Hsla, frac: f32, color: Hsla) -> Div {
-    div().rounded_full().bg(track).child(div().h_full().rounded_full().w(relative(frac.clamp(0., 1.))).bg(color))
+/// A meter: `frac` (0 to 1) of a `track` filled in `color`, sliding when that
+/// changes. Size it yourself.
+pub fn meter(id: impl Into<ElementId>, track: Hsla, frac: f32, color: Hsla) -> Div {
+    let spring = SpringAnimation::new(SpringConfig::new(170., 26., 1.)).to(frac.clamp(0., 1.));
+    let bar = div().h_full().rounded_full().bg(color).with_spring(id, spring, |d, at| d.w(relative(at.clamp(0., 1.))));
+    div().rounded_full().bg(track).child(bar)
 }
 
 /// The editor's own colors: Monaco's light theme ("vs"), which sits well on Azule's cards.

@@ -9,6 +9,7 @@ use crate::diffview::{DiffEvent, DiffView, Side as DiffSide};
 use crate::files::{FileTree, TreeEvent};
 use crate::git::{GitEvent, GitPanel};
 use crate::inspect::{InspectEvent, InspectView};
+use crate::motion::{self, FLARE, OVERLAP, Stack, TabColors};
 use crate::rpc::Rpc;
 use crate::terminal::TerminalView;
 use crate::theme::{self, Corners as _, hex};
@@ -923,40 +924,57 @@ impl Workspace {
     /// Claude's tab, then a tab per file, diff or review; the rest of the bar
     /// starts a new conversation on double-click.
     fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let widths = self.tab_widths.clone();
-        let mut bar = h_flex()
-            .on_children_prepainted(move |bounds, _, _| *widths.borrow_mut() = bounds.iter().map(|b| b.size.width).collect())
+        let front = self.active.filter(|_| !self.claude_active).map_or(0, |i| i + 1);
+        let depth = |place: usize| place.abs_diff(front);
+        let mut stack = Stack::new("tab-stack", front).widths(self.tab_widths.clone()).tab(0, self.claude_tab(depth(0), cx));
+        for (i, t) in self.tabs.iter().enumerate() {
+            stack = stack.tab(t.editor.entity_id().as_u64(), self.file_tab(i, depth(i + 1), cx));
+        }
+        let rest = div().debug_selector(|| "tabs-rest".into()).id("tabs-rest").flex_1().h_full().min_w(px(40.)).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+            if ev.click_count() == 2 {
+                this.new_claude(window, cx);
+            }
+        }));
+        let v = cx.entity().downgrade();
+        h_flex()
             .id("tabs")
-            .h(px(36.))
-            .px(px(6.))
+            .h(px(TAB_BAR_H))
             .pt(px(5.))
-            .gap(px(3.))
             .w_full()
             .flex_none()
             .bg(hex(theme::PAGE))
             .overflow_x_scroll()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !*hovered && this.frozen.take().is_some() {
-                    cx.notify();
-                }
-            }))
-            .child(self.claude_tab(cx));
-        for i in 0..self.tabs.len() {
-            bar = bar.child(self.file_tab(i, cx));
-        }
-        bar = bar.child(div().debug_selector(|| "tabs-rest".into()).id("tabs-rest").flex_1().h_full().min_w(px(40.)).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-            if ev.click_count() == 2 {
-                this.new_claude(window, cx);
-            }
-        })));
-        let v = cx.entity().downgrade();
-        bar.context_menu(move |menu, _, _| {
-            menu.item(menu_item(&v, "New Claude", |this, window, cx| this.new_claude(window, cx)))
-                .item(menu_item(&v, "New Document", |this, window, cx| this.new_document(window, cx)))
-        })
+            .when(self.frozen.is_some(), |d| d.child(self.thaw(cx)))
+            .child(stack)
+            .child(rest)
+            .context_menu(move |menu, _, _| {
+                menu.item(menu_item(&v, "New Claude", |this, window, cx| this.new_claude(window, cx)))
+                    .item(menu_item(&v, "New Document", |this, window, cx| this.new_document(window, cx)))
+            })
     }
 
-    fn claude_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Lets the tabs have their own widths again once the pointer leaves the bar.
+    fn thaw(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |bar, (), window, _| {
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && !bar.contains(&ev.position) {
+                        // the workspace may be gone by now, and then so are its tabs
+                        let _ = this.update(cx, |this, cx| {
+                            this.frozen = None;
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn claude_tab(&self, depth: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.agent.read(cx).state();
         h_flex()
             .debug_selector(|| "tab-claude".into())
@@ -964,11 +982,12 @@ impl Workspace {
             .h_full()
             .flex_none()
             .gap_2()
-            .px_3()
+            .px(px(TAB_PAD))
+            .block_mouse_except_scroll() // or the tab behind would be clicked too
+            .child(motion::tab(depth, tab_colors(theme::CARD)))
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .map(|d| tab_shape(d, self.claude_active, theme::CARD))
             .child(gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::TEAL_STRONG)))
             .child(self.claude_label(cx))
             .when(state != State::Idle, |d| d.child(crate::agent::dot(state)))
@@ -985,29 +1004,30 @@ impl Workspace {
     }
 
     /// Tab `i`: its name (or the save-as box), the close button, its menu.
-    fn file_tab(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn file_tab(&self, i: usize, depth: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.tabs[i];
-        let active = !self.claude_active && self.active == Some(i);
         // while closing from the × the tabs keep their widths, so the next × is under the pointer
         let frozen = self.frozen.as_ref().and_then(|f| f.get(i + 1).copied());
         let tab_tip: SharedString = match &t.untitled {
             Some(u) => format!("{u} (not saved yet; {} to pick a name)", if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" }).into(),
             None => t.path.clone().into(),
         };
-        h_flex()
+        let id = ("tab", t.editor.entity_id().as_u64());
+        let tab = h_flex()
             .debug_selector(|| format!("tab-{i}"))
-            .id(("tab", i))
+            .id(id)
             .h_full()
             .flex_none()
             .gap_2()
-            .pl_3()
-            .pr_1()
+            .pl(px(TAB_PAD))
+            .pr(px(TAB_PAD - 6.))
+            .block_mouse_except_scroll()
+            .child(motion::tab(depth, tab_colors(theme::editor::BG)))
             .text_sm()
             .cursor_pointer()
-            .map(|d| tab_shape(d, active, theme::editor::BG))
             .when(t.review.is_some(), |d| d.text_color(hex(0x8a5500)))
             .when(t.dirty, |d| d.italic())
-            .when_some(frozen, |d, w| d.w(w).overflow_hidden())
+            .when_some(frozen, |d, w| d.w(w))
             .when(t.naming.is_none(), |d| d.tooltip(tip(tab_tip)))
             .child(div().flex_1().min_w_0().overflow_hidden().child(self.tab_label(i, cx)))
             .child(
@@ -1018,9 +1038,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .round_sm()
                     .text_color(hex(theme::CHROME))
-                    .hover(|s| s.bg(theme::alpha(0x000000, 0.08)))
+                    .child(motion::glow(theme::alpha(0x000000, 0.1), px(4.)))
                     .child(if t.dirty { "●" } else { "×" })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -1036,7 +1055,8 @@ impl Workspace {
                 }
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(i, window, cx)))
-            .context_menu(self.tab_menu(i, cx))
+            .context_menu(self.tab_menu(i, cx));
+        motion::fade(div().h_full().flex_none().ml(px(-OVERLAP)).child(tab), "tab-in")
     }
 
     /// Right-click a tab: Close, and Close Others / Close All when there are others.
@@ -1085,7 +1105,15 @@ impl Workspace {
         }
     }
 
-    fn editor_area(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// What the front tab shows. Another tab's fades in.
+    fn editor_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let file = self.active.filter(|_| !self.claude_active).and_then(|i| self.tabs.get(i));
+        let key = file.map_or(0, |t| t.editor.entity_id().as_u64());
+        let ground = if file.is_some() { theme::editor::BG } else { theme::PAGE };
+        div().size_full().bg(hex(ground)).child(motion::fade(div().size_full().child(self.pane(cx)), ("pane", key)))
+    }
+
+    fn pane(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.claude_active {
             return self.agent.clone().into_any_element();
         }
@@ -1113,36 +1141,33 @@ impl Workspace {
         }
     }
 
+    /// The explorer's two tabs, stacked like the files', over the one in front.
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = |id: &'static str, label: String, on: bool| {
-            div()
+        let on = self.show_changes;
+        let colors = TabColors { pane: hex(theme::SIDEBAR), near: hex(0x525252), far: hex(theme::CHROME) };
+        let tab = |id: &'static str, label: String, front: bool| {
+            h_flex()
                 .id(id)
+                .debug_selector(|| id.into())
                 .flex_1()
-                .h(px(26.))
-                .round()
-                .flex()
-                .items_center()
+                .h_full()
                 .justify_center()
                 .text_sm()
                 .cursor_pointer()
                 .text_color(hex(theme::CARD))
-                .bg(if on { hex(theme::SIDEBAR) } else { hex(theme::CHROME) })
-                .when(!on, |d| d.hover(|s| s.bg(theme::alpha(theme::TEAL, 0.35))))
+                .block_mouse_except_scroll()
+                .child(motion::tab(usize::from(!front), colors))
                 .child(label)
         };
-        let n = self.changes;
+        let changes = if self.changes > 0 { format!("Changes ({})", self.changes) } else { "Changes".into() };
+        let files = tab("side-files", "Files".into(), !on).on_click(cx.listener(|this, _, _, cx| this.show_side(false, cx)));
+        let changes = tab("side-changes", changes, on).ml(px(-OVERLAP)).on_click(cx.listener(|this, _, _, cx| this.show_side(true, cx)));
+        let panel = if on { self.git.clone().into_any_element() } else { self.tree.clone().into_any_element() };
         v_flex()
             .size_full()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .p(px(5.))
-                    .gap_1()
-                    .bg(hex(theme::CHROME))
-                    .child(tab("side-files", "Files".into(), !self.show_changes).on_click(cx.listener(|this, _, _, cx| this.show_side(false, cx))))
-                    .child(tab("side-changes", if n > 0 { format!("Changes ({n})") } else { "Changes".into() }, self.show_changes).on_click(cx.listener(|this, _, _, cx| this.show_side(true, cx)))),
-            )
-            .child(div().flex_1().min_h_0().map(|d| if self.show_changes { d.child(self.git.clone()) } else { d.child(self.tree.clone()) }))
+            .bg(hex(theme::SIDEBAR))
+            .child(div().flex_none().h(px(TAB_BAR_H)).pt(px(5.)).bg(hex(theme::CHROME)).child(Stack::new("side-stack", usize::from(on)).wide().tab(0, files).tab(1, changes)))
+            .child(div().flex_1().min_h_0().child(motion::fade(div().size_full().child(panel), ("side-pane", u64::from(on)))))
     }
 
     fn terminal_box(&self, cx: &App) -> impl IntoElement {
@@ -1281,7 +1306,7 @@ impl Workspace {
     }
 
     /// The plan-usage popover: every window, when it resets, Refresh, claude.ai.
-    fn usage_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn usage_popover(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let sum = self.agent.read(cx).host_summary();
         let foot = if !sum.usage_error.is_empty() {
             div().text_color(hex(0xc22a1f)).child(sum.usage_error.clone())
@@ -1295,7 +1320,7 @@ impl Workspace {
         theme::menu(v_flex().id("usage-pop"))
             .debug_selector(|| "usage-pop".into())
             .absolute()
-            .bottom(px(28.))
+            .bottom(px(32.))
             .right(px(8.))
             .w(px(300.))
             .p_3()
@@ -1311,7 +1336,7 @@ impl Workspace {
                 v_flex()
                     .gap_0p5()
                     .child(h_flex().justify_between().child(w.label.clone()).child(div().text_color(hex(theme::CHROME)).child(format!("{}%", w.pct))))
-                    .child(usage_bar_wide(w.pct))
+                    .child(usage_bar_wide(&w.label, w.pct))
                     .when(!w.resets.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(format!("resets {}", w.resets))))
             }))
             .child(
@@ -1341,7 +1366,7 @@ fn sb_item(id: &'static str) -> Stateful<Div> {
 
 /// A status bar item you can click.
 fn sb_button(id: &'static str) -> Stateful<Div> {
-    sb_item(id).cursor_pointer().hover(|s| s.bg(theme::alpha(0xffffff, 0.1)))
+    sb_item(id).cursor_pointer().child(motion::glow(theme::alpha(0xffffff, 0.1), px(4.)))
 }
 
 /// A tooltip builder for the status bar.
@@ -1362,11 +1387,11 @@ fn level_color(pct: u32) -> Hsla {
 
 /// A small meter for the status bar.
 fn usage_bar(pct: u32) -> Div {
-    theme::meter(theme::alpha(0xffffff, 0.2), pct.max(2) as f32 / 100., level_color(pct)).w(px(40.)).h(px(5.))
+    theme::meter("meter", theme::alpha(0xffffff, 0.2), pct.max(2) as f32 / 100., level_color(pct)).w(px(40.)).h(px(5.))
 }
 
-fn usage_bar_wide(pct: u32) -> Div {
-    theme::meter(theme::alpha(0x000000, 0.12), pct.max(2) as f32 / 100., level_color(pct)).w_full().h(px(6.))
+fn usage_bar_wide(label: &str, pct: u32) -> Div {
+    theme::meter(ElementId::Name(format!("meter-{label}").into()), theme::alpha(0x000000, 0.12), pct.max(2) as f32 / 100., level_color(pct)).w_full().h(px(6.))
 }
 
 /// "Current week (all models)" -> "Week", as the status bar has little room.
@@ -1382,9 +1407,13 @@ fn short_window(label: &str) -> String {
 }
 
 
-/// A tab standing on its pane: the active one has the pane's colour, so the two join up.
-fn tab_shape(d: Stateful<Div>, active: bool, pane: u32) -> Stateful<Div> {
-    d.rounded_t(px(8.)).bg(if active { hex(pane) } else { theme::alpha(theme::CARD, 0.4) }).when(!active, |d| d.hover(|s| s.bg(theme::alpha(theme::CARD, 0.7))))
+const TAB_BAR_H: f32 = 36.;
+/// From a tab's side to its text: the curved foot, what a neighbour may cover, and some air.
+const TAB_PAD: f32 = OVERLAP - FLARE + 10.;
+
+/// The main tabs' colours, over a `pane` of this one.
+fn tab_colors(pane: u32) -> TabColors {
+    TabColors { pane: hex(pane), near: hex(0xc3cbcf), far: hex(0x98a4a9) }
 }
 
 /// The tab's name: the file's, or "Untitled-1" for a new document.
@@ -1403,7 +1432,7 @@ pub(crate) fn bar_button(id: &'static str, icon: IconName, tip: &'static str) ->
         .round()
         .cursor_pointer()
         .text_color(hex(theme::CARD))
-        .hover(|s| s.bg(theme::alpha(0xffffff, 0.12)))
+        .child(motion::glow(theme::alpha(0xffffff, 0.12), theme::RADIUS))
         .child(gpui_kit::component::Icon::new(icon).size(px(15.)))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
 }
@@ -1416,6 +1445,9 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // the server's colour under the top bar and over the footer
+        let color = hex(crate::servers::color(&self.server, cx));
+        let rule = |h: f32| div().flex_none().w_full().h(px(h)).bg(color);
         v_flex()
             .id("workspace")
             .key_context(CONTEXT)
@@ -1429,7 +1461,7 @@ impl Render for Workspace {
             .size_full()
             .bg(hex(theme::PAGE))
             .child(self.top_bar(cx))
-            .child(div().flex_none().w_full().h(px(4.)).bg(hex(crate::servers::color(&self.server, cx))))
+            .child(rule(4.))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
@@ -1442,11 +1474,12 @@ impl Render for Workspace {
                         )),
                 ),
             )
+            // keeps the footer apart from the terminal, which is as dark
+            .child(rule(2.))
             .child(self.status_bar(cx))
-            .when(self.usage_open, |d| d.child(self.usage_popover(cx)))
+            .when(self.usage_open, |d| d.child(motion::rise(self.usage_popover(cx), "usage-in")))
             .when(self.lost, |d| {
-                d.child(
-                    div()
+                let lost = div()
                         .absolute()
                         .inset_0()
                         .bg(theme::alpha(theme::INK, 0.6))
@@ -1458,8 +1491,8 @@ impl Render for Workspace {
                         .text_color(hex(theme::CARD))
                         .child("Connection lost.")
                         .child(div().text_sm().child("Claude keeps working on the host. Reconnect to pick up where it is."))
-                        .child(Button::new("reconnect").primary().label("Back to hosts").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx)))),
-                )
+                        .child(Button::new("reconnect").primary().label("Back to hosts").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))));
+                d.child(motion::fade(lost, "lost-in"))
             })
     }
 }

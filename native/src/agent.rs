@@ -6,6 +6,7 @@
 //! Claude Code's stream-json output arrives raw as "agent" events; your own
 //! messages come back as "agent.user", so every window shows them.
 
+use crate::motion;
 use crate::review;
 use crate::rpc::Rpc;
 use crate::theme::{self, Corners as _, alpha, hex};
@@ -425,6 +426,7 @@ pub struct AgentPane {
     past: Option<Result<Vec<Past>, String>>,
     /// the conversation: row 0 is the setup notice or the empty screen, then a row per item
     log: ListState,
+    arrivals: motion::Arrivals,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -512,6 +514,7 @@ impl AgentPane {
             menu_open: false,
             past: None,
             log: log_state(),
+            arrivals: motion::Arrivals::default(),
             _tasks: tasks,
             _subs: subs,
         };
@@ -1971,7 +1974,7 @@ impl AgentPane {
                     .min_w_0()
                     .round()
                     .cursor_pointer()
-                    .hover(|st| st.bg(alpha(theme::TEAL, 0.2)))
+                    .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
                     .child(dot(state))
                     .child(div().font_weight(FontWeight::SEMIBOLD).truncate().max_w(px(380.)).child(Some(self.conversation_title()).filter(|t| !t.is_empty()).unwrap_or_else(|| "New conversation".into())))
                     .when(!others.is_empty(), |d| {
@@ -2003,7 +2006,7 @@ impl AgentPane {
                         .gap_1p5()
                         .text_xs()
                         .text_color(if high { hex(WARNING) } else { hex(theme::CHROME) })
-                        .child(theme::meter(alpha(0x000000, 0.1), c.pct as f32 / 100., color).w(px(48.)).h(px(5.)))
+                        .child(theme::meter("ctx-meter", alpha(0x000000, 0.1), c.pct as f32 / 100., color).w(px(48.)).h(px(5.)))
                         .child(format!("{}%", c.pct))
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(format!("Context: {} of {} tokens. Claude Code compacts the conversation when it gets full.", c.used, c.max)).build(window, cx)
@@ -2014,11 +2017,11 @@ impl AgentPane {
             .child(Button::new("new-conv").small().ghost().label("New").tooltip("New conversation (the others keep running)").on_click(cx.listener(|this, _, window, cx| this.new_conversation(window, cx))))
     }
 
-    fn sessions_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sessions_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut live: Vec<&SessionInfo> = self.sessions.values().collect();
         live.sort_by_key(|s| -s.updated);
         let live_ids: Vec<String> = live.iter().map(|s| s.claude_id.clone()).collect();
-        let row = |id: ElementId| h_flex().id(id).gap_2().px_2().py_1p5().round().text_sm().cursor_pointer().hover(|s| s.bg(alpha(theme::TEAL, 0.2)));
+        let row = |id: ElementId| h_flex().id(id).gap_2().px_2().py_1p5().round().text_sm().cursor_pointer();
         let head = |t: &'static str| div().px_2().pt_2().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::SIDEBAR)).child(t);
         let mut list = theme::menu(v_flex().id("session-menu"))
             .absolute()
@@ -2030,6 +2033,7 @@ impl AgentPane {
             .occlude()
             .child(
                 row("menu-new".into())
+                    .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
                     .child(div().text_color(hex(theme::TEAL_STRONG)).font_weight(FontWeight::SEMIBOLD).child("+"))
                     .child("New conversation")
                     .on_click(cx.listener(|this, _, window, cx| this.new_conversation(window, cx))),
@@ -2043,7 +2047,7 @@ impl AgentPane {
             let state = state_of(Some(s));
             list = list.child(
                 row(ElementId::Name(format!("open-{}", s.sid).into()))
-                    .when(Some(&s.sid) == self.current.as_ref(), |d| d.bg(alpha(theme::TEAL, 0.12)))
+                    .child(motion::fill(alpha(theme::TEAL, if Some(&s.sid) == self.current.as_ref() { 0.12 } else { 0. }), alpha(theme::TEAL, 0.2), theme::RADIUS))
                     .child(dot(state))
                     .child(div().flex_1().min_w_0().truncate().child(if s.title.is_empty() { "New conversation".to_string() } else { s.title.clone() }))
                     .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(match state {
@@ -2083,6 +2087,7 @@ impl AgentPane {
                     let id = p.claude_id.clone();
                     list = list.child(
                         row(ElementId::Name(format!("past-{}", p.claude_id).into()))
+                            .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
                             .child(div().size(px(8.)).rounded_full().border_1().border_color(hex(theme::PAGE)))
                             .child(div().flex_1().min_w_0().truncate().child(p.title.clone()))
                             .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(ago(p.updated)))
@@ -2163,7 +2168,7 @@ impl AgentPane {
         Some(card.into_any_element())
     }
 
-    fn render_item(&self, i: usize, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+    fn render_item(&self, i: usize, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mono = cx.theme().mono_font_family.clone();
         match item {
             Item::User { text, context, uuid, images, .. } => v_flex()
@@ -2224,6 +2229,8 @@ impl AgentPane {
                         None => "Thought".to_string(),
                     }
                 };
+                let turn = motion::chevron(self.row_key("think-turn", i), *open, window, cx);
+                let body = motion::reveal(self.row_key("think-open", i), *open && !text.is_empty(), window, cx, || TextView::markdown(("thinkmd", i), text.clone()).selectable(true).into_any_element());
                 let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 theme::card(if *live { hex(theme::TEAL) } else { alpha(theme::SIDEBAR, 0.25) })
                     .bg(alpha(theme::CARD, 0.35))
@@ -2238,7 +2245,7 @@ impl AgentPane {
                             .py_0p5()
                             .min_w_0()
                             .cursor_pointer()
-                            .child(div().text_color(hex(theme::SIDEBAR)).child(if *open { "▾" } else { "▸" }))
+                            .child(div().flex_none().text_color(hex(theme::SIDEBAR)).child(turn))
                             .child(div().flex_none().child(label))
                             .when(!*open, |d| d.child(div().flex_1().min_w_0().truncate().opacity(0.7).child(preview)))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2249,11 +2256,19 @@ impl AgentPane {
                                 cx.notify();
                             })),
                     )
-                    .when(*open && !text.is_empty(), |d| d.child(TextView::markdown(("thinkmd", i), text.clone()).selectable(true)))
+                    .children(body)
                     .into_any_element()
             }
             Item::Tool { name, summary, detail, result, open, file } => {
                 let failed = result.as_ref().is_some_and(|r| r.1);
+                let body = motion::reveal(self.row_key("tool-open", i), *open, window, cx, || {
+                    let detail = pre(("tool-detail", i), detail.clone(), mono.clone(), alpha(0x000000, 0.05), hex(theme::INK)).mx(px(10.)).mb(px(8.));
+                    let result = result.clone().map(|(text, failed)| {
+                        let (bg, fg) = if failed { (hex(DANGER_SOFT), hex(DANGER)) } else { (hex(0xffffff), hex(theme::INK)) };
+                        pre(("tool-result", i), text, mono.clone(), bg, fg).mx(px(10.)).mb(px(8.))
+                    });
+                    v_flex().child(detail).children(result).into_any_element()
+                });
                 let edge = match result {
                     None => alpha(theme::SIDEBAR, 0.5),
                     Some((_, false)) => alpha(theme::TEAL, 0.5),
@@ -2269,7 +2284,7 @@ impl AgentPane {
                             .py(px(6.))
                             .rounded(px(9.)) // just inside the card's outline
                             .cursor_pointer()
-                            .hover(|s| s.bg(alpha(theme::TEAL, 0.2)))
+                            .child(motion::glow(alpha(theme::TEAL, 0.2), px(9.)))
                             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(DANGER) } else { hex(theme::TEAL_STRONG) }).child(name.clone()))
                             .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_color(hex(theme::CHROME)).child(summary.clone()))
                             .when(result.is_none(), |d| d.child(div().text_color(hex(theme::SIDEBAR)).child("…")))
@@ -2295,11 +2310,7 @@ impl AgentPane {
                                 cx.notify();
                             })),
                     )
-                    .when(*open, |d| {
-                        d.child(pre(("tool-detail", i), detail.clone(), mono.clone(), alpha(0x000000, 0.05), hex(theme::INK)).mx(px(10.)).mb(px(8.))).when_some(result.clone(), |d, (text, failed)| {
-                            d.child(pre(("tool-result", i), text, mono.clone(), if failed { hex(DANGER_SOFT) } else { hex(0xffffff) }, if failed { hex(DANGER) } else { hex(theme::INK) }).mx(px(10.)).mb(px(8.)))
-                        })
-                    })
+                    .children(body)
                     .into_any_element()
             }
             Item::Permission { request_id, perm, resolved, review } => self.render_permission(i, request_id, perm, resolved.as_ref(), review.as_deref(), cx),
@@ -2475,8 +2486,7 @@ impl AgentPane {
                     .py_1()
                     .text_sm()
                     .cursor_pointer()
-                    .when(i == m.index, |d| d.bg(alpha(theme::TEAL, 0.25)))
-                    .hover(|s| s.bg(alpha(theme::TEAL, 0.15)))
+                    .child(motion::fill(alpha(theme::TEAL, if i == m.index { 0.25 } else { 0. }), alpha(theme::TEAL, if i == m.index { 0.3 } else { 0.15 }), theme::RADIUS))
                     .child(div().flex_none().font_family(mono.clone()).child(it.label.clone()))
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(hex(theme::CHROME)).child(it.detail.clone()))
                     .on_mouse_down(
@@ -2489,7 +2499,7 @@ impl AgentPane {
             );
         }
         // sits above the message box: a zero-height anchor the list hangs up from
-        Some(div().relative().h_0().w_full().child(list).into_any_element())
+        Some(div().relative().h_0().w_full().child(motion::rise(list, "completion-in")).into_any_element())
     }
 
     /// A dropdown under the message box: every option, the current one ticked;
@@ -2718,7 +2728,7 @@ fn log_state() -> ListState {
 impl AgentPane {
     /// Row `ix` of the conversation. Only rows on screen (and just off it) are
     /// made, so a long conversation scrolls as fast as a short one.
-    fn log_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn log_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let last = ix == self.items.len();
         let row = v_flex().w_full().max_w(px(900.)).mx_auto().px_3().gap_2().pb(px(if last { 12. } else { 8. }));
         let Some(i) = ix.checked_sub(1) else {
@@ -2727,9 +2737,10 @@ impl AgentPane {
         let Some(item) = self.items.get(i) else {
             return div().into_any_element(); // removed since the last frame
         };
-        let item = self.render_item(i, item, cx);
+        let item = self.render_item(i, item, window, cx);
         let rewind = self.rewind.as_ref().filter(|r| r.at == i).map(|r| self.rewind_card(r, cx));
-        div().w_full().child(row.child(item).children(rewind)).into_any_element()
+        let come = self.arrivals.progress(ix, window, cx);
+        div().w_full().opacity(come).top(px(10. * (1. - come))).child(row.child(item).children(rewind)).into_any_element()
     }
 
     /// Above the first message: the setup notice, and what an empty conversation shows.
@@ -2751,6 +2762,11 @@ impl AgentPane {
         })
     }
 
+    /// Names row `i`'s motion: another conversation's row `i` is not the same card.
+    fn row_key(&self, what: &str, i: usize) -> ElementId {
+        ElementId::Name(format!("{what}-{}-{i}", self.open_seq).into())
+    }
+
     /// Before a card opens or closes: what you clicked stays put, unless Claude is
     /// writing, when only scrolling up stops the view following.
     fn hold_still(&self) {
@@ -2761,11 +2777,14 @@ impl AgentPane {
 
     /// Tells the list how many rows there are now. Rows on screen are measured
     /// every frame, so only the count has to be kept in step.
-    fn sync_log(&self) {
+    fn sync_log(&mut self) {
         let (had, now) = (self.log.item_count(), self.items.len() + 1);
         let kept = had.min(now);
         if had != now {
             self.log.splice(kept..had, now - kept);
+            if now > had {
+                self.arrivals.add(had);
+            }
             // a guess for rows never shown; with none, a fast scroll up lands at the very top
             let _ = self.log.clone().with_uniform_item_height(px(80.));
         }
@@ -2775,7 +2794,7 @@ impl AgentPane {
 impl Render for AgentPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_log();
-        let rows = cx.processor(|this, ix, _, cx| this.log_row(ix, cx));
+        let rows = cx.processor(|this, ix, window, cx| this.log_row(ix, window, cx));
         v_flex()
             .size_full()
             .relative()
@@ -2785,7 +2804,7 @@ impl Render for AgentPane {
             .child(self.header(cx))
             .child(div().id("agent-log").flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()))
             .child(self.composer_view(cx))
-            .when(self.menu_open, |d| d.child(self.sessions_menu(cx)))
+            .when(self.menu_open, |d| d.child(motion::drop_in(self.sessions_menu(cx), "sessions-in")))
     }
 }
 
@@ -2820,13 +2839,14 @@ async fn send_one(rpc: &Rpc, it: &crate::upload::Item) -> Result<(), String> {
     Ok(())
 }
 
-/// A state dot: teal while working, amber when Claude waits for you.
-pub fn dot(state: State) -> Div {
-    div().size(px(8.)).flex_none().rounded_full().bg(match state {
-        State::Waiting => hex(WARNING),
-        State::Busy => hex(theme::TEAL),
-        State::Idle => hex(theme::SIDEBAR),
-    })
+/// A state dot: teal and beating while working, amber when Claude waits for you.
+pub fn dot(state: State) -> AnyElement {
+    let dot = |color| div().size(px(8.)).flex_none().rounded_full().bg(hex(color));
+    match state {
+        State::Waiting => dot(WARNING).into_any_element(),
+        State::Busy => motion::beating_dot(hex(theme::TEAL), px(8.)).into_any_element(),
+        State::Idle => dot(theme::SIDEBAR).into_any_element(),
+    }
 }
 
 fn pre(id: impl Into<ElementId>, text: String, font: SharedString, bg: Hsla, fg: Hsla) -> Div {

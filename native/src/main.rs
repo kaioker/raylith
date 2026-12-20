@@ -10,6 +10,7 @@ mod files;
 mod git;
 mod icons;
 mod inspect;
+mod motion;
 mod review;
 mod rpc;
 mod servers;
@@ -88,10 +89,11 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let root = div().size_full().child(wheel::layer(&self.wheel));
-        match &self.screen {
-            Screen::Connect(v) => root.child(v.clone()),
-            Screen::Workspace(v) => root.child(v.clone()),
-        }
+        let (id, screen) = match &self.screen {
+            Screen::Connect(v) => ("connect-screen", v.clone().into_any_element()),
+            Screen::Workspace(v) => ("workspace-screen", v.clone().into_any_element()),
+        };
+        root.bg(theme::hex(theme::PAGE)).child(motion::fade(div().size_full().child(screen), id))
     }
 }
 

@@ -1,0 +1,377 @@
+//! How things move: short, eased, and the same in every pane. Nothing here asks
+//! for a frame once it has arrived, and with the system's "Reduce motion" on
+//! everything simply is where it ends up.
+
+use gpui_kit::base::animation::{Lerp as _, ease_out_cubic};
+use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::component::{Icon, IconName, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// Colours following the pointer and the selection.
+const QUICK: Duration = Duration::from_millis(110);
+/// Things that move, open or appear.
+const SOFT: Duration = Duration::from_millis(180);
+
+/// Moves the value kept under `key` to `target`. The first one is taken as it is.
+fn glide(key: impl Into<ElementId>, target: f32, window: &mut Window, cx: &mut App) -> f32 {
+    transition(key.into(), target, Transition::new(SOFT), window, cx)
+}
+
+/// How far something that began at `start` has come, 0 to 1.
+pub fn since(start: Instant, window: &Window, cx: &App) -> f32 {
+    let t = start.elapsed().as_secs_f32() / SOFT.as_secs_f32();
+    if t >= 1. || cx.reduce_motion() {
+        return 1.;
+    }
+    window.request_animation_frame();
+    ease_out_cubic(t)
+}
+
+// ---- colours ---------------------------------------------------------------
+
+/// Something's background, painted by `paint`, which is told whether the pointer
+/// is over it. Make it the first child of an element with an id.
+fn backdrop(paint: impl FnOnce(Bounds<Pixels>, bool, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, cx| {
+            let over = hitbox.is_hovered(window);
+            paint(bounds, over, window, cx);
+            let view = window.current_view();
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && hitbox.is_hovered(window) != over {
+                    cx.notify(view);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// A row's or button's background: `rest`, easing to `over` under the pointer and
+/// to a new `rest` when that changes (a row being selected).
+pub fn fill(rest: Hsla, over: Hsla, radius: Pixels) -> impl IntoElement {
+    backdrop(move |bounds, hovered, window, cx| {
+        let target = if hovered { over } else { rest };
+        let color = transition("fill", target, Transition::new(QUICK), window, cx);
+        if color.a > 0. {
+            window.paint_quad(gpui_kit::fill(bounds, color).corner_radii(radius));
+        }
+    })
+}
+
+/// `fill` for something with no colour of its own.
+pub fn glow(over: Hsla, radius: Pixels) -> impl IntoElement {
+    fill(over.alpha(0.), over, radius)
+}
+
+// ---- appearing -------------------------------------------------------------
+
+fn soft() -> Animation {
+    Animation::new(SOFT).with_easing(ease_out_cubic)
+}
+
+/// Fades `el` in when it first shows, and again whenever `id` is a new one.
+pub fn fade<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>) -> AnimationElement<E> {
+    el.with_animation(id, soft(), |el, t| el.opacity(t))
+}
+
+/// A dot that dims and comes back, for something at work. It's an SVG because GPUI
+/// animates those without drawing the window again, and Claude can be at it for hours.
+pub fn beating_dot(color: Hsla, size: Pixels) -> Svg {
+    const DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8"/></svg>"#;
+    let beat = TimedTransformation::new(Duration::from_millis(1800)).from(Transformation::alpha(1.)).to(Transformation::alpha(0.3));
+    let beat = beat.alternate().with_easing(Easing::EaseInOut).with_max_fps(12.);
+    svg().data(DOT).size(size).flex_none().text_color(color).with_timed_transformation(beat)
+}
+
+/// A menu that hangs from what opened it: it drops into place.
+pub fn drop_in<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>) -> AnimationElement<E> {
+    el.with_animation(id, soft(), |el, t| el.opacity(t).mt(px(-8. * (1. - t))))
+}
+
+/// A menu that stands on what opened it: it rises into place.
+pub fn rise<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>) -> AnimationElement<E> {
+    el.with_animation(id, soft(), |el, t| el.opacity(t).mb(px(-8. * (1. - t))))
+}
+
+/// The part of a card that opens and closes, at its height for this frame; None
+/// when it is shut. `open` at first sight is simply open: it doesn't play again
+/// for a card that was scrolled away.
+pub fn reveal(key: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App, content: impl FnOnce() -> AnyElement) -> Option<Div> {
+    let key = key.into();
+    let at = glide(key.clone(), if open { 1. } else { 0. }, window, cx);
+    if !open && at <= 0. {
+        return None;
+    }
+    let height_key = ElementId::NamedChild(std::sync::Arc::new(key), "height".into());
+    let height = window.use_keyed_state(height_key, cx, |_, _| Rc::new(Cell::new(px(0.)))).read(cx).clone();
+    let full = height.get();
+    let inner = div().flex_none().w_full().child(content());
+    Some(
+        v_flex()
+            .w_full()
+            .overflow_hidden()
+            .when(at < 1., |d| d.h(full * at).opacity(at))
+            .on_children_prepainted(move |bounds, _, _| height.set(bounds.first().map_or(px(0.), |b| b.size.height)))
+            .child(inner),
+    )
+}
+
+/// The little triangle of something that opens: it turns as it does.
+pub fn chevron(key: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App) -> Icon {
+    let at = glide(key, if open { 1. } else { 0. }, window, cx);
+    Icon::new(IconName::ChevronRight).size(px(12.)).rotate(radians(at * std::f32::consts::FRAC_PI_2))
+}
+
+/// When rows joined the end of a list, so that they, and not the ones scrolled
+/// back to, come in softly.
+#[derive(Default)]
+pub struct Arrivals(Vec<(usize, Instant)>);
+
+impl Arrivals {
+    /// Rows `first` and up are new. Forgets the ones that have settled.
+    pub fn add(&mut self, first: usize) {
+        self.0.retain(|(_, at)| at.elapsed() < SOFT);
+        self.0.push((first, Instant::now()));
+    }
+
+    /// How far row `ix` has come in, 0 to 1.
+    pub fn progress(&self, ix: usize, window: &Window, cx: &App) -> f32 {
+        self.0.iter().rev().find(|(first, _)| ix >= *first).map_or(1., |(_, at)| since(*at, window, cx))
+    }
+}
+
+// ---- tabs ------------------------------------------------------------------
+
+/// How far a tab's foot curves out on each side.
+pub const FLARE: f32 = 8.;
+/// How much of a tab its neighbour covers: the foot, and some of the tab itself.
+pub const OVERLAP: f32 = 2. * FLARE + 8.;
+const TAB_RADIUS: f32 = 8.;
+
+/// A set of tabs' colours: the front one has its pane's, the rest go from `near`
+/// to `far` with every step back.
+#[derive(Clone, Copy)]
+pub struct TabColors {
+    pub pane: Hsla,
+    pub near: Hsla,
+    pub far: Hsla,
+}
+
+impl TabColors {
+    fn at(&self, depth: f32) -> Hsla {
+        if depth < 1. {
+            return self.pane.lerp(&self.near, depth);
+        }
+        self.near.lerp(&self.far, 1. - 0.55_f32.powf(depth - 1.))
+    }
+}
+
+/// A tab's background, `depth` tabs behind the front one (0): lower, and darker, the
+/// further back it stands. Give the tab an id and make this its first child.
+pub fn tab(depth: usize, colors: TabColors) -> impl IntoElement {
+    backdrop(move |bounds, hovered, window, cx| {
+        let at = glide("depth", depth as f32, window, cx);
+        let rest = colors.at(at);
+        let target = if hovered && depth > 0 { rest.lerp(&colors.pane, 0.4) } else { rest };
+        // while the tab is on the move its colour moves with it already
+        let color = if at == depth as f32 { transition("fill", target, Transition::new(QUICK), window, cx) } else { rest };
+        let mut b = bounds;
+        let down = px(at.min(3.) * 2.);
+        b.origin.y += down;
+        b.size.height -= down;
+        if let Ok(p) = tab_outline(PathBuilder::stroke(px(3.)), b).build() {
+            window.paint_path(p, hsla(0., 0., 0., 0.07));
+        }
+        if let Ok(p) = tab_outline(PathBuilder::fill(), b).build() {
+            window.paint_path(p, color);
+        }
+        if let Ok(p) = tab_outline(PathBuilder::stroke(px(1.)), b).build() {
+            window.paint_path(p, hsla(0., 0., 0., 0.16));
+        }
+    })
+}
+
+/// Up from the left foot, over the top and down to the right foot.
+fn tab_outline(mut p: PathBuilder, b: Bounds<Pixels>) -> PathBuilder {
+    let (f, r) = (px(FLARE), px(TAB_RADIUS));
+    let (left, right) = (b.left() + f, b.right() - f);
+    let arc = |p: &mut PathBuilder, radius: Pixels, outward: bool, x: Pixels, y: Pixels| p.arc_to(point(radius, radius), px(0.), false, outward, point(x, y));
+    p.move_to(b.bottom_left());
+    arc(&mut p, f, false, left, b.bottom() - f);
+    p.line_to(point(left, b.top() + r));
+    arc(&mut p, r, true, left + r, b.top());
+    p.line_to(point(right - r, b.top()));
+    arc(&mut p, r, true, right, b.top() + r);
+    p.line_to(point(right, b.bottom() - f));
+    arc(&mut p, f, false, b.right(), b.bottom());
+    p
+}
+
+/// Tabs in a row that overlap like a hand of cards: the front one covers its
+/// neighbours, they cover theirs. Tabs slide to their places when others come,
+/// go or change width. Space them with a margin of -`OVERLAP`.
+pub struct Stack {
+    id: ElementId,
+    front: usize,
+    /// takes the whole width instead of only what the tabs need
+    wide: bool,
+    /// the tabs' widths as laid out, for whoever wants them
+    widths: Rc<RefCell<Vec<Pixels>>>,
+    tabs: Vec<(u64, AnyElement)>,
+}
+
+/// Where one tab is on its way to.
+#[derive(Clone, Copy)]
+struct Slide {
+    from: Pixels,
+    to: Pixels,
+    began: Instant,
+}
+
+impl Slide {
+    fn at(&self, now: Instant) -> (Pixels, bool) {
+        let t = now.saturating_duration_since(self.began).as_secs_f32() / SOFT.as_secs_f32();
+        if t >= 1. { (self.to, true) } else { (self.from.lerp(&self.to, ease_out_cubic(t)), false) }
+    }
+}
+
+impl Stack {
+    /// `front` is the tab on top, by place. Each tab has a key that stays its own.
+    pub fn new(id: impl Into<ElementId>, front: usize) -> Self {
+        Self { id: id.into(), front, wide: false, widths: Rc::default(), tabs: Vec::new() }
+    }
+
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
+    }
+
+    pub fn widths(mut self, widths: Rc<RefCell<Vec<Pixels>>>) -> Self {
+        self.widths = widths;
+        self
+    }
+
+    pub fn tab(mut self, key: u64, tab: impl IntoElement) -> Self {
+        self.tabs.push((key, tab.into_any_element()));
+        self
+    }
+
+    /// The tabs' places from the furthest back to the front: what is painted later is on top.
+    fn back_to_front(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.tabs.len()).collect();
+        order.sort_by_key(|i| std::cmp::Reverse(i.abs_diff(self.front)));
+        order
+    }
+
+    /// Where every tab is drawn this frame, given where it belongs.
+    fn slide(&self, id: &GlobalElementId, places: &[Pixels], window: &mut Window, cx: &App) -> Vec<Pixels> {
+        let (now, still) = (Instant::now(), cx.reduce_motion());
+        let (at, moving) = window.with_element_state(id, |old: Option<HashMap<u64, Slide>>, _| {
+            let opening = old.is_none();
+            let old = old.unwrap_or_default();
+            let (mut new, mut at, mut moving) = (HashMap::new(), Vec::new(), false);
+            for ((key, _), &to) in self.tabs.iter().zip(places) {
+                let slide = match old.get(key) {
+                    _ if still || opening => Slide { from: to, to, began: now },
+                    Some(s) if s.to == to => *s,
+                    Some(s) => Slide { from: s.at(now).0, to, began: now },
+                    // a new tab comes out from behind the one before it
+                    None => Slide { from: to - px(OVERLAP), to, began: now },
+                };
+                let (x, done) = if slide.from == slide.to { (to, true) } else { slide.at(now) };
+                moving |= !done;
+                at.push(x);
+                new.insert(*key, slide);
+            }
+            ((at, moving), new)
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+        at
+    }
+}
+
+impl Element for Stack {
+    type RequestLayoutState = Vec<LayoutId>;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Vec<LayoutId>) {
+        let ids: Vec<LayoutId> = self.tabs.iter_mut().map(|(_, tab)| tab.request_layout(window, cx)).collect();
+        let mut style = Style { display: Display::Flex, flex_shrink: 0., ..Default::default() };
+        style.size.height = relative(1.).into();
+        if self.wide {
+            style.size.width = relative(1.).into();
+        }
+        (window.request_layout(style, ids.iter().copied(), cx), ids)
+    }
+
+    fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, ids: &mut Vec<LayoutId>, window: &mut Window, cx: &mut App) {
+        let laid: Vec<Bounds<Pixels>> = ids.iter().map(|id| window.layout_bounds(*id)).collect();
+        *self.widths.borrow_mut() = laid.iter().map(|b| b.size.width).collect();
+        let places: Vec<Pixels> = laid.iter().map(|b| b.left() - bounds.left()).collect();
+        let at = id.map_or_else(|| places.clone(), |id| self.slide(id, &places, window, cx));
+        // in painting order here too: the tab on top gets the click
+        for i in self.back_to_front() {
+            let offset = point(at[i] - places[i], px(0.));
+            window.with_element_offset(offset, |window| self.tabs[i].1.prepaint(window, cx));
+        }
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut Vec<LayoutId>, _: &mut (), window: &mut Window, cx: &mut App) {
+        for i in self.back_to_front() {
+            self.tabs[i].1.paint(window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // by name: gpui_kit::* would bring its own `test` macro
+    use super::{SOFT, Slide, Stack, TabColors};
+    use gpui_kit::{div, hsla, px};
+    use std::time::Instant;
+
+    #[test]
+    fn tabs_stack_from_the_front_one_back() {
+        let stack = |front| (0..5).fold(Stack::new("tabs", front), |s, k| s.tab(k, div()));
+        assert_eq!(stack(2).back_to_front(), [0, 4, 1, 3, 2]);
+        assert_eq!(stack(0).back_to_front(), [4, 3, 2, 1, 0]);
+        assert_eq!(stack(4).back_to_front(), [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_tab_slides_to_its_place_and_stops() {
+        let began = Instant::now();
+        let s = Slide { from: px(100.), to: px(40.), began };
+        assert_eq!(s.at(began), (px(100.), false));
+        let (mid, done) = s.at(began + SOFT / 2);
+        assert!(mid < px(70.) && mid > px(40.) && !done, "eases out: {mid:?}");
+        assert_eq!(s.at(began + SOFT), (px(40.), true));
+    }
+
+    #[test]
+    fn tabs_darken_with_every_step_back() {
+        let grey = |l| hsla(0., 0., l, 1.);
+        let colors = TabColors { pane: grey(1.), near: grey(0.8), far: grey(0.5) };
+        let l: Vec<f32> = (0..6).map(|d| colors.at(d as f32).l).collect();
+        assert_eq!(l[..2], [1., 0.8]);
+        assert!(l.windows(2).all(|w| w[0] > w[1]) && l[5] > 0.5, "{l:?}");
+    }
+}

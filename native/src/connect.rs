@@ -3,6 +3,7 @@
 //! project folder on the right. Connecting installs or reuses raylithd through
 //! raylith-connect, off the UI thread, showing its progress and any ssh prompt.
 
+use crate::motion;
 use crate::rpc::Rpc;
 use crate::store::{self, Mode, Recent, Store};
 use crate::theme::{self, Corners as _, alpha, hex};
@@ -509,7 +510,7 @@ impl ConnectView {
                     .py_1()
                     .round()
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.2)))
+                    .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("USE THIS DIRECTORY"))
                     .child(div().flex_1().min_w_0().truncate().text_sm().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(base))
                     .on_click(cx.listener(|this, _, window, cx| this.choose(None, window, cx))),
@@ -526,12 +527,12 @@ impl ConnectView {
                     .truncate()
                     .font_family(cx.theme().mono_font_family.clone())
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.2)))
+                    .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
                     .child(format!("{name}/"))
                     .on_click(cx.listener(move |this, _, window, cx| this.choose(Some(&n), window, cx))),
             );
         }
-        list.into_any_element()
+        motion::fade(list, "suggest-in").into_any_element()
     }
 
     fn prompt_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -539,7 +540,8 @@ impl ConnectView {
         let touch = p.kind == "none";
         let confirm = p.kind == "confirm";
         Some(
-            v_flex()
+            motion::fade(
+                v_flex()
                 .gap_2()
                 .p_3()
                 .round_lg()
@@ -569,7 +571,7 @@ impl ConnectView {
                             )
                         }),
                 )
-                .into_any_element(),
+                , "prompt-in").into_any_element(),
         )
     }
 }
@@ -586,8 +588,7 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, selected: bool,
         .py_1()
         .round()
         .cursor_pointer()
-        .when(selected, |d| d.bg(theme::alpha(theme::TEAL, 0.25)))
-        .hover(move |s| s.bg(theme::alpha(theme::TEAL, if selected { 0.32 } else { 0.15 })))
+        .child(motion::fill(theme::alpha(theme::TEAL, if selected { 0.25 } else { 0. }), theme::alpha(theme::TEAL, if selected { 0.32 } else { 0.15 }), theme::RADIUS))
         .child(
             h_flex()
                 .gap_2()
@@ -623,7 +624,7 @@ fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
         .py_0p5()
         .round()
         .cursor_pointer()
-        .hover(|s| s.bg(theme::alpha(theme::TEAL, 0.20)))
+        .child(motion::glow(theme::alpha(theme::TEAL, 0.20), theme::RADIUS))
         .child(
             v_flex()
                 .flex_1()

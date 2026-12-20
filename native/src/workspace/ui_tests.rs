@@ -156,8 +156,8 @@ fn dropping_files_on_the_tree_uploads_them() {
     assert!(settle(cx, |cx| cx.cx.has_pending_prompt()));
     cx.cx.simulate_prompt_answer("Replace");
     assert!(settle(cx, |_| std::fs::read_to_string(repo.join("a.txt")).ok().as_deref() == Some("dropped")), "not replaced");
-    let sel = ws.read_with(cx, |w, cx| w.tree.read(cx).selection());
-    assert_eq!(sel, ["a.txt"], "the dropped file is selected");
+    // the file is on disk a moment before the app hears so and selects it
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, cx| w.tree.read(cx).selection() == ["a.txt"])), "the dropped file isn't selected");
     std::fs::remove_dir_all(&here).expect("clean up");
 }
 
@@ -443,4 +443,41 @@ fn servers_have_their_own_colors() {
     cx.update(servers::init); // as after a restart
     assert_eq!(colors(&cx), (now_a, now_b), "not remembered");
     std::mem::forget(cx);
+}
+
+#[test]
+#[ignore]
+fn stacked_tabs_take_their_own_clicks() {
+    let (_d, ws, cx) = open("ui-stack");
+    for path in ["README.md", "a.txt", "new.txt"] {
+        open_file(&ws, cx, path);
+    }
+    let active = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.active);
+    // once the tabs have slid to their places, each overlaps the next by this much
+    let overlap = |cx: &mut VisualTestContext| {
+        ws.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let (a, b) = (cx.debug_bounds("tab-0").expect("tab 0"), cx.debug_bounds("tab-1").expect("tab 1"));
+        (a.right() - b.left(), gpui::point(b.left() + super::px(super::OVERLAP / 2.), b.center().y))
+    };
+    assert!(settle(cx, |cx| overlap(cx).0 == super::px(super::OVERLAP)), "{:?}", overlap(cx).0);
+
+    // where tabs 0 and 1 overlap, the one nearer the front is on top
+    let shared = overlap(cx).1;
+    cx.simulate_click(shared, Modifiers::default());
+    assert_eq!(active(cx), Some(1), "tab 2 was in front, so 1 covers 0");
+    click(cx, "tab-claude", Modifiers::default());
+    assert!(ws.read_with(cx, |w, _| w.claude_active));
+    cx.simulate_click(shared, Modifiers::default());
+    assert_eq!(active(cx), Some(0), "Claude was in front, so 0 covers 1");
+
+    // closed with their ×, tabs keep their widths until the pointer leaves the bar
+    ws.update_in(cx, |w, window, cx| w.close_from_x(0, window, cx));
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |w, _| w.frozen.is_some()));
+    let bar = cx.debug_bounds("tab-claude").expect("claude tab").center();
+    cx.simulate_mouse_move(bar, None, Modifiers::default());
+    assert!(ws.read_with(cx, |w, _| w.frozen.is_some()), "still over the bar");
+    cx.simulate_mouse_move(bar + gpui::point(super::px(0.), super::px(200.)), None, Modifiers::default());
+    assert!(ws.read_with(cx, |w, _| w.frozen.is_none()), "left the bar");
 }

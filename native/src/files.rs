@@ -6,6 +6,7 @@
 //! Right-click opens the file menu, Inspect first.
 
 use crate::icons;
+use crate::motion;
 use crate::upload;
 use crate::rpc::Rpc;
 use crate::theme::{self, Corners as _, hex};
@@ -17,6 +18,7 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 actions!(raylith_tree, [OpenSelected, RenameSelected, DeleteSelected, ClearSelection, SelectAllRows, SelectPrev, SelectNext, ExtendPrev, ExtendNext]);
 
@@ -83,6 +85,8 @@ pub struct FileTree {
     editing: Option<Editing>,
     /// after a create, rename or reveal: select this path once its folder lists it
     pending_select: Option<String>,
+    /// the folder whose contents came into view last, and when: they fade in
+    opened: Option<(String, Instant)>,
     /// files dropped from your computer going up: (what, how far 0..1), or done ("Uploaded 3 files")
     upload: Option<(String, f32)>,
     focus: FocusHandle,
@@ -140,6 +144,7 @@ impl FileTree {
             anchor: None,
             editing: None,
             pending_select: None,
+            opened: None,
             upload: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -175,7 +180,9 @@ impl FileTree {
                 match res {
                     Ok(mut list) => {
                         list.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-                        this.children.insert(dir, list);
+                        if this.children.insert(dir.clone(), list).is_none() {
+                            this.opened = Some((dir, Instant::now()));
+                        }
                     }
                     // a folder that went away: forget it and what was open under it
                     Err(_) if !dir.is_empty() => {
@@ -325,9 +332,11 @@ impl FileTree {
         let mut at = String::new();
         for part in path.split('/') {
             at = join(&at, part);
-            self.expanded.insert(at.clone());
+            let opened_now = self.expanded.insert(at.clone());
             if !self.children.contains_key(&at) {
-                self.load(at.clone(), cx);
+                self.load(at.clone(), cx); // and fades in when it's there
+            } else if opened_now {
+                self.opened = Some((at.clone(), Instant::now()));
             }
         }
     }
@@ -715,7 +724,7 @@ impl Focusable for FileTree {
 }
 
 impl Render for FileTree {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows();
         let count = rows.len();
         let look = RowLook {
@@ -728,6 +737,7 @@ impl Render for FileTree {
                 };
                 (path, e.input.clone())
             }),
+            opened: self.opened.as_ref().map(|(dir, at)| (if dir.is_empty() { String::new() } else { format!("{dir}/") }, motion::since(*at, window, cx))),
             view: cx.entity(),
         };
         let empty_view = cx.entity().downgrade();
@@ -781,13 +791,24 @@ struct RowLook {
     expanded: HashSet<String>,
     /// the row being renamed (None: a new one) and its box
     editing: Option<(Option<String>, Entity<InputState>)>,
+    /// what was just opened (the start of its paths) and how far it has faded in
+    opened: Option<(String, f32)>,
     view: Entity<FileTree>,
 }
 
 impl RowLook {
     fn row(&self, i: usize, row: &Row) -> AnyElement {
         let pad = px(4. + 12. * row.depth as f32);
-        let base = h_flex().id(("row", i)).w_full().h(px(24.)).gap_1p5().pl(pad).pr_2().round().text_sm();
+        // by path, so the highlight stays with its file when rows above it open or close
+        let id: ElementId = match &row.kind {
+            RowKind::Entry(e) => ElementId::Name(format!("row-{}", e.path).into()),
+            RowKind::Ghost { .. } => ("row", i).into(),
+        };
+        let come = match (&row.kind, &self.opened) {
+            (RowKind::Entry(e), Some((under, t))) if e.path.starts_with(under.as_str()) => *t,
+            _ => 1.,
+        };
+        let base = h_flex().id(id).w_full().h(px(24.)).gap_1p5().pl(pad).pr_2().round().text_sm();
         let row = match &row.kind {
             RowKind::Ghost { folder } => {
                 let input = self.editing.as_ref().map(|(_, i)| i.clone());
@@ -797,7 +818,7 @@ impl RowLook {
             }
             RowKind::Entry(e) => self.entry(base, e),
         };
-        div().w_full().px_1().child(row).into_any_element()
+        div().w_full().px_1().opacity(come).top(px(-6. * (1. - come))).child(row).into_any_element()
     }
 
     /// A file or folder: click, right-click, drop onto it (a folder, or a file's folder).
@@ -816,8 +837,7 @@ impl RowLook {
                 let (dir, paths) = (drop_dir.clone(), paths.paths().to_vec());
                 v3.update(cx, |t, cx| t.drop_files(dir, paths, window, cx));
             })
-            .hover(move |s| s.bg(theme::alpha(theme::TEAL, if is_sel { 0.75 } else { 0.35 })))
-            .when(is_sel, |d| d.bg(theme::alpha(theme::TEAL, 0.65)))
+            .child(motion::fill(theme::alpha(theme::TEAL, if is_sel { 0.65 } else { 0. }), theme::alpha(theme::TEAL, if is_sel { 0.75 } else { 0.35 }), theme::RADIUS))
             .child(icon)
             .map(|d| match renaming {
                 Some(input) => d.child(name_box(&input, self.view.clone())),
@@ -834,7 +854,7 @@ impl RowLook {
 
 /// Upload progress, over the bottom of the tree (painted after the list, on top of it).
 fn upload_box(label: String, frac: f32) -> impl IntoElement {
-    let bar = theme::meter(theme::alpha(0xffffff, 0.15), frac, hex(theme::TEAL)).w_full().h(px(4.));
+    let bar = theme::meter("upload-bar", theme::alpha(0xffffff, 0.15), frac, hex(theme::TEAL)).w_full().h(px(4.));
     deferred(
         v_flex()
             .absolute()

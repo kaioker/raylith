@@ -2,6 +2,7 @@
 //! that differ from HEAD (click for a diff, ↺ to put one back), and every
 //! branch's commits as a graph (click one for its files).
 
+use crate::motion;
 use crate::rpc::Rpc;
 use crate::theme::{self, Corners as _, alpha, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -292,7 +293,7 @@ fn file_row(id: impl Into<ElementId>, status: &str, path: &str, tip: String) -> 
         .round()
         .text_sm()
         .cursor_pointer()
-        .hover(|s| s.bg(alpha(theme::TEAL, 0.35)))
+        .child(motion::glow(alpha(theme::TEAL, 0.35), theme::RADIUS))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .child(status_badge(status))
         .child(div().flex_none().max_w(relative(0.7)).truncate().child(name))
@@ -841,8 +842,7 @@ impl GitPanel {
                     .text_sm()
                     .cursor_pointer()
                     // dark, not teal: the graph's first lane and the branch badges are teal
-                    .hover(move |st| st.bg(alpha(theme::INK, if selected { 0.6 } else { 0.25 })))
-                    .when(selected, |d| d.bg(alpha(theme::INK, 0.5)))
+                    .child(motion::fill(alpha(theme::INK, if selected { 0.5 } else { 0. }), alpha(theme::INK, if selected { 0.6 } else { 0.25 }), theme::RADIUS))
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .child(graph(r, lanes, is_head))
                     .child(
@@ -937,7 +937,7 @@ impl Render for GitPanel {
         let card = self.github_card(cx);
         let changes = self.changes_list(cx);
         let history = self.history_list(cx);
-        let detail = self.detail_view(cx);
+        let detail = self.detail_view(cx).map(|d| motion::rise(div().flex_none().child(d), "detail-in"));
         v_flex()
             .size_full()
             .bg(hex(theme::SIDEBAR))
@@ -984,9 +984,8 @@ fn gh_link(s: &GhState) -> AnyElement {
         .mb_2()
         .text_sm()
         .round()
-        .bg(hex(SURFACE))
         .cursor_pointer()
-        .hover(|st| st.bg(alpha(theme::TEAL, 0.35)))
+        .child(motion::fill(hex(SURFACE), alpha(theme::TEAL, 0.35), theme::RADIUS))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .child(gh_icon())
         .child(div().flex_1().truncate().child(s.slug.clone()))
