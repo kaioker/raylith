@@ -184,7 +184,8 @@ impl TabColors {
 pub enum End {
     /// a foot curving out, among other tabs or in the open
     Foot,
-    /// square, straight down the area's own edge, `FLARE` in from the tab's
+    /// straight down the area's own edge, `FLARE` in from the tab's; its top corners are
+    /// round only while it's the front tab
     Edge,
 }
 
@@ -202,40 +203,52 @@ pub fn tab(depth: usize, colors: TabColors, ends: (End, End)) -> impl IntoElemen
         let down = if ends == (End::Foot, End::Foot) { px(at.min(3.) * 2.) } else { px(0.) };
         b.origin.y += down;
         b.size.height -= down;
+        // a panel's tabs round off only the front one, easing as it changes
+        let r = if ends == (End::Foot, End::Foot) { theme::TAB_RADIUS } else { theme::TAB_RADIUS * (1. - at.min(1.)) };
+        let shape = Shape { ends, r: px(r) };
         // no line down an area's edge, where the tab is one with what's under it
-        if let Ok(p) = tab_outline(PathBuilder::stroke(px(3.)), b, ends, b.top()).build() {
+        let shoulder = b.top() + px(r);
+        if let Ok(p) = tab_outline(PathBuilder::stroke(px(3.)), b, shape, shoulder).build() {
             window.paint_path(p, theme::alpha(theme::BLACK, 0.07));
         }
-        if let Ok(p) = tab_outline(PathBuilder::fill(), b, ends, b.bottom()).build() {
+        if let Ok(p) = tab_outline(PathBuilder::fill(), b, shape, b.bottom()).build() {
             window.paint_path(p, color);
         }
-        if let Ok(p) = tab_outline(PathBuilder::stroke(px(1.)), b, ends, b.top()).build() {
+        if let Ok(p) = tab_outline(PathBuilder::stroke(px(1.)), b, shape, shoulder).build() {
             window.paint_path(p, theme::alpha(theme::BLACK, 0.16));
         }
     })
 }
 
-/// Up the left side, over the top and down the right; a side at the area's edge only down to `edge`.
-fn tab_outline(mut p: PathBuilder, b: Bounds<Pixels>, (start, end): (End, End), edge: Pixels) -> PathBuilder {
-    let (f, r) = (px(FLARE), px(theme::TAB_RADIUS));
+/// How a tab's outline ends on each side, and how round its top corners are.
+#[derive(Clone, Copy)]
+struct Shape {
+    ends: (End, End),
+    r: Pixels,
+}
+
+/// Up the left side, over the top and down the right; a side at the area's edge only from `edge` up.
+fn tab_outline(mut p: PathBuilder, b: Bounds<Pixels>, Shape { ends: (start, end), r }: Shape, edge: Pixels) -> PathBuilder {
+    let f = px(FLARE);
     let (left, right) = (b.left() + f, b.right() - f);
-    let arc = |p: &mut PathBuilder, radius: Pixels, outward: bool, x: Pixels, y: Pixels| p.arc_to(point(radius, radius), px(0.), false, outward, point(x, y));
+    // a corner with no radius left is a plain line to it
+    let arc = |p: &mut PathBuilder, radius: Pixels, outward: bool, x: Pixels, y: Pixels| {
+        if radius < px(0.5) { p.line_to(point(x, y)) } else { p.arc_to(point(radius, radius), px(0.), false, outward, point(x, y)) }
+    };
     if start == End::Foot {
         p.move_to(b.bottom_left());
         arc(&mut p, f, false, left, b.bottom() - f);
-        p.line_to(point(left, b.top() + r));
-        arc(&mut p, r, true, left + r, b.top());
     } else {
         p.move_to(point(left, edge));
-        p.line_to(point(left, b.top()));
     }
+    p.line_to(point(left, b.top() + r));
+    arc(&mut p, r, true, left + r, b.top());
+    p.line_to(point(right - r, b.top()));
+    arc(&mut p, r, true, right, b.top() + r);
     if end == End::Foot {
-        p.line_to(point(right - r, b.top()));
-        arc(&mut p, r, true, right, b.top() + r);
         p.line_to(point(right, b.bottom() - f));
         arc(&mut p, f, false, b.right(), b.bottom());
     } else {
-        p.line_to(point(right, b.top()));
         p.line_to(point(right, edge));
     }
     p
