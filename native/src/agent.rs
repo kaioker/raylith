@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 mod codex;
+mod models;
 use codex::{CodexOffer, CodexStatus};
 
 /// New conversations start in Auto: Claude decides what needs asking.
@@ -118,6 +119,8 @@ pub struct SessionInfo {
     /// what the agent offers, when it isn't Claude
     pub modes: Vec<Choice>,
     pub models: Vec<Choice>,
+    /// has talked to more than one agent: no rewinding then
+    pub switched: bool,
 }
 
 /// A mode or model the agent offers.
@@ -601,6 +604,8 @@ impl AgentPane {
         pane.set_commands(Vec::new(), Vec::new());
         if pane.agent == CODEX {
             pane.ask_codex(cx);
+        } else {
+            pane.ask_codex_offer(cx); // Codex's models, for the Model menu
         }
         pane
     }
@@ -643,7 +648,13 @@ impl AgentPane {
 
     /// Picks who a new conversation talks to; the modes and models are that agent's.
     fn set_agent(&mut self, agent: &str, cx: &mut Context<Self>) {
-        if self.current.is_some() || agent == self.agent {
+        if self.current.is_some() {
+            if agent != self.agent() {
+                self.switch_agent(agent, None, cx); // the open conversation goes on with it
+            }
+            return;
+        }
+        if agent == self.agent {
             return;
         }
         self.agent = agent.to_string();
@@ -2369,7 +2380,7 @@ impl AgentPane {
                         })
                         .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", i), text.clone()).selectable(true))),
                 )
-                .when(uuid.is_some(), |d| {
+                .when(uuid.is_some() && !self.current_session().is_some_and(|s| s.switched || s.agent == CODEX), |d| {
                     d.child(
                         div()
                             .id(("rewind", i))
@@ -2707,7 +2718,7 @@ impl AgentPane {
     /// Who a new conversation talks to; once it starts, that's settled.
     fn agent_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity().downgrade();
-        let current = self.agent.clone();
+        let current = self.agent().to_string();
         Button::new("agent-picker")
             .debug_selector(|| "agent-picker".into())
             .xsmall()
@@ -2727,10 +2738,10 @@ impl AgentPane {
     }
 
     fn composer_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (mode_list, model_list) = self.choices();
-        let agent = self.current.is_none().then(|| self.agent_picker(cx));
+        let (mode_list, _) = self.choices(); // the Model menu lists every agent's (models.rs)
+        let agent = Some(self.agent_picker(cx));
         let modes = self.picker("mode", if self.is_codex() { "Mode" } else { "Permission mode" }, mode_list, &self.mode, cx);
-        let models = self.picker("model", "Model", model_list, &self.model, cx);
+        let models = self.model_menu(cx);
         let busy = state_of(self.current_session()) != State::Idle;
         let color = crate::servers::color(&self.server, cx);
         // the file you're looking at (and your selection) goes along; click to stop sharing it
@@ -3195,6 +3206,30 @@ mod view {
 
     #[test]
     #[ignore]
+    fn one_model_menu_for_both_agents() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-models");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::This(Box::default()), window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        let names = |p: &AgentPane| p.model_sections().iter().map(|s| s.name).collect::<Vec<_>>();
+        pane.update(cx, |p, cx| {
+            assert_eq!(names(p), ["Claude"], "no Codex on this host: Claude's alone");
+            let choice = |id: &str| super::Choice { id: id.into(), name: id.to_uppercase() };
+            p.offered(super::CodexOffer { modes: vec![choice("agent")], models: vec![choice("gpt-x")], mode: "agent".into(), model: "gpt-x".into() }, cx);
+            assert_eq!(names(p), ["Claude", "Codex"]);
+            assert_eq!(p.mode_and_model(), (super::DEFAULT_MODE.to_string(), String::new()), "Codex's picks don't touch Claude's");
+            // before the first message, a Codex model makes it a Codex conversation
+            p.pick_model(super::CODEX, "gpt-x".into(), cx);
+            assert_eq!((p.who(), p.mode_and_model()), ("Codex", ("agent".to_string(), "gpt-x".to_string())));
+            p.pick_model("", "opus".into(), cx);
+            assert_eq!((p.who(), p.mode_and_model()), ("Claude", (super::DEFAULT_MODE.to_string(), "opus".to_string())));
+        });
+    }
+
+    #[test]
+    #[ignore]
     fn codex_offers_to_install_itself() {
         let mut cx = crate::testkit::ui_app();
         let d = crate::testkit::local_daemon("agent-codex-install");
@@ -3302,6 +3337,15 @@ mod wire {
             d.rpc.call("agent.config", json!({ "sid": s.sid, "model": "gpt-5" })).await.expect("a model picked before it starts");
             let e = d.rpc.call("agent.rewind", json!({ "sid": s.sid, "uuid": "x", "dryRun": true })).await.expect_err("rewound Codex");
             assert!(e.contains("can't be rewound"), "{e}");
+            d.rpc.call("agent.close", json!({ "sid": s.sid })).await.expect("agent.close");
+
+            // a Claude conversation switches to Codex and back, between turns
+            let s: super::SessionInfo = d.rpc.get("agent.new", json!({ "mode": "plan", "model": "opus" })).await.expect("agent.new");
+            let c: super::SessionInfo = d.rpc.get("agent.config", json!({ "sid": s.sid, "agent": "codex", "model": "gpt-x" })).await.expect("to Codex");
+            assert_eq!((c.agent.as_str(), c.model.as_str(), c.switched), ("codex", "gpt-x", true));
+            let c: super::SessionInfo = d.rpc.get("agent.config", json!({ "sid": s.sid, "agent": "" })).await.expect("back to Claude");
+            assert_eq!((c.agent.as_str(), c.mode.as_str(), c.model.as_str()), ("", "plan", "opus"), "Claude's own picks, kept");
+            assert!(d.rpc.call("agent.config", json!({ "sid": s.sid, "agent": "gpt" })).await.is_err(), "switched to an agent there isn't");
             d.rpc.call("agent.close", json!({ "sid": s.sid })).await.expect("agent.close");
         });
     }

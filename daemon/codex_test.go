@@ -6,16 +6,22 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 // The test binary doubles as a fake codex-acp: run with RAYLITH_FAKE_ACP=1 it
-// speaks the Agent Client Protocol on stdin and stdout.
+// speaks the Agent Client Protocol on stdin and stdout; given Claude Code's
+// arguments as well, it is a fake claude (switch_test.go).
 func TestMain(m *testing.M) {
 	if os.Getenv("RAYLITH_FAKE_ACP") == "1" {
-		fakeACP()
+		if slices.Contains(os.Args, "--input-format") {
+			fakeClaude()
+		} else {
+			fakeACP()
+		}
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -77,7 +83,13 @@ func fakeACP() {
 		case "session/set_config_option":
 			reply(map[string]any{"configOptions": fakeModels(m.Params["value"].(string))})
 		case "session/prompt":
-			f.turn()
+			prompt, _ := json.Marshal(m.Params["prompt"])
+			fakeLog("codex got: " + string(prompt))
+			if strings.Contains(string(prompt), "quick") {
+				f.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Codex did it."}})
+			} else {
+				f.turn()
+			}
 			reply(map[string]any{"stopReason": "end_turn"})
 		default:
 			if len(m.ID) > 0 { // as a real agent answers what it doesn't know

@@ -52,6 +52,7 @@ A new conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** und
   ln -s ~/.local/share/codex-acp/node_modules/.bin/codex-acp ~/.local/bin/codex-acp
   ```
 - **Sign-in:** an `OPENAI_API_KEY` or `CODEX_API_KEY` in raylithd's environment, else ChatGPT. On this computer that opens the browser; on a remote host Codex sends a link and a one-time code, which show in the conversation. The sign-in is kept in the host's `~/.codex`.
+- **Switching:** the Model menu lists Claude's models and Codex's; picking one of the other agent's (or changing **Agent**) between turns hands the same conversation over. The agent taking over is told what happened since it last took part (`switch.go`), and each agent resumes its own conversation when switched back to, with its own mode and model. A conversation that has talked to Codex can't be rewound.
 - **Not there for Codex:** rewind, past conversations, plan limits, editing a change before allowing it, and a reason with a refusal (tell it in your next message instead). One message at a time: Codex takes none while it works.
 
 ### Files, git and GitHub

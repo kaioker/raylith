@@ -69,7 +69,7 @@ type codexHandler struct {
 	stream *codexStream
 }
 
-func (s *Session) isCodex() bool { return s.codex != nil }
+func (s *Session) isCodex() bool { return s.codexOn.Load() }
 
 func (s *Session) codexConn() *acpConn {
 	s.mu.Lock()
@@ -301,15 +301,16 @@ func (s *Session) codexApplyWanted(conn *acpConn) {
 	s.mu.Lock()
 	mode, model, thread := s.codex.wantMode, s.codex.wantModel, s.codex.thread
 	s.codex.wantMode, s.codex.wantModel = "", ""
+	haveMode, haveModel := s.mode, s.model
 	s.mu.Unlock()
-	if mode != "" && mode != s.Info().Mode {
+	if mode != "" && mode != haveMode {
 		if _, err := conn.call("session/set_mode", map[string]any{"sessionId": thread, "modeId": mode}, 10*time.Second); err == nil {
 			s.mu.Lock()
 			s.mode = mode
 			s.mu.Unlock()
 		}
 	}
-	if model != "" && model != s.Info().Model {
+	if model != "" && model != haveModel {
 		s.codexSetModel(conn, model)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -83,7 +84,13 @@ type Session struct {
 	unpaired     []*UserMsg // sent messages claude hasn't echoed yet (FIFO)
 	userCount    int
 
-	codex *codexState // set for a Codex conversation, which leaves the Claude fields unused
+	codex      *codexState // Codex's side, once the conversation has talked to Codex
+	codexOn    atomic.Bool // Codex talks now, not Claude (switch.go)
+	claudeKept agentKept   // Claude's mode and model while Codex talks
+	caughtUp   map[string]int
+	switched   bool // has talked to more than one agent
+	handoffDue bool // the agent switched to hasn't been told what happened yet
+	histBase   int  // history events dropped from the front (guarded by Agents.hmu)
 
 	// guarded by a.hmu
 	history   []event
@@ -135,6 +142,7 @@ type SessionInfo struct {
 	Agent    string        `json:"agent,omitempty"` // "codex"; empty for Claude
 	Modes    []Choice      `json:"modes,omitempty"` // what the agent offers, when it isn't Claude
 	Models   []Choice      `json:"models,omitempty"`
+	Switched bool          `json:"switched,omitempty"` // has talked to more than one agent
 }
 
 const maxHistory = 20000 // events per session; partial-text deltas are not kept
@@ -169,8 +177,9 @@ func (a *Agents) emit(s *Session, name string, data any, keep bool) {
 	ev := event{Event: name, Data: data}
 	if keep {
 		if len(s.history) >= maxHistory {
-			s.history = append(s.history[:0], s.history[len(s.history)/10:]...)
-			s.truncated = true
+			drop := len(s.history) / 10
+			s.history = append(s.history[:0], s.history[drop:]...)
+			s.truncated, s.histBase = true, s.histBase+drop
 		}
 		s.history = append(s.history, ev)
 	}
@@ -295,7 +304,9 @@ func (a *Agents) create(agent, claudeID, mode, model string) *Session {
 		a: a, ID: randID(), created: now, updated: now,
 		claudeID: claudeID, mode: mode, model: model, codex: codex,
 		pending: map[string]json.RawMessage{}, ctrl: map[string]chan ctrlReply{},
+		caughtUp: map[string]int{},
 	}
+	s.codexOn.Store(codex != nil)
 	a.mu.Lock()
 	a.sessions[s.ID] = s
 	a.mu.Unlock()
@@ -308,11 +319,14 @@ func (s *Session) Info() SessionInfo {
 	info := SessionInfo{
 		Sid: s.ID, Title: s.title, ClaudeID: s.claudeID,
 		Running: s.cmd != nil, Busy: s.busy, Waiting: len(s.pending) > 0,
-		Mode: s.mode, Model: s.model, Context: s.context,
+		Mode: s.mode, Model: s.model, Context: s.context, Switched: s.switched,
 		Created: s.created.UnixMilli(), Updated: s.updated.UnixMilli(),
 	}
-	if s.codex != nil {
+	if s.codexOn.Load() {
 		info.Agent, info.Modes, info.Models = agentCodex, s.codex.modes, s.codex.models
+		if s.codex.conn == nil && info.Model == "" { // picked, for when Codex starts
+			info.Mode, info.Model = s.codex.wantMode, s.codex.wantModel
+		}
 	}
 	return info
 }
@@ -647,11 +661,29 @@ func (a *Agents) handleSend(s *Session, c *Conn, raw json.RawMessage) (any, erro
 	if strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
 		return nil, errors.New("empty message")
 	}
-	if s.isCodex() {
-		return nil, a.codexSend(s, p.Text, p.Prelude, p.Context, p.Images)
+	handoff, undo := s.takeHandoff()
+	if handoff != "" {
+		p.Prelude = strings.TrimSpace(handoff + "\n\n" + p.Prelude)
 	}
-	if err := s.ensureRunning(); err != nil {
+	if err := a.sendTo(s, p.Text, p.Prelude, p.Context, p.Images); err != nil {
+		undo()
 		return nil, err
+	}
+	return nil, nil
+}
+
+// sendTo hands your message to whichever agent talks now.
+func (a *Agents) sendTo(s *Session, text, prelude string, context []string, images []Image) error {
+	if s.isCodex() {
+		return a.codexSend(s, text, prelude, context, images)
+	}
+	p := struct {
+		Text, Prelude string
+		Context       []string
+		Images        []Image
+	}{text, prelude, context, images}
+	if err := s.ensureRunning(); err != nil {
+		return err
 	}
 	var content any = p.Text
 	if p.Prelude != "" || len(p.Images) > 0 {
@@ -677,7 +709,7 @@ func (a *Agents) handleSend(s *Session, c *Conn, raw json.RawMessage) (any, erro
 	// Every window (and a later reconnect) shows the message, not just the sender.
 	a.emit(s, "agent.user", msg, true)
 	s.mu.Lock()
-	err = s.writeLocked(map[string]any{
+	err := s.writeLocked(map[string]any{
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": content},
 	})
@@ -688,7 +720,7 @@ func (a *Agents) handleSend(s *Session, c *Conn, raw json.RawMessage) (any, erro
 	}
 	s.mu.Unlock()
 	a.broadcastStatus(s)
-	return nil, err
+	return err
 }
 
 func titleFrom(text string) string {
@@ -787,9 +819,13 @@ func (a *Agents) handleInterrupt(s *Session, c *Conn, _ json.RawMessage) (any, e
 
 // handleConfig changes the permission mode and/or model, live if claude runs.
 func (a *Agents) handleConfig(s *Session, c *Conn, raw json.RawMessage) (any, error) {
-	p, err := decode[struct{ Mode, Model *string }](raw)
+	p, err := decode[struct{ Agent, Mode, Model *string }](raw)
 	if err != nil {
 		return nil, err
+	}
+	if p.Agent != nil && *p.Agent != s.agentKey() {
+		err := a.switchAgent(s, *p.Agent, p.Model)
+		return s.Info(), err // the model came with the switch; the mode is the agent's own
 	}
 	if s.isCodex() {
 		err := a.codexConfig(s, p.Mode, p.Model)

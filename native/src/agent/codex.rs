@@ -48,6 +48,11 @@ impl AgentPane {
                 }
             }));
         }
+        self.ask_codex_offer(cx);
+    }
+
+    /// Asks the host what Codex offers, once it has an answer to keep.
+    pub(super) fn ask_codex_offer(&mut self, cx: &mut Context<Self>) {
         if let Some(offer) = self.codex_offer.clone() {
             self.offered(offer, cx);
             return;

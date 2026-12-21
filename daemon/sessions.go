@@ -29,8 +29,11 @@ func (a *Agents) handleRewind(s *Session, c *Conn, raw json.RawMessage) (any, er
 	if err != nil {
 		return nil, err
 	}
-	if s.isCodex() {
-		return nil, errors.New("Codex conversations can't be rewound")
+	s.mu.Lock()
+	switched := s.switched
+	s.mu.Unlock()
+	if s.isCodex() || switched {
+		return nil, errors.New("a conversation that has talked to Codex can't be rewound")
 	}
 	if p.UUID == "" {
 		return nil, errors.New("that message has no checkpoint yet")
