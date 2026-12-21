@@ -17,6 +17,7 @@ mod review;
 mod rpc;
 mod seam;
 mod servers;
+mod settings;
 mod store;
 mod terminal;
 #[cfg(test)]
@@ -137,7 +138,7 @@ fn window_options(bounds: WindowBounds) -> WindowOptions {
         ..TitleBar::window_options()
     };
     if let Some(p) = options.titlebar.as_mut().and_then(|t| t.traffic_light_position.as_mut()) {
-        p.y = px(theme::WINDOW_BUTTONS_TOP);
+        (p.x, p.y) = (px(theme::WINDOW_BUTTONS_LEFT), px(theme::WINDOW_BUTTONS_TOP));
     }
     options
 }
@@ -179,6 +180,7 @@ fn main() {
         gpui_kit::init(cx);
         theme::apply(cx);
         servers::init(cx);
+        settings::init(cx);
         workspace::init(cx);
         files::init(cx);
         terminal::init(cx);

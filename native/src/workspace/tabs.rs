@@ -80,15 +80,21 @@ impl Workspace {
         self.activate(i, window, cx);
     }
 
-    /// A new conversation in a new tab (the others keep running).
+    /// A new conversation in a new tab (the others keep running), with the agent the settings say.
+    pub(super) fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = crate::settings::get(cx).draft(&self.server, None);
+        self.open_claude(draft, window, cx);
+    }
+
+    /// A new Claude conversation in a new tab.
     pub(super) fn new_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.agent.pane.read(cx).blank_for("");
+        let draft = crate::settings::get(cx).draft(&self.server, Some(""));
         self.open_claude(draft, window, cx);
     }
 
     /// A new Codex conversation in a new tab.
     pub(super) fn new_codex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.agent.pane.read(cx).blank_for(crate::agent::CODEX);
+        let draft = crate::settings::get(cx).draft(&self.server, Some(crate::agent::CODEX));
         self.open_claude(draft, window, cx);
     }
 
@@ -243,7 +249,7 @@ impl Workspace {
         }
         let rest = div().debug_selector(|| "tabs-rest".into()).id("tabs-rest").flex_1().h_full().min_w(px(40.)).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
             if ev.click_count() == 2 {
-                this.new_claude(window, cx);
+                this.new_agent(window, cx);
             }
         }));
         let v = cx.entity().downgrade();
@@ -265,7 +271,9 @@ impl Workspace {
             .child(stack)
             .child(rest)
             .context_menu(move |menu, _, _| {
-                menu.item(menu_item(&v, "New Claude", |this, window, cx| this.new_claude(window, cx)))
+                menu.item(menu_item(&v, "New Agent", |this, window, cx| this.new_agent(window, cx)))
+                    .separator()
+                    .item(menu_item(&v, "New Claude", |this, window, cx| this.new_claude(window, cx)))
                     .item(menu_item(&v, "New Codex", |this, window, cx| this.new_codex(window, cx)))
                     .item(menu_item(&v, "New Document", |this, window, cx| this.new_document(window, cx)))
             })
@@ -410,7 +418,10 @@ impl Workspace {
     pub(super) fn title(&self, i: usize, cx: &App) -> String {
         let t = &self.tabs[i];
         if let Some(c) = &t.claude {
-            return Some(c.pane.read(cx).conversation_title()).filter(|n| !n.is_empty()).unwrap_or_else(|| c.pane.read(cx).who().into());
+            // a conversation not started yet is just "Agent": who it'll talk to is the composer's to say
+            let pane = c.pane.read(cx);
+            let name = pane.conversation_title();
+            return if !name.is_empty() { name } else if pane.shown().is_some() { pane.who().into() } else { "Agent".into() };
         }
         let name = tab_name(t);
         match &t.diff {

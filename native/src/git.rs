@@ -16,6 +16,8 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 // the dark sidebar's colours
@@ -362,6 +364,8 @@ fn graph(r: &Row, lanes: usize, head: bool) -> impl IntoElement {
 }
 
 pub struct GitPanel {
+    /// the explorer's tabs, which the list scrolls under
+    pub under_tabs: Rc<RefCell<crate::motion::Strip>>,
     rpc: Rpc,
     status: Option<Result<Status, String>>,
     log: Option<Result<Log, String>>,
@@ -391,6 +395,7 @@ impl GitPanel {
         let name = cx.new(|cx| InputState::new(window, cx));
         let desc = cx.new(|cx| InputState::new(window, cx).placeholder("Description (optional)"));
         let mut this = Self {
+            under_tabs: Rc::default(),
             rpc,
             status: None,
             log: None,
@@ -955,7 +960,7 @@ impl Render for GitPanel {
                                 .child(history),
                         ),
                     )
-                    .child(seam::scrolled(move |_| -scroll.offset().y)),
+                    .child(seam::scrolled_under(move |_| -scroll.offset().y, self.under_tabs.clone())),
             )
             .children(detail)
     }

@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-actions!(raylith_workspace, [Save, CloseTab, NextTab, PrevTab, AskClaude, ToggleTerminal]);
+actions!(raylith_workspace, [Save, CloseTab, NextTab, PrevTab, AskClaude, ToggleTerminal, OpenSettings]);
 
 const CONTEXT: &str = "RaylithWorkspace";
 
@@ -42,6 +42,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PrevTab, Some(CONTEXT)),
         KeyBinding::new(key("cmd-l", "ctrl-l"), AskClaude, Some(CONTEXT)),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-,", "ctrl-,"), OpenSettings, Some(CONTEXT)),
     ]);
 }
 
@@ -119,6 +120,10 @@ pub struct Workspace {
     changes: usize,
     /// the plan-usage popover over the status bar
     usage_open: bool,
+    /// the settings sheet, and which page of it, while it's open
+    settings_page: Option<prefs::Page>,
+    /// the page it showed last, to open on again
+    settings_last: prefs::Page,
     /// the conversation used last: the status bar's, and where files are mentioned.
     /// Its tab may be closed (or never opened); showing Claude then opens one.
     agent: Claude,
@@ -138,6 +143,8 @@ pub struct Workspace {
     untitled_count: usize,
     /// the tab bar as last painted
     strip: Rc<RefCell<Strip>>,
+    /// the same for the explorer's tabs, whose lists scroll under them
+    side_strip: Rc<RefCell<Strip>>,
     /// closing with ×: tab widths held still until the pointer leaves the bar
     frozen: Option<Vec<Pixels>>,
     /// disconnecting or closing after being asked: no more unsaved-changes prompts
@@ -216,6 +223,9 @@ impl Workspace {
         let Connected { rpc, target, link, server, open_file, tab } = conn;
         let tree = cx.new(|cx| FileTree::new(rpc.clone(), target.root.clone(), cx));
         let git = cx.new(|cx| GitPanel::new(rpc.clone(), window, cx));
+        let side_strip = Rc::<RefCell<Strip>>::default();
+        tree.update(cx, |t, _| t.under_tabs = side_strip.clone());
+        git.update(cx, |g, _| g.under_tabs = side_strip.clone());
         crate::servers::assign(&server, cx);
         let begin = match &tab {
             None => Begin::Latest,
@@ -251,6 +261,8 @@ impl Workspace {
             show_changes: false,
             changes: 0,
             usage_open: false,
+            settings_page: None,
+            settings_last: prefs::Page::Raylith,
             agent,
             terminal,
             terminal_open: tab.is_none(), // a pulled-out tab has its window to itself
@@ -264,6 +276,7 @@ impl Workspace {
             lost: false,
             untitled_count: 0,
             strip: Rc::default(),
+            side_strip,
             frozen: None,
             leaving: false,
             _subs: subs,
@@ -946,6 +959,7 @@ impl Workspace {
                 )
                 .child(div().min_w_0().text_sm().text_color(hex(theme::PAGE)).truncate().child(self.target.root.clone()))
                 .child(div().flex_1())
+                .child(bar_button("settings", crate::icons::extra(gpui_kit::assets::IconName::Settings), if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }).on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))))
                 .child(bar_button("disconnect", IconName::Undo2, "Disconnect: back to the hosts and folders").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))))
                 .child(
                     bar_button("new-window", IconName::Plus, if cfg!(target_os = "macos") { "New window (⌘⇧N)" } else { "New window (Ctrl+Shift+N)" })
@@ -968,7 +982,7 @@ impl Workspace {
             .size_full()
             .bg(hex(ground))
             .child(motion::fade(div().size_full().child(self.pane(cx)), ("pane", key)))
-            .children(code.map(|e| seam::scrolled(move |cx| -e.read(cx).scroll_offset().y)))
+            .children(code.map(|e| seam::scrolled_under(move |cx| -e.read(cx).scroll_offset().y, self.strip.clone())))
     }
 
     fn pane(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1017,7 +1031,7 @@ impl Workspace {
             .relative()
             .size_full()
             .bg(hex(theme::SIDEBAR))
-            .child(div().flex_none().h(px(TAB_BAR_H)).bg(hex(theme::CHROME)).child(Stack::new("side-stack", usize::from(on)).wide().tab(0, files).tab(1, changes)))
+            .child(div().flex_none().h(px(TAB_BAR_H)).bg(hex(theme::CHROME)).child(Stack::new("side-stack", usize::from(on)).wide().strip(self.side_strip.clone()).tab(0, files).tab(1, changes)))
             .child(div().flex_1().min_h_0().child(motion::fade(div().size_full().child(panel), ("side-pane", u64::from(on)))))
     }
 
@@ -1270,7 +1284,7 @@ fn tab_name(t: &Tab) -> String {
 }
 
 /// An icon button for the dark top bar: light icon, faint hover, a tooltip.
-pub(crate) fn bar_button(id: &'static str, icon: IconName, tip: &'static str) -> Stateful<Div> {
+pub(crate) fn bar_button(id: &'static str, icon: impl Into<gpui_kit::component::Icon>, tip: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(24.))
@@ -1302,6 +1316,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_tab_action))
             .on_action(cx.listener(Self::ask_claude))
             .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::open_settings))
+            .on_key_down(cx.listener(Self::settings_key))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.cycle(-1, window, cx)))
             .size_full()
@@ -1332,6 +1348,7 @@ impl Render for Workspace {
             .child(seam::accent(color).debug_selector(|| "accent-bottom".into()))
             .child(self.status_bar(cx))
             .when(self.usage_open, |d| d.child(motion::rise(self.usage_popover(cx), "usage-in")))
+            .when_some(self.settings_page, |d, page| d.child(motion::fade(self.settings_sheet(page, cx), "settings-in")))
             .when(self.lost, |d| {
                 let lost = div()
                         .absolute()
@@ -1359,6 +1376,7 @@ impl Drop for Workspace {
 
 mod carry;
 mod naming;
+mod prefs;
 mod tabs;
 
 pub use carry::Carried;

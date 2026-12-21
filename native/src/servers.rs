@@ -54,12 +54,13 @@ impl Colors {
         COLORS.iter().map(|(n, _)| *n).min_by_key(|n| uses(n)).unwrap_or("Teal")
     }
 
-    /// Gives `server` a color if it has none; true if it got one now.
-    fn assign(&mut self, server: &str) -> bool {
+    /// Gives `server` a color if it has none, `chosen` if that's one; true if it got one now.
+    fn assign(&mut self, server: &str, chosen: Option<&str>) -> bool {
         if self.get(server).is_some() {
             return false;
         }
-        let name = if server.is_empty() { "Teal" } else { self.next() };
+        let chosen = chosen.and_then(|c| COLORS.iter().map(|(n, _)| *n).find(|n| *n == c));
+        let name = chosen.unwrap_or_else(|| if server.is_empty() { "Teal" } else { self.next() });
         self.0.insert(server.to_string(), name.to_string());
         true
     }
@@ -73,13 +74,13 @@ pub fn init(cx: &mut App) {
 pub fn assign(server: &str, cx: &mut App) {
     // the file, not what we have in memory: another Raylith may have added servers
     let mut c = Colors::load();
-    if c.assign(server) {
+    if c.assign(server, crate::settings::get(cx).new_color.as_deref()) {
         c.save();
     }
     cx.set_global(c);
 }
 
-fn set(server: &str, name: &str, cx: &mut App) {
+pub fn set(server: &str, name: &str, cx: &mut App) {
     let mut c = Colors::load();
     c.0.insert(server.to_string(), name.to_string());
     c.save();
@@ -136,19 +137,21 @@ mod tests {
     #[test]
     fn every_server_gets_its_own_color_until_they_run_out() {
         let mut c = Colors::default();
-        assert!(c.assign("web-1"));
+        assert!(c.assign("web-1", None));
         assert!(c.get("web-1") != c.get("") && c.get("web-1") != Some(crate::theme::TEAL), "teal is this computer's");
         for s in ["", "web-2", "db", "gpu", "build", "mail", "pi"] {
-            assert!(c.assign(s));
+            assert!(c.assign(s, None));
         }
         let mut seen: Vec<_> = c.0.keys().map(|s| c.get(s)).collect();
         seen.sort();
         seen.dedup();
         assert_eq!(seen.len(), COLORS.len());
         let web = c.get("web-1");
-        assert!(!c.assign("web-1"), "a server keeps its color");
-        assert!(c.assign("a-ninth"), "a ninth still gets one");
+        assert!(!c.assign("web-1", None), "a server keeps its color");
+        assert!(c.assign("a-ninth", None), "a ninth still gets one");
         assert_eq!(c.get("web-1"), web);
+        assert!(c.assign("picked", Some("Red")) && c.get("picked") == Some(0xb3201f), "the color the settings say");
+        assert!(c.assign("odd", Some("Mauve")) && c.get("odd").is_some(), "one Raylith doesn't know: the least used");
     }
 
     #[test]

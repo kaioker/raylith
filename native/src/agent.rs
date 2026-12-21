@@ -31,10 +31,10 @@ use codex::{CodexOffer, CodexStatus};
 
 /// New conversations start in Auto: Claude decides what needs asking.
 pub const DEFAULT_MODE: &str = "auto";
-const MODES: [(&str, &str); 4] = [("default", "Ask"), ("acceptEdits", "Edit automatically"), ("plan", "Plan"), ("auto", "Auto")];
-const MODELS: [(&str, &str); 4] = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
+pub(crate) const MODES: [(&str, &str); 4] = [("default", "Ask"), ("acceptEdits", "Edit automatically"), ("plan", "Plan"), ("auto", "Auto")];
+pub(crate) const MODELS: [(&str, &str); 4] = [("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
 /// Who a new conversation talks to: "" is Claude; Codex lists its own modes and models.
-const AGENTS: [(&str, &str); 2] = [("", "Claude"), (CODEX, "Codex")];
+pub(crate) const AGENTS: [(&str, &str); 2] = [("", "Claude"), (CODEX, "Codex")];
 pub const CODEX: &str = "codex";
 /// What a dropdown offers: (value, label).
 type Options = Vec<(String, String)>;
@@ -354,6 +354,21 @@ impl Draft {
     pub fn of(sid: String) -> Self {
         Self { sid: Some(sid), ..Self::default() }
     }
+
+    /// A new conversation with these picks ("" for Claude; "" mode or model leaves it to the agent).
+    pub fn starting(agent: String, mode: String, model: String) -> Self {
+        Self { agent, mode, model, ..Self::default() }
+    }
+
+    /// Nothing picked: a new conversation as the settings say.
+    fn unpicked(&self) -> bool {
+        self.sid.is_none() && self.agent.is_empty() && self.mode.is_empty() && self.model.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn picks(&self) -> (&str, &str, &str) {
+        (&self.agent, &self.mode, &self.model)
+    }
 }
 
 /// An image going along with the next message.
@@ -507,7 +522,11 @@ impl EventEmitter<AgentEvent> for AgentPane {}
 impl AgentPane {
     /// `rpc` is the pane's alone, and closes with it.
     pub fn new(rpc: Rpc, root: String, server: String, begin: Begin, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let draft = if let Begin::This(d) = &begin { (**d).clone() } else { Draft::default() };
+        let mut draft = if let Begin::This(d) = &begin { (**d).clone() } else { Draft::default() };
+        if draft.unpicked() {
+            let d = crate::settings::get(cx).draft(&server, None);
+            (draft.agent, draft.mode, draft.model) = (d.agent, d.mode, d.model);
+        }
         let host = if server.is_empty() { "this computer".to_string() } else { server.clone() };
         let who = if draft.agent == CODEX { "Codex" } else { "Claude" };
         let composer = cx.new(|cx| {
@@ -517,7 +536,13 @@ impl AgentPane {
                 .placeholder(hint(who, &host))
                 .default_value(draft.text)
         });
-        let subs = vec![crate::servers::watch(cx), cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        // a conversation not started yet starts as the settings now say
+        let settings = cx.observe_global::<crate::settings::Settings>(|this: &mut Self, cx| {
+            if this.current.is_none() {
+                this.take_defaults(None, cx);
+            }
+        });
+        let subs = vec![crate::servers::watch(cx), settings, cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.submit(window, cx),
             InputEvent::Change => this.update_menu(cx),
             InputEvent::Blur
@@ -627,11 +652,6 @@ impl AgentPane {
         Draft { agent: self.agent().to_string(), mode: self.mode.clone(), model: self.model.clone(), ..Draft::default() }
     }
 
-    /// A new conversation with `agent`: like this one if it's the same agent.
-    pub fn blank_for(&self, agent: &str) -> Draft {
-        if agent == self.agent() { self.blank() } else { Draft { agent: agent.to_string(), ..Draft::default() } }
-    }
-
     /// Who the shown conversation talks to, or a new one would: "" is Claude.
     pub fn agent(&self) -> &str {
         self.current_session().map_or(self.agent.as_str(), |s| s.agent.as_str())
@@ -657,14 +677,26 @@ impl AgentPane {
         if agent == self.agent {
             return;
         }
-        self.agent = agent.to_string();
-        self.mode = if agent.is_empty() { DEFAULT_MODE.into() } else { String::new() };
-        self.model.clear();
-        if agent == CODEX {
+        self.take_defaults(Some(agent), cx);
+    }
+
+    /// Who a conversation not started yet talks to, `agent` or the settings', and the
+    /// mode and model the settings give it.
+    fn take_defaults(&mut self, agent: Option<&str>, cx: &mut Context<Self>) {
+        let d = crate::settings::get(cx).draft(&self.server, agent);
+        let was = std::mem::replace(&mut self.agent, d.agent);
+        (self.mode, self.model) = (d.mode, d.model);
+        if self.agent == CODEX && was != CODEX {
             self.ask_codex(cx);
         }
         cx.emit(AgentEvent::State);
         cx.notify();
+    }
+
+    /// The modes and models Codex offers on this host, as (id, name), if it's said yet.
+    pub fn codex_offered(&self) -> (Options, Options) {
+        let list = |c: &Vec<Choice>| c.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+        self.codex_offer.as_ref().map_or_else(Default::default, |o| (list(&o.modes), list(&o.models)))
     }
 
     /// The modes and models to pick from: Claude's own, or what the agent offered.
@@ -1049,6 +1081,7 @@ impl AgentPane {
         self.current = None;
         self.pending_title = None;
         self.clear();
+        self.take_defaults(None, cx);
         self.menu_open = false;
         self.focus(window, cx);
         cx.notify();

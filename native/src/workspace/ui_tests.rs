@@ -201,7 +201,7 @@ fn tab_bar_double_click_and_close_menus() {
         open_file(&ws, cx, p);
     }
     ws.update_in(cx, |w, window, cx| w.new_document(window, cx));
-    assert_eq!(titles(&ws, cx), ["Claude", "a.txt", "README.md", "Untitled-1"]);
+    assert_eq!(titles(&ws, cx), ["Agent", "a.txt", "README.md", "Untitled-1"]);
     // double-click the empty bar: a new conversation, in a tab of its own, every time
     for n in 5..=6 {
         double_click(cx, "tabs-rest");
@@ -210,15 +210,15 @@ fn tab_bar_double_click_and_close_menus() {
     }
     // closing it goes back to its neighbour
     ws.update_in(cx, |w, window, cx| w.close_from_x(5, window, cx));
-    assert_eq!(titles(&ws, cx), ["Claude", "a.txt", "README.md", "Untitled-1", "Claude"]);
+    assert_eq!(titles(&ws, cx), ["Agent", "a.txt", "README.md", "Untitled-1", "Agent"]);
     // Close Others keeps a.txt; the untitled one is clean, so nothing asks
     ws.update_in(cx, |w, window, cx| w.close_many(Some(w.tabs[1].id), window, cx));
     assert_eq!(titles(&ws, cx), ["a.txt"]);
     // with everything closed there's Claude, and that one stays
     ws.update_in(cx, |w, window, cx| w.close_many(None, window, cx));
-    assert_eq!(titles(&ws, cx), ["Claude"]);
+    assert_eq!(titles(&ws, cx), ["Agent"]);
     cx.simulate_keystrokes("cmd-w ctrl-w");
-    assert_eq!(titles(&ws, cx), ["Claude"]);
+    assert_eq!(titles(&ws, cx), ["Agent"]);
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn double_click_the_claude_tab_names_the_conversation() {
     assert_eq!(agent.read_with(cx, |a, _| a.conversation_title()), "Fix the build");
     // a new conversation beside it has none yet
     double_click(cx, "tabs-rest");
-    assert_eq!(titles(&ws, cx), ["Fix the build", "Claude"]);
+    assert_eq!(titles(&ws, cx), ["Fix the build", "Agent"]);
 }
 
 /// Opens the dropdown at `selector`, moves down `steps` items and picks that one.
@@ -401,6 +401,34 @@ fn pick_from(cx: &mut VisualTestContext, selector: &'static str, steps: usize) {
     }
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
+}
+
+#[test]
+#[ignore]
+fn settings_say_what_new_conversations_start_with() {
+    let (_d, ws, cx) = open("ui-settings");
+    let blank = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    let picks = |pane: &Entity<crate::agent::AgentPane>, cx: &mut VisualTestContext| pane.read_with(cx, |a, _| a.mode_and_model());
+    cx.simulate_keystrokes("cmd-,");
+    assert!(cx.debug_bounds("settings").is_some(), "no settings sheet");
+    // Raylith's page: Opus, the second of Claude's models; the conversation not started yet takes it
+    pick_from(cx, "set-claude-model", 2);
+    assert_eq!(picks(&blank, cx), ("auto".into(), "opus".into()));
+    // this connection's own: Haiku, after "As Raylith says (Opus)"
+    click(cx, "settings-here", Modifiers::none());
+    pick_from(cx, "set-claude-model", 5);
+    assert_eq!(picks(&blank, cx).1, "haiku", "the connection's own goes first");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("settings").is_none(), "Escape closes it");
+    ws.update_in(cx, |w, window, cx| w.new_agent(window, cx));
+    let fresh = ws.read_with(cx, |w, _| w.tabs.last().and_then(|t| t.claude.as_ref()).map(|c| c.pane.clone())).expect("a new conversation");
+    assert_eq!(picks(&fresh, cx).1, "haiku");
+    // back to Raylith's: the page it was left on opens again
+    cx.simulate_keystrokes("cmd-,");
+    pick_from(cx, "set-claude-model", 1);
+    assert_eq!(picks(&fresh, cx).1, "opus");
+    click(cx, "settings-close", Modifiers::none());
+    assert!(cx.debug_bounds("settings").is_none());
 }
 
 #[test]
@@ -515,7 +543,7 @@ fn dragging_a_tab_reorders_the_bar() {
     }
     let end = cx.debug_bounds("tabs-rest").expect("the rest of the bar").center();
     drag_to(cx, "tab-1", end);
-    assert_eq!(titles(&ws, cx), ["Claude", "a.txt", "new.txt", "README.md"], "it goes along while dragged");
+    assert_eq!(titles(&ws, cx), ["Agent", "a.txt", "new.txt", "README.md"], "it goes along while dragged");
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
     assert_eq!(ws.read_with(cx, |w, _| (w.active, w.drag.is_none())), (Some(3), true), "and stays in front");
     // to the very front, before Claude
@@ -523,7 +551,7 @@ fn dragging_a_tab_reorders_the_bar() {
     let start = gpui::point(start.left() - super::px(60.), start.center().y);
     drag_to(cx, "tab-2", start);
     cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
-    assert_eq!(titles(&ws, cx), ["new.txt", "Claude", "a.txt", "README.md"]);
+    assert_eq!(titles(&ws, cx), ["new.txt", "Agent", "a.txt", "README.md"]);
     // a little off the bar and back changes nothing but its place
     assert_eq!(cx.cx.windows().len(), 1);
 }
@@ -538,10 +566,10 @@ fn a_tab_pulled_out_gets_its_own_window_and_can_come_back() {
     // let go well below the bar
     let below = cx.debug_bounds("tabs-rest").expect("the rest of the bar").center() + gpui::point(super::px(0.), super::px(300.));
     drag_to(cx, "tab-1", below);
-    assert_eq!(titles(&ws, cx), ["Claude", "a.txt"], "still held");
+    assert_eq!(titles(&ws, cx), ["Agent", "a.txt"], "still held");
     cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::none());
     assert!(settle(cx, |cx| cx.cx.windows().len() == 2), "no second window");
-    assert!(settle(cx, |cx| titles(&ws, cx) == ["Claude"]), "it's still here too");
+    assert!(settle(cx, |cx| titles(&ws, cx) == ["Agent"]), "it's still here too");
 
     // the new window has it, unsaved text and all, on a connection of its own
     let other = cx.cx.windows().into_iter().find(|w| *w != cx.update(|window, _| window.window_handle())).expect("the other window");
@@ -559,7 +587,7 @@ fn a_tab_pulled_out_gets_its_own_window_and_can_come_back() {
     assert!(there.read_with(ocx, |w, _| w.drag.as_ref().is_some()), "the tab came loose by itself");
     ocx.simulate_mouse_up(bar + offset + gpui::point(super::px(10.), super::px(15.)), MouseButton::Left, Modifiers::none());
     assert!(settle(cx, |cx| cx.cx.windows().len() == 1), "its window is still there");
-    assert_eq!(titles(&ws, cx), ["a.txt", "Claude"]);
+    assert_eq!(titles(&ws, cx), ["a.txt", "Agent"]);
     assert_eq!(text_of(&ws, cx, 0), "not saved\n");
     assert!(ws.read_with(cx, |w, _| w.tabs[0].dirty && w.active == Some(0)));
     // the first window's connection is still up
@@ -582,7 +610,7 @@ fn a_conversation_moves_with_what_you_were_typing() {
     assert_eq!(cx.cx.windows().len(), 1);
     double_click(cx, "tabs-rest");
     ws.update_in(cx, |w, window, cx| w.pull_out(id, None, window, cx));
-    assert!(settle(cx, |cx| titles(&ws, cx) == ["Claude"]), "it didn't leave");
+    assert!(settle(cx, |cx| titles(&ws, cx) == ["Agent"]), "it didn't leave");
     let other = cx.cx.windows().into_iter().find(|w| *w != cx.update(|window, _| window.window_handle())).expect("the other window");
     let there = cx.update(|_, cx| super::carry::workspace_in(other, cx)).expect("a workspace in it");
     let ocx = VisualTestContext::from_window(other, &cx.cx).into_mut();

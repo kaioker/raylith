@@ -55,6 +55,15 @@ A new conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** und
 - **Switching:** the Model menu lists Claude's models and Codex's; picking one of the other agent's (or changing **Agent**) between turns hands the same conversation over. The agent taking over is told what happened since it last took part (`switch.go`), and each agent resumes its own conversation when switched back to, with its own mode and model. A conversation that has talked to Codex can't be rewound.
 - **Not there for Codex:** rewind, past conversations, plan limits, editing a change before allowing it, and a reason with a refusal (tell it in your next message instead). One message at a time: Codex takes none while it works.
 
+### Settings
+
+The gear in the top bar (⌘, or Ctrl+,) opens them, in two pages:
+
+- **Raylith:** what every new conversation starts with (the agent, Claude's model and permission mode, Codex's model and mode) and the color a connection gets the first time.
+- **The connection** (this computer or the host): its own picks, each "As Raylith says" until set, and its color. Its own go first.
+
+They're kept in `settings.json` beside `state.json` (colors in `colors.json`). A conversation that hasn't started yet follows them as they change; the menus under the message box still change one conversation. New agent tabs are called "Agent" until the first message names them.
+
 ### Files, git and GitHub
 
 - **Drop files from your computer onto the file tree** to upload them to the host: onto a folder, onto a file (its folder), or onto empty space (the project folder). Folders keep their structure; large files go up in 1 MB pieces with a progress bar; Raylith asks once before replacing anything.

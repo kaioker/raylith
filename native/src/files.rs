@@ -19,6 +19,8 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
 actions!(raylith_tree, [OpenSelected, RenameSelected, DeleteSelected, ClearSelection, SelectAllRows, SelectPrev, SelectNext, ExtendPrev, ExtendNext]);
@@ -76,6 +78,8 @@ struct Editing {
 }
 
 pub struct FileTree {
+    /// the explorer's tabs, which the list scrolls under
+    pub under_tabs: Rc<RefCell<crate::motion::Strip>>,
     rpc: Rpc,
     root: String, // the project folder on the host, for Copy Path
     children: HashMap<String, Vec<Entry>>, // by folder path ("" = the project root)
@@ -136,6 +140,7 @@ impl FileTree {
             }
         });
         let mut this = Self {
+            under_tabs: Rc::default(),
             rpc,
             root,
             children: HashMap::new(),
@@ -755,7 +760,7 @@ impl Render for FileTree {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_files(String::new(), paths.paths().to_vec(), window, cx)))
             .children(self.upload.clone().map(|(label, frac)| upload_box(label, frac)))
             .child(list)
-            .child(seam::scrolled(move |_| -scroll.0.borrow().base_handle.offset().y))
+            .child(seam::scrolled_under(move |_| -scroll.0.borrow().base_handle.offset().y, self.under_tabs.clone()))
             .context_menu(move |menu, _, cx| match empty_view.upgrade() {
                 Some(t) => t.update(cx, |t, cx| t.empty_menu(menu, cx)),
                 None => menu,

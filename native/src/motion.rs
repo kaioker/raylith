@@ -179,6 +179,12 @@ impl TabColors {
     }
 }
 
+/// A tab's shade on its neighbours: strokes along its outline, each this wide, one over
+/// another, so it's darkest at the tab's side and fades out half the widest away.
+const CAST_WIDTHS: [f32; 6] = [2., 4., 6., 8., 10., 12.];
+/// How dark each of them is.
+const CAST_ALPHA: f32 = 0.035;
+
 /// How a tab ends on one side.
 #[derive(Clone, Copy, PartialEq)]
 pub enum End {
@@ -208,8 +214,13 @@ pub fn tab(depth: usize, colors: TabColors, ends: (End, End)) -> impl IntoElemen
         let shape = Shape { ends, r: px(r) };
         // no line down an area's edge, where the tab is one with what's under it
         let shoulder = b.top() + px(r);
-        if let Ok(p) = tab_outline(PathBuilder::stroke(px(3.)), b, shape, shoulder).build() {
-            window.paint_path(p, theme::alpha(theme::BLACK, 0.07));
+        // the shade it casts on the lower tabs beside it, painted before it so none falls on itself;
+        // the front one stands highest and casts the most
+        let cast = 1. - 0.5 * at.min(1.);
+        for w in CAST_WIDTHS {
+            if let Ok(p) = tab_outline(PathBuilder::stroke(px(w)), b, shape, shoulder).build() {
+                window.paint_path(p, theme::alpha(theme::BLACK, CAST_ALPHA * cast));
+            }
         }
         if let Ok(p) = tab_outline(PathBuilder::fill(), b, shape, b.bottom()).build() {
             window.paint_path(p, color);
@@ -274,6 +285,8 @@ pub struct Stack {
 pub struct Strip {
     pub origin: Point<Pixels>,
     pub widths: Vec<Pixels>,
+    /// the front tab's left and right in the window, feet and all, where it is drawn now
+    pub front: Option<(Pixels, Pixels)>,
 }
 
 /// The place for a tab whose left side is at `x` (from the stack's) among others
@@ -400,9 +413,10 @@ impl Element for Stack {
 
     fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, ids: &mut Vec<LayoutId>, window: &mut Window, cx: &mut App) {
         let laid: Vec<Bounds<Pixels>> = ids.iter().map(|id| window.layout_bounds(*id)).collect();
-        *self.strip.borrow_mut() = Strip { origin: bounds.origin, widths: laid.iter().map(|b| b.size.width).collect() };
         let places: Vec<Pixels> = laid.iter().map(|b| b.left() - bounds.left()).collect();
         let at = id.map_or_else(|| places.clone(), |id| self.slide(id, bounds.left(), &places, window, cx));
+        let front = laid.get(self.front).zip(at.get(self.front)).map(|(b, x)| (bounds.left() + *x, bounds.left() + *x + b.size.width));
+        *self.strip.borrow_mut() = Strip { origin: bounds.origin, widths: laid.iter().map(|b| b.size.width).collect(), front };
         // in painting order here too: the tab on top gets the click
         for i in self.back_to_front() {
             let offset = point(at[i] - places[i], px(0.));

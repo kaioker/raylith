@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [GitBranch, GitCommitHorizontal, FilePlus, FolderPlus, Pencil, Trash, Image, Terminal, RotateCcw, Upload, Clipboard, MessageSquarePlus, SquarePen]
+    [GitBranch, GitCommitHorizontal, FilePlus, FolderPlus, Pencil, Trash, Image, Terminal, RotateCcw, Upload, Clipboard, MessageSquarePlus, SquarePen, Settings]
 );
 
 /// gpui-kit's component icons plus [`ExtraIcons`].
