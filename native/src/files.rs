@@ -9,7 +9,6 @@ use crate::icons;
 use crate::motion;
 use crate::upload;
 use crate::rpc::Rpc;
-use crate::seam;
 use crate::theme::{self, Corners as _, hex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -19,8 +18,6 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::Instant;
 
 actions!(raylith_tree, [OpenSelected, RenameSelected, DeleteSelected, ClearSelection, SelectAllRows, SelectPrev, SelectNext, ExtendPrev, ExtendNext]);
@@ -78,8 +75,6 @@ struct Editing {
 }
 
 pub struct FileTree {
-    /// the explorer's tabs, which the list scrolls under
-    pub under_tabs: Rc<RefCell<crate::motion::Strip>>,
     rpc: Rpc,
     root: String, // the project folder on the host, for Copy Path
     children: HashMap<String, Vec<Entry>>, // by folder path ("" = the project root)
@@ -140,7 +135,6 @@ impl FileTree {
             }
         });
         let mut this = Self {
-            under_tabs: Rc::default(),
             rpc,
             root,
             children: HashMap::new(),
@@ -747,7 +741,6 @@ impl Render for FileTree {
             view: cx.entity(),
         };
         let empty_view = cx.entity().downgrade();
-        let scroll = self.scroll.clone();
         let list = uniform_list("files", count, move |range, _, _| range.map(|i| look.row(i, &rows[i])).collect()).track_scroll(&self.scroll).size_full().py_1();
         self.keys(div().debug_selector(|| "file-tree".into()).id("file-tree"), cx)
             .size_full()
@@ -760,7 +753,6 @@ impl Render for FileTree {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_files(String::new(), paths.paths().to_vec(), window, cx)))
             .children(self.upload.clone().map(|(label, frac)| upload_box(label, frac)))
             .child(list)
-            .child(seam::scrolled_under(move |_| -scroll.0.borrow().base_handle.offset().y, self.under_tabs.clone()))
             .context_menu(move |menu, _, cx| match empty_view.upgrade() {
                 Some(t) => t.update(cx, |t, cx| t.empty_menu(menu, cx)),
                 None => menu,

@@ -4,7 +4,6 @@
 
 use crate::motion;
 use crate::rpc::Rpc;
-use crate::seam;
 use crate::theme::{self, Corners as _, alpha, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -16,8 +15,6 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 // the dark sidebar's colours
@@ -364,8 +361,6 @@ fn graph(r: &Row, lanes: usize, head: bool) -> impl IntoElement {
 }
 
 pub struct GitPanel {
-    /// the explorer's tabs, which the list scrolls under
-    pub under_tabs: Rc<RefCell<crate::motion::Strip>>,
     rpc: Rpc,
     status: Option<Result<Status, String>>,
     log: Option<Result<Log, String>>,
@@ -395,7 +390,6 @@ impl GitPanel {
         let name = cx.new(|cx| InputState::new(window, cx));
         let desc = cx.new(|cx| InputState::new(window, cx).placeholder("Description (optional)"));
         let mut this = Self {
-            under_tabs: Rc::default(),
             rpc,
             status: None,
             log: None,
@@ -936,7 +930,6 @@ impl GitPanel {
 impl Render for GitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.count();
-        let scroll = self.scroll.clone();
         let card = self.github_card(cx);
         let changes = self.changes_list(cx);
         let history = self.history_list(cx);
@@ -959,8 +952,7 @@ impl Render for GitPanel {
                                 .child(Self::head("History".into()))
                                 .child(history),
                         ),
-                    )
-                    .child(seam::scrolled_under(move |_| -scroll.offset().y, self.under_tabs.clone())),
+                    ),
             )
             .children(detail)
     }

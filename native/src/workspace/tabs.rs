@@ -7,6 +7,10 @@ use crate::motion::place_for;
 
 /// From a tab's side to its text: the curved foot, what a neighbour may cover, and some air.
 const TAB_PAD: f32 = OVERLAP - FLARE + 10.;
+/// The narrowest a tab gets to make room, with many open: its sides and its ×.
+const TAB_MIN: f32 = 2. * TAB_PAD + 24.;
+/// How long the pointer rests on a tab before it shows its whole name.
+const HOVER_WAIT: Duration = Duration::from_millis(250);
 /// How far from the bar a tab is dragged before it comes loose.
 pub(super) const PULL: Pixels = px(40.);
 
@@ -237,6 +241,43 @@ impl Workspace {
         .inset_0()
     }
 
+    // ---- names in full ------------------------------------------------------
+
+    /// The pointer came onto tab `id` or left it. Resting on one shows its whole name, and it
+    /// keeps it until the pointer rests on another or leaves the bar: as the others make room
+    /// they move, and that mustn't take it away from under the pointer.
+    fn pointer_over(&mut self, id: u64, on: bool, cx: &mut Context<Self>) {
+        if !on {
+            if self.pointer_tab == Some(id) {
+                self.pointer_tab = None;
+            }
+            return;
+        }
+        self.pointer_tab = Some(id);
+        if self.hover_tab == Some(id) {
+            return;
+        }
+        self.hover_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOVER_WAIT).await;
+            // a window that's closing has no tabs to widen
+            let _ = this.update(cx, |this, cx| {
+                if this.pointer_tab == Some(id) {
+                    this.hover_tab = Some(id);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The pointer left the bar: only the front tab keeps its whole name.
+    fn left_bar(&mut self, cx: &mut Context<Self>) {
+        self.pointer_tab = None;
+        self.hover_wait = None;
+        if self.hover_tab.take().is_some() {
+            cx.notify();
+        }
+    }
+
     // ---- rendering ---------------------------------------------------------
 
     /// The tabs; a double-click on the rest of the bar opens a new conversation.
@@ -260,7 +301,7 @@ impl Workspace {
             .w_full()
             .flex_none()
             .bg(hex(theme::PAGE))
-            .overflow_x_scroll()
+            .overflow_hidden()
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TabDrag>, window, cx| {
                 if this.drag.as_ref().is_some_and(|d| d.id == ev.drag(cx).0) {
                     this.dragged(ev.event.position, ev.bounds, window, cx);
@@ -268,6 +309,7 @@ impl Workspace {
             }))
             .when(self.drag.is_some(), |d| d.child(self.watch_drop(cx)))
             .when(self.frozen.is_some(), |d| d.child(self.thaw(cx)))
+            .when(self.hover_tab.is_some(), |d| d.child(self.watch_leave(cx)))
             .relative()
             .child(stack)
             .child(rest)
@@ -302,6 +344,24 @@ impl Workspace {
         .inset_0()
     }
 
+    /// Hears the pointer leave the bar, wherever it goes (the tabs keep it from the bar's own hover).
+    fn watch_leave(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |bar, (), window, _| {
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && !bar.contains(&ev.position) {
+                        // the workspace may be gone by now, and then so are its tabs
+                        let _ = this.update(cx, |this, cx| this.left_bar(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
     /// Runs `f` on the tab with this id, wherever it is by then.
     fn on_tab<E: ?Sized>(cx: &mut Context<Self>, id: u64, f: impl Fn(&mut Self, usize, &E, &mut Window, &mut Context<Self>) + 'static) -> impl Fn(&E, &mut Window, &mut App) + 'static {
         cx.listener(move |this, ev: &E, window, cx| {
@@ -317,16 +377,25 @@ impl Workspace {
         let id = t.id;
         let claude = t.claude.as_ref();
         let state = claude.map_or(State::Idle, |c| c.pane.read(cx).state());
-        let closes = claude.is_none() || self.tabs.len() > 1;
+        let whole = depth == 0 || self.hover_tab == Some(id);
+        // a tab squeezed too narrow for its × goes without; hovered, it has its whole name and the ×
+        let room = px(2. * TAB_PAD + if claude.is_some() { 48. } else { 26. });
+        let width = self.strip.borrow().widths.get(i).copied();
+        let roomy = whole || width.is_none_or(|w| w >= room);
+        let closes = (claude.is_none() || self.tabs.len() > 1) && roomy;
+        // an agent tab too narrow for a few letters is known by its bot alone
+        let named = claude.is_none() || whole || width.is_none_or(|w| w >= room + px(24.));
         // while closing from the × the tabs keep their widths, so the next × is under the pointer
         let frozen = self.frozen.as_ref().and_then(|f| f.get(i).copied());
         let loose = self.drag.as_ref().is_some_and(|d| d.id == id && d.out);
+        // the front tab and the one the pointer rests on say all of their name; the rest make room
+        let whole = whole || frozen.is_some();
         let (v, name) = (cx.entity().downgrade(), SharedString::from(self.title(i, cx)));
         let tab = h_flex()
             .debug_selector(|| format!("tab-{i}"))
             .id(("tab", id))
             .h_full()
-            .flex_none()
+            .map(|d| if whole { d.flex_none() } else { d.flex_1().min_w_0() })
             .gap_2()
             .pl(px(TAB_PAD))
             .pr(px(if closes { TAB_PAD - 6. } else { TAB_PAD }))
@@ -346,7 +415,7 @@ impl Workspace {
                     cx.new(|_| Ghost { ws: v.clone(), name: name.clone() })
                 })
             })
-            .child(div().flex_1().min_w_0().overflow_hidden().child(self.tab_label(i, cx)))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(self.tab_label(i, named, cx)))
             .when(state != State::Idle, |d| d.child(crate::agent::dot(state)))
             .when(closes, |d| d.child(self.close_button(i, cx)))
             .on_click(Self::on_tab(cx, id, |this, i, ev: &ClickEvent, window, cx| {
@@ -358,8 +427,11 @@ impl Workspace {
                 }
             }))
             .on_mouse_down(MouseButton::Middle, Self::on_tab(cx, id, |this, i, _: &MouseDownEvent, window, cx| this.close_tab(i, window, cx)))
+            .on_hover(cx.listener(move |this, on: &bool, _, cx| this.pointer_over(id, *on, cx)))
             .context_menu(self.tab_menu(i, cx));
-        motion::fade(div().h_full().flex_none().when(i > 0, |d| d.ml(px(-OVERLAP))).child(tab), ("tab-in", id))
+        let place = div().h_full().flex().when(i > 0, |d| d.ml(px(-OVERLAP)));
+        let place = if whole { place.flex_none() } else { place.flex_shrink(1.).min_w(px(TAB_MIN)) };
+        motion::fade(place.child(tab), ("tab-in", id))
     }
 
     fn close_button(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -434,8 +506,8 @@ impl Workspace {
         }
     }
 
-    /// The tab's title, or its box while naming.
-    fn tab_label(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The tab's title (unless it isn't `named`), or its box while naming.
+    fn tab_label(&self, i: usize, named: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.tabs[i];
         let id = t.id;
         if let Some((input, _)) = &t.naming {
@@ -444,7 +516,7 @@ impl Workspace {
         h_flex()
             .min_w_0()
             .gap_1()
-            .child(div().when(t.claude.is_some(), |d| d.max_w(px(220.))).truncate().child(self.title(i, cx)))
+            .when(named, |d| d.child(div().when(t.claude.is_some(), |d| d.max_w(px(220.))).truncate().child(self.title(i, cx))))
             .when(t.conflict, |d| d.child(div().flex_none().text_color(hex(theme::WARNING_STRONG)).child("⚠")))
             .into_any_element()
     }

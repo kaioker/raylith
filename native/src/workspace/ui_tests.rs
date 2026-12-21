@@ -645,3 +645,31 @@ fn the_areas_meet_as_the_design_has_it() {
     let (sheet, line) = (cx.debug_bounds("sheet").expect("the sheet"), cx.debug_bounds("accent-bottom").expect("the line"));
     assert_eq!(sheet.bottom(), line.top());
 }
+
+#[test]
+#[ignore]
+fn every_tab_stays_in_sight() {
+    let (d, ws, cx) = open("ui-fit");
+    let repo = d.repo().expect("a local repository").to_path_buf();
+    let names: Vec<String> = (0..16).map(|n| format!("a_rather_long_file_name_{n:02}.txt")).collect();
+    for name in &names {
+        std::fs::write(repo.join(name), "x\n").expect("write");
+        open_file(&ws, cx, name);
+    }
+    let width = |cx: &mut VisualTestContext, i: usize| cx.debug_bounds(Box::leak(format!("tab-{i}").into_boxed_str())).expect("tab").size.width;
+    let last = ws.read_with(cx, |w, _| w.tabs.len() - 1);
+    let window = cx.update(|window, _| window.viewport_size().width);
+    let fits = |cx: &mut VisualTestContext| {
+        ws.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.debug_bounds(Box::leak(format!("tab-{last}").into_boxed_str())).is_some_and(|b| b.right() <= window)
+    };
+    assert!(settle(cx, fits), "the front tab is off the end of the bar");
+
+    // a back tab says only part of its name until the pointer rests on it
+    let (short, middle) = (width(cx, 3), cx.debug_bounds("tab-3").expect("tab 3").center());
+    cx.simulate_mouse_move(middle, None, Modifiers::default());
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    assert!(settle(cx, |cx| width(cx, 3) > short), "the hovered tab never showed its whole name");
+    assert!(settle(cx, fits), "showing one name pushed the front tab off the bar");
+}

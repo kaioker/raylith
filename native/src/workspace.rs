@@ -147,6 +147,10 @@ pub struct Workspace {
     side_strip: Rc<RefCell<Strip>>,
     /// closing with ×: tab widths held still until the pointer leaves the bar
     frozen: Option<Vec<Pixels>>,
+    /// the tab under the pointer, and the one showing its whole name for it
+    pointer_tab: Option<u64>,
+    hover_tab: Option<u64>,
+    hover_wait: Option<Task<()>>,
     /// disconnecting or closing after being asked: no more unsaved-changes prompts
     leaving: bool,
     _subs: Vec<Subscription>,
@@ -224,8 +228,6 @@ impl Workspace {
         let tree = cx.new(|cx| FileTree::new(rpc.clone(), target.root.clone(), cx));
         let git = cx.new(|cx| GitPanel::new(rpc.clone(), window, cx));
         let side_strip = Rc::<RefCell<Strip>>::default();
-        tree.update(cx, |t, _| t.under_tabs = side_strip.clone());
-        git.update(cx, |g, _| g.under_tabs = side_strip.clone());
         crate::servers::assign(&server, cx);
         let begin = match &tab {
             None => Begin::Latest,
@@ -278,6 +280,9 @@ impl Workspace {
             strip: Rc::default(),
             side_strip,
             frozen: None,
+            pointer_tab: None,
+            hover_tab: None,
+            hover_wait: None,
             leaving: false,
             _subs: subs,
             _tasks: tasks,
@@ -974,15 +979,13 @@ impl Workspace {
         let front = self.active.and_then(|i| self.tabs.get(i));
         let key = front.map_or(0, |t| t.id);
         let ground = if front.is_some_and(|t| t.claude.is_none()) { theme::editor::BG } else { theme::PAGE };
-        // code scrolls under the tabs; what has a strip of its own sees to itself
-        let code = front.filter(|t| t.is_file()).map(|t| t.editor.clone());
         div()
             .debug_selector(|| "sheet".into())
             .relative()
             .size_full()
             .bg(hex(ground))
             .child(motion::fade(div().size_full().child(self.pane(cx)), ("pane", key)))
-            .children(code.map(|e| seam::scrolled_under(move |cx| -e.read(cx).scroll_offset().y, self.strip.clone())))
+
     }
 
     fn pane(&self, cx: &mut Context<Self>) -> AnyElement {

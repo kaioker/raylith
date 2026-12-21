@@ -327,8 +327,6 @@ pub struct Stack {
 pub struct Strip {
     pub origin: Point<Pixels>,
     pub widths: Vec<Pixels>,
-    /// the front tab's left and right in the window, feet and all, where it is drawn now
-    pub front: Option<(Pixels, Pixels)>,
     /// the tabs' own left and right, all of them together
     pub span: Option<(Pixels, Pixels)>,
 }
@@ -447,7 +445,9 @@ impl Element for Stack {
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Vec<LayoutId>) {
         let ids: Vec<LayoutId> = self.tabs.iter_mut().map(|(_, tab)| tab.request_layout(window, cx)).collect();
-        let mut style = Style { display: Display::Flex, flex_shrink: 0., ..Default::default() };
+        // tabs that can shrink do when the row runs out of room, so all of them stay in sight
+        let mut style = Style { display: Display::Flex, flex_shrink: 1., ..Default::default() };
+        style.min_size.width = px(0.).into();
         style.size.height = relative(1.).into();
         if self.wide {
             style.size.width = relative(1.).into();
@@ -459,9 +459,8 @@ impl Element for Stack {
         let laid: Vec<Bounds<Pixels>> = ids.iter().map(|id| window.layout_bounds(*id)).collect();
         let places: Vec<Pixels> = laid.iter().map(|b| b.left() - bounds.left()).collect();
         let at = id.map_or_else(|| places.clone(), |id| self.slide(id, bounds.left(), &places, window, cx));
-        let front = laid.get(self.front).zip(at.get(self.front)).map(|(b, x)| (bounds.left() + *x, bounds.left() + *x + b.size.width));
         let span = Some((bounds.left(), bounds.right()));
-        *self.strip.borrow_mut() = Strip { origin: bounds.origin, widths: laid.iter().map(|b| b.size.width).collect(), front, span };
+        *self.strip.borrow_mut() = Strip { origin: bounds.origin, widths: laid.iter().map(|b| b.size.width).collect(), span };
         // in painting order here too: the tab on top gets the click
         for i in self.back_to_front() {
             let offset = point(at[i] - places[i], px(0.));
