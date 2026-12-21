@@ -1082,14 +1082,19 @@ impl Workspace {
         h_flex()
             .debug_selector(|| "footer".into())
             .h(px(26.))
-            .px(px(6.))
+            .pr(px(6.))
             .gap_0p5()
             .bg(hex(theme::FOOTER))
             .text_xs()
             .text_color(hex(theme::CARD))
             .child(
+                // the host's color fills the footer's corner, edge to edge, as a block of its own
                 sb_item("sb-conn")
-                    .px_2()
+                    .h_full()
+                    .rounded_none()
+                    .pl(px(12.))
+                    .pr(px(10.))
+                    .mr_1()
                     .bg(hex(crate::servers::color(&self.server, cx)))
                     .text_color(hex(theme::WHITE))
                     .tooltip(tip(if self.lost { "Connection lost" } else { "Connected" }))
@@ -1211,7 +1216,7 @@ impl Workspace {
                 this.usage_open = false;
                 cx.notify();
             }))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Plan usage"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(if sum.codex { "Codex plan usage" } else { "Plan usage" }))
             .children(sum.windows.iter().map(|w| {
                 v_flex()
                     .gap_0p5()
@@ -1225,7 +1230,11 @@ impl Workspace {
                     .text_xs()
                     .child(foot)
                     .child(div().flex_1())
-                    .child(Button::new("usage-site").small().ghost().label("claude.ai ↗").on_click(|_, _, cx| cx.open_url("https://claude.ai/settings/usage")))
+                    .child(if sum.codex {
+                        Button::new("usage-site").small().ghost().label("chatgpt.com ↗").on_click(|_, _, cx| cx.open_url("https://chatgpt.com/codex/settings/usage"))
+                    } else {
+                        Button::new("usage-site").small().ghost().label("claude.ai ↗").on_click(|_, _, cx| cx.open_url("https://claude.ai/settings/usage"))
+                    })
                     .child(Button::new("usage-refresh").small().ghost().label("Refresh").on_click(cx.listener(|this, _, _, cx| this.agent.pane.update(cx, |a, cx| a.refresh_usage(cx))))),
             )
     }
@@ -1278,7 +1287,8 @@ fn usage_bar_wide(label: &str, pct: u32) -> Div {
 fn short_window(label: &str) -> String {
     match label {
         "Current session" => "Session".into(),
-        "Current week (all models)" => "Week".into(),
+        "Current week (all models)" | "Weekly limit" => "Week".into(),
+        "5-hour limit" => "5 hours".into(),
         l => match l.strip_prefix("Current week (").and_then(|r| r.strip_suffix(')')) {
             Some(m) => format!("Week · {m}"),
             None => l.to_string(),
