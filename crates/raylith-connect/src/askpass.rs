@@ -9,11 +9,14 @@
 //!
 //! Touch requests ("Confirm user presence for key ...") come with
 //! SSH_ASKPASS_PROMPT=none: ssh only wants a notice up while it waits, and
-//! kills the helper once the key was touched, which closes the notice. ssh
-//! then waits for the helper to exit, with no limit of its own, so a notice
-//! that outlives its touch (seen on macOS: the helper still running, ssh
-//! waiting on it, the connect spinning) is closed here after TOUCH_LIMIT:
-//! the helper exits when its socket closes, and ssh carries on.
+//! means to end the helper with SIGTERM once the key was touched, then waits
+//! for it with no limit. On macOS that wait was seen to hang after the touch,
+//! ssh waiting and the helper (alive, never signalled) waiting for ssh, until
+//! something gave. So on Unix the helper doesn't stay: it hands the notice to
+//! the app with the asking ssh's pid and exits at once, and the app keeps the
+//! notice up until that ssh is done (or TOUCH_LIMIT passes); Cancel stops that
+//! ssh itself. Elsewhere, and for a helper that sends no pid, the app closes
+//! the notice when the helper goes, or after TOUCH_LIMIT.
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -76,6 +79,15 @@ pub fn helper() -> bool {
     let code = (|| -> Option<i32> {
         let (addr, token) = env.split_once(' ')?;
         let mut s = TcpStream::connect(addr).ok()?;
+        // a touch notice: the app watches the ssh that asked; nothing to wait for here
+        #[cfg(unix)]
+        if kind == "none" {
+            let ssh = std::os::unix::process::parent_id();
+            let msg = serde_json::json!({ "token": token, "prompt": prompt, "kind": kind, "host": host, "ssh": ssh });
+            writeln!(s, "{msg}").ok()?;
+            let _ = s.flush();
+            return Some(0);
+        }
         let msg = serde_json::json!({ "token": token, "prompt": prompt, "kind": kind, "host": host });
         writeln!(s, "{msg}").ok()?;
         let mut line = String::new();
@@ -116,6 +128,31 @@ fn stop_parent() {
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .status();
     }
+}
+
+/// Whether process `pid` is still there (a zombie counts until it's reaped).
+fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only checks that the process exists
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Ends process `pid` (the ssh a touch notice came from).
+fn stop(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: SIGTERM to the ssh that asked, which this app started
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 /// Times the user pressed Cancel; a connect that fails after one says "Cancelled".
@@ -164,8 +201,29 @@ fn serve(sink: &dyn PromptSink, conn: TcpStream, token: &str) {
         host: msg["host"].as_str().unwrap_or("").to_string(),
     };
     let touch = p.kind == "none";
+    // the ssh that asked, when the helper has gone and left it to us
+    let ssh = msg["ssh"].as_u64().filter(|&pid| touch && pid > 1).map(|pid| pid as u32);
     pending().lock().unwrap().insert(id, (tx, p.host.clone()));
     sink.show(p);
+    if let Some(pid) = ssh {
+        let started = std::time::Instant::now();
+        loop {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                // Cancel (or Close): that ssh stops, as the helper would have stopped it
+                Ok(Reply::Cancel) => {
+                    CANCELS.fetch_add(1, Ordering::Relaxed);
+                    stop(pid);
+                    break;
+                }
+                Ok(Reply::Answer(_)) | Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) if !alive(pid) || started.elapsed() > TOUCH_LIMIT => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        pending().lock().unwrap().remove(&id);
+        sink.done(id);
+        return;
+    }
     // Wait for the answer, or for ssh to kill the helper (touch done, timeout).
     let mut conn = conn;
     let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
@@ -269,17 +327,77 @@ mod tests {
         let mut helper = TcpStream::connect(addr).unwrap();
         writeln!(helper, r#"{{"token":"tok","prompt":"Confirm user presence for key","kind":"none","host":"h"}}"#).unwrap();
         let t = std::time::Instant::now();
-        while !waiting() && t.elapsed() < Duration::from_secs(2) {
+        while !waiting_on("h") && t.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(waiting(), "the notice never showed");
+        assert!(waiting_on("h"), "the notice never showed");
         // what the helper sees: its socket closing, no answer
         let mut line = String::new();
         helper.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         assert_eq!(BufReader::new(&helper).read_line(&mut line).unwrap(), 0, "got {line:?}");
         let gone = t.elapsed();
         assert!(gone >= TOUCH_LIMIT && gone < TOUCH_LIMIT + Duration::from_secs(2), "closed after {gone:?}");
-        assert!(!waiting(), "still counted as waiting");
+        assert!(!waiting_on("h"), "still counted as waiting");
         assert_eq!(*sink.0.lock().unwrap(), vec!["show none".to_string(), "done".into()]);
+    }
+
+    fn waiting_on(host: &str) -> bool {
+        pending().lock().unwrap().values().any(|(_, h)| h == host)
+    }
+
+    /// A notice from a helper that left at once (as it does on Unix), naming
+    /// `pid` as the ssh that asked.
+    fn notice_for(pid: u32, host: &str) -> Arc<Sink> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sink = Arc::new(Sink::default());
+        serve_on(sink.clone(), listener, "tok".into());
+        let mut helper = TcpStream::connect(addr).unwrap();
+        writeln!(helper, r#"{{"token":"tok","prompt":"Confirm user presence","kind":"none","host":"{host}","ssh":{pid}}}"#).unwrap();
+        drop(helper); // gone, as the helper is
+        let t = std::time::Instant::now();
+        while !waiting_on(host) && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(waiting_on(host), "the notice never showed");
+        sink
+    }
+
+    /// The notice stays while the ssh that asked runs, and closes when it's done.
+    #[cfg(unix)]
+    #[test]
+    fn a_touch_notice_lasts_as_long_as_its_ssh() {
+        let mut ssh = std::process::Command::new("sleep").arg("0.4").spawn().unwrap();
+        let sink = notice_for(ssh.id(), "h2");
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(waiting_on("h2"), "closed while ssh was still at it");
+        ssh.wait().unwrap(); // reaped, as the connect does
+        let t = std::time::Instant::now();
+        while waiting_on("h2") && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!waiting_on("h2"), "still up after ssh finished");
+        assert_eq!(*sink.0.lock().unwrap(), vec!["show none".to_string(), "done".into()]);
+    }
+
+    /// Close on a touch notice stops the ssh that asked.
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_touch_notice_stops_its_ssh() {
+        let mut ssh = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        notice_for(ssh.id(), "h3");
+        cancel_host("h3");
+        let t = std::time::Instant::now();
+        let status = loop {
+            if let Some(st) = ssh.try_wait().unwrap() {
+                break Some(st);
+            }
+            if t.elapsed() > Duration::from_secs(3) {
+                let _ = ssh.kill();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(status.is_some_and(|s| !s.success()), "ssh kept running");
     }
 }

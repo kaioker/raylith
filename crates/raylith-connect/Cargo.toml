@@ -8,3 +8,6 @@ description = "Starts raylithd locally or over ssh for Raylith clients"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

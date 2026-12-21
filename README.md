@@ -36,7 +36,7 @@ The hosts screen lists your `~/.ssh/config` hosts, one group per `Include`d file
 
 - Click a host to fill in the form with its home folder (`~`), or one of its folders for that folder; double-click to connect, Cmd-click (Ctrl-click) to open it in a new window.
 - The project folder autocompletes folders on the host as you type.
-- When ssh asks for something (a security-key touch or PIN, a passphrase, a password, a new host key) Raylith shows the prompt in its window. **Close** (on the prompt, or beside the spinning Connect when nothing is being asked) stops the connect: the prompt is cancelled and the attempt's ssh is killed, and if it still hasn't stopped two seconds later the form lets it go and is ready again. A touch notice also closes on its own after a minute, so a key that gave up can't leave the connect spinning.
+- When ssh asks for something (a security-key touch or PIN, a passphrase, a password, a new host key) Raylith shows the prompt in its window. **Close** (on the prompt, or beside the spinning Connect when nothing is being asked) stops the connect: the prompt is cancelled and the attempt's ssh is killed, and if it still hasn't stopped two seconds later the form lets it go and is ready again. A key-touch notice never holds ssh up: it stays in the window until that ssh is done with the key (a minute at most), and its Close stops that ssh.
 
 On connect, Raylith installs raylithd in the project (`/srv/site` → `/srv/site/.raylith/raylithd`), uploading a new build only when the app's differs from `.raylith/version`. Hosts can be Linux, macOS or FreeBSD, amd64 or arm64; you need write access to the folder.
 
