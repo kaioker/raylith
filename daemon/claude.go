@@ -57,6 +57,7 @@ type claudeInfo struct {
 	mu     sync.Mutex
 	probe  *claudeProbe
 	limits json.RawMessage // last rate_limit_info from a turn
+	codex  *codexLimits    // Codex's, as it last said (codexlimits.go)
 }
 
 func registerClaude(s *Server) {

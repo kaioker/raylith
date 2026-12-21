@@ -13,7 +13,8 @@ import (
 
 // Codex conversations run OpenAI's Codex through codex-acp, which speaks the
 // Agent Client Protocol (acp.go). The app shows them like Claude ones
-// (codexstream.go); what Codex can't do (rewind, plan limits) it doesn't offer.
+// (codexstream.go), and its plan limits (codexlimits.go); what Codex can't do
+// (rewind) it doesn't offer.
 //
 // Codex signs in on its own: with OPENAI_API_KEY / CODEX_API_KEY in raylithd's
 // environment, else ChatGPT in a browser when raylithd runs on this computer,
@@ -35,6 +36,7 @@ type codexState struct {
 	thread    string // Codex's own id for the conversation
 	canResume bool
 	canLoad   bool
+	canQuota  bool // says its plan limits (ACP's quota status)
 	version   string
 	modes     []Choice
 	models    []Choice
@@ -129,6 +131,7 @@ type codexInit struct {
 		SessionCapabilities struct {
 			Resume json.RawMessage `json:"resume"`
 		} `json:"sessionCapabilities"`
+		Quota json.RawMessage `json:"quota"`
 	} `json:"agentCapabilities"`
 	AgentInfo struct {
 		Version string `json:"version"`
@@ -164,8 +167,9 @@ func (s *Session) codexHandshake(conn *acpConn) error {
 	cs := s.codex
 	s.mu.Lock()
 	cs.canLoad = in.AgentCapabilities.LoadSession
-	cs.canResume = len(in.AgentCapabilities.SessionCapabilities.Resume) > 0 && string(in.AgentCapabilities.SessionCapabilities.Resume) != "null"
+	cs.canResume = present(in.AgentCapabilities.SessionCapabilities.Resume)
 	cs.version = in.AgentInfo.Version
+	cs.canQuota = present(in.AgentCapabilities.Quota)
 	s.mu.Unlock()
 	res, err := s.codexOpen(conn)
 	if isAuthError(err) {
@@ -184,7 +188,19 @@ func (s *Session) codexHandshake(conn *acpConn) error {
 	s.codexSession(res)
 	s.codexApplyWanted(conn)
 	s.codexHello()
+	if present(in.AgentCapabilities.Quota) {
+		go func() {
+			if _, err := s.a.askCodexLimits(conn); err != nil {
+				log.Printf("codex: limits: %v", err)
+			}
+		}()
+	}
 	return nil
+}
+
+// present says whether a capability was offered at all.
+func present(raw json.RawMessage) bool {
+	return len(raw) > 0 && string(raw) != "null"
 }
 
 // codexOpen reopens the conversation Codex had, or starts a new one.
@@ -646,6 +662,12 @@ func (s *Session) codexSetModel(conn *acpConn, model string) error {
 // ---- what Codex sends -----------------------------------------------------
 
 func (h *codexHandler) notify(method string, params json.RawMessage) {
+	if method == "quota/status_update" {
+		if _, err := h.s.a.noteCodexQuota(params); err != nil {
+			log.Printf("codex: limits update: %v", err)
+		}
+		return
+	}
 	if method != "session/update" {
 		return
 	}

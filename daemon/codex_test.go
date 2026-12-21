@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func fakeACP() {
 		reply := func(r any) { f.send(map[string]any{"id": m.ID, "result": r}) }
 		switch m.Method {
 		case "initialize":
-			reply(map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true},
+			reply(map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true, "quota": map[string]any{}},
 				"agentInfo": map[string]any{"name": "fake", "version": "9.9"}, "authMethods": []any{map[string]any{"id": "api-key", "name": "Key"}, map[string]any{"id": "chat-gpt-device-code"}}})
 		case "authenticate":
 			authed = m.Params["methodId"] == "api-key"
@@ -77,6 +78,8 @@ func fakeACP() {
 			}
 			reply(map[string]any{"sessionId": "t1", "configOptions": fakeModels("gpt-5"),
 				"modes": map[string]any{"currentModeId": "auto", "availableModes": []any{map[string]any{"id": "read-only", "name": "Read Only"}, map[string]any{"id": "auto", "name": "Default"}}}})
+		case "quota/status":
+			reply(fakeQuota(6))
 		case "session/set_mode":
 			reply(map[string]any{})
 			f.update(map[string]any{"sessionUpdate": "current_mode_update", "currentModeId": m.Params["modeId"]})
@@ -156,7 +159,96 @@ func (f *fakeAgent) turn() {
 		"content": []any{map[string]any{"type": "diff", "path": "/p/a.rs", "oldText": "fn a() {}", "newText": "fn a() { b() }"}}})
 	f.update(map[string]any{"sessionUpdate": "plan", "entries": []any{map[string]any{"content": "Fix a", "priority": "high", "status": "completed"}}})
 	f.update(map[string]any{"sessionUpdate": "usage_update", "used": 5000, "size": 200000})
+	f.send(map[string]any{"method": "quota/status_update", "params": fakeQuota(9)})
 	text("agent_message_chunk", "Done.")
+}
+
+// fakeQuota is a quota status as codex-acp 2.16 sends it: the plan's two windows, then credits.
+func fakeQuota(used float64) map[string]any {
+	soon := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	return map[string]any{"pools": []any{
+		map[string]any{"poolId": "codex", "meters": []any{
+			map[string]any{"meterId": "primary", "usedPercent": used, "window": "PT5H", "label": "5h limit", "resetsAt": soon},
+			map[string]any{"meterId": "secondary", "usedPercent": 1, "window": "P7D", "label": "Weekly limit"},
+		}},
+		map[string]any{"poolId": "credits", "label": "Credits", "state": "available", "meters": []any{map[string]any{"meterId": "balance", "unit": "credits", "remaining": 0}}},
+	}}
+}
+
+func TestCodexLimits(t *testing.T) {
+	a, s := newCodexTest(t, "gpt-5")
+	t.Setenv("CODEX_HOME", t.TempDir()) // no log of its own to fall back on
+	if a.codexLimitsNow() != nil {
+		t.Fatal("limits before Codex ever ran")
+	}
+	if err := a.codexSend(s, "quick", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	pctOf := func() int {
+		if l := a.codexLimitsNow(); l != nil && len(l.Windows) > 0 {
+			return l.Windows[0].Pct
+		}
+		return -1
+	}
+	waitFor(t, "the limits Codex says when it starts", func() bool { return pctOf() == 6 })
+	l := a.codexLimitsNow()
+	if len(l.Windows) != 2 || l.Windows[0].Label != "5-hour limit" || l.Windows[1].Label != "Weekly limit" || l.Windows[0].Resets == "" || l.Exhausted {
+		t.Fatalf("limits: %+v", l)
+	}
+	// a full turn ends with an update, as codex-acp sends when the limits move
+	waitFor(t, "the quick turn to end", func() bool { return !s.Info().Busy })
+	if err := a.codexSend(s, "hi", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the permission prompt", func() bool { return s.Info().Waiting })
+	s.mu.Lock()
+	var rid string
+	for id := range s.pending {
+		rid = id
+	}
+	s.mu.Unlock()
+	if err := a.codexPermission(s, rid, true, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the update at the turn's end", func() bool { return pctOf() == 9 })
+	waitFor(t, "the turn to end", func() bool { return !s.Info().Busy })
+	if l, err := a.refreshCodexLimits(); err != nil || l.Windows[0].Pct != 6 {
+		t.Fatalf("refresh asks Codex again: %+v %v", l, err)
+	}
+}
+
+func TestCodexLimitsFromItsLog(t *testing.T) {
+	home := t.TempDir()
+	day := filepath.Join(home, "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(day, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	soon := time.Now().Add(2 * time.Hour).Unix()
+	gone := time.Now().Add(-time.Hour).Unix()
+	line := func(primary float64) string {
+		return `{"timestamp":"2026-12-20T19:56:01.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex",` +
+			`"primary":{"used_percent":` + strconv.FormatFloat(primary, 'f', -1, 64) + `,"window_minutes":300,"resets_at":` + strconv.FormatInt(soon, 10) + `},` +
+			`"secondary":{"used_percent":40,"window_minutes":10080,"resets_at":` + strconv.FormatInt(gone, 10) + `}}}}` + "\n"
+	}
+	older := "rollout-2026-12-20T15-00-00-a.jsonl"
+	newer := "rollout-2026-12-20T19-56-01-b.jsonl"
+	if os.WriteFile(filepath.Join(day, older), []byte(line(70)), 0o644) != nil ||
+		os.WriteFile(filepath.Join(day, newer), []byte(`{"type":"session_meta"}`+"\n"+line(6)+`{"type":"response_item"}`+"\n"), 0o644) != nil {
+		t.Fatal("write")
+	}
+	l, err := rolloutLimits(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Windows) != 2 || l.Windows[0].Label != "5-hour limit" || l.Windows[0].Pct != 6 || l.Windows[0].Resets == "" {
+		t.Fatalf("the newest log's 5-hour window: %+v", l.Windows)
+	}
+	if w := l.Windows[1]; w.Label != "Weekly limit" || w.Pct != 0 || w.Resets != "" {
+		t.Fatalf("a window that has reset since reads 0: %+v", w)
+	}
+	if _, err := rolloutLimits(t.TempDir()); err == nil {
+		t.Fatal("limits with no log")
+	}
 }
 
 func newCodexTest(t *testing.T, model string) (*Agents, *Session) {

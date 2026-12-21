@@ -92,6 +92,7 @@ func NewServer(root, token string, ac AgentConfig) *Server {
 	registerAgent(s)
 	registerClaude(s)
 	registerCodex(s)
+	registerCodexLimits(s)
 	return s
 }
 

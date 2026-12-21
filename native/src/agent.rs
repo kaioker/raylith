@@ -210,8 +210,20 @@ struct LiveWindow {
     resets_at: Option<i64>,
 }
 
+/// Codex's plan limits, as the daemon read them.
+#[derive(Deserialize, Clone, Default)]
+#[serde(default)]
+struct CodexLimits {
+    windows: Vec<LimitWindow>,
+    exhausted: bool,
+    /// unix ms
+    at: i64,
+}
+
 /// What the status bar shows about Claude on this host and the conversation.
 pub struct HostSummary {
+    /// the limits are Codex's (the conversation on screen is Codex's), not Claude's
+    pub codex: bool,
     /// None while checking
     pub claude: Option<ClaudeLine>,
     pub windows: Vec<LimitWindow>,
@@ -494,6 +506,9 @@ pub struct AgentPane {
     probe: Option<Probe>,
     probe_error: String,
     limits: Option<Limits>,
+    /// Codex's plan limits on this host, and what went wrong reading them again
+    codex_limits: Option<CodexLimits>,
+    codex_limits_error: String,
     answers: HashMap<String, HashMap<String, String>>,
     /// edit permissions whose file still has to be read for the diff
     to_review: Vec<(String, String, Value)>,
@@ -565,6 +580,7 @@ impl AgentPane {
             let _ = this.update(cx, |this, cx| this.attached(res, cx));
         }));
         tasks.extend(Self::watch_claude(&rpc, cx));
+        tasks.push(Self::watch_codex_limits(&rpc, cx));
         let mut pane = Self {
             rpc,
             begin: Some(begin),
@@ -608,6 +624,8 @@ impl AgentPane {
             claude: None,
             probe: None,
             probe_error: String::new(),
+            codex_limits: None,
+            codex_limits_error: String::new(),
             limits: None,
             answers: HashMap::new(),
             to_review: Vec::new(),
@@ -786,6 +804,34 @@ impl AgentPane {
         [status, limits]
     }
 
+    /// Codex's plan limits: what the daemon knows now, then each change it passes on.
+    fn watch_codex_limits(rpc: &Rpc, cx: &mut Context<Self>) -> Task<()> {
+        let (r, pushed) = (rpc.clone(), rpc.subscribe("codex.limits"));
+        cx.spawn(async move |this, cx| {
+            if let Ok(l) = r.get::<Option<CodexLimits>>("codex.limits", json!({})).await {
+                let set = this.update(cx, |this, cx| {
+                    this.codex_limits = this.codex_limits.take().or(l);
+                    cx.emit(AgentEvent::State);
+                });
+                if set.is_err() {
+                    return;
+                }
+            }
+            // ends when the connection closes (the channel with it) or the pane goes
+            while let Ok(v) = pushed.recv().await {
+                let Ok(l) = serde_json::from_value::<CodexLimits>(v) else { continue };
+                let set = this.update(cx, |this, cx| {
+                    this.codex_limits = Some(l);
+                    this.codex_limits_error.clear();
+                    cx.emit(AgentEvent::State);
+                });
+                if set.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
     /// The message box's focus handle (focus it through the window around).
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
         self.composer.read(cx).focus_handle(cx)
@@ -831,8 +877,26 @@ impl AgentPane {
         cx.notify();
     }
 
-    /// Reads /usage again (the status bar's Refresh; the daemon runs at most one every 10 s).
+    /// Reads the limits again (the status bar's Refresh): Codex's when it's Codex on screen, else
+    /// /usage (the daemon runs at most one every 10 s).
     pub fn refresh_usage(&mut self, cx: &mut Context<Self>) {
+        if self.is_codex() {
+            let r = self.rpc.clone();
+            cx.spawn(async move |this, cx| {
+                let res = r.get::<CodexLimits>("codex.limits.refresh", json!({})).await;
+                // the pane may be gone by now, and then nothing shows it
+                let _ = this.update(cx, |this, cx| {
+                    match res {
+                        Ok(l) => (this.codex_limits, this.codex_limits_error) = (Some(l), String::new()),
+                        Err(e) => this.codex_limits_error = e,
+                    }
+                    cx.emit(AgentEvent::State);
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         if !self.claude.as_ref().is_some_and(|s| s.installed && s.logged_in) {
             return;
         }
@@ -893,12 +957,21 @@ impl AgentPane {
         }
         let now = chrono::Utc::now().timestamp_millis();
         let current = self.current_session();
+        let age = |at: i64| ((now - at) / 60000).max(0);
+        let codex = self.is_codex();
+        let (windows, rejected, usage_age, usage_error) = if codex {
+            let l = self.codex_limits.as_ref();
+            (l.map(|l| l.windows.clone()).unwrap_or_default(), l.is_some_and(|l| l.exhausted), l.map(|l| age(l.at)), self.codex_limits_error.clone())
+        } else {
+            (windows, self.limits.as_ref().is_some_and(|l| l.status == "rejected"), self.probe.as_ref().map(|p| age(p.at)), self.probe_error.clone())
+        };
         HostSummary {
+            codex,
             claude,
             windows,
-            rejected: self.limits.as_ref().is_some_and(|l| l.status == "rejected"),
-            usage_age: self.probe.as_ref().map(|p| ((now - p.at) / 60000).max(0)),
-            usage_error: self.probe_error.clone(),
+            rejected,
+            usage_age,
+            usage_error,
             conversation: current.map(|c| {
                 let (modes, models) = self.choices();
                 let name = |list: &[(String, String)], v: &str| list.iter().find(|(id, _)| id == v).map_or_else(|| if v.is_empty() { "Default".into() } else { v.to_string() }, |(_, l)| l.clone());
@@ -3204,6 +3277,41 @@ mod view {
         });
         pane.update(cx, |p, cx| p.set_agent("", cx));
         assert_eq!(pane.read_with(cx, |p, _| (p.who(), p.mode_and_model().0)), ("Claude", super::DEFAULT_MODE.to_string()));
+    }
+
+    #[test]
+    #[ignore]
+    fn the_status_bar_shows_the_limits_of_the_agent_on_screen() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-codex-limits");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let draft = super::Draft { agent: super::CODEX.into(), ..Default::default() };
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::This(Box::new(draft)), window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        let window = |label: &str, pct| super::LimitWindow { label: label.into(), pct, resets: String::new() };
+        pane.update(cx, |p, _| {
+            p.limits = None;
+            p.probe = Some(super::Probe { windows: vec![window("Current session", 40)], ..Default::default() });
+            p.codex_limits = Some(super::CodexLimits { windows: vec![window("5-hour limit", 6), window("Weekly limit", 1)], exhausted: false, at: chrono::Utc::now().timestamp_millis() });
+            let sum = p.host_summary();
+            assert!(sum.codex);
+            assert_eq!(sum.windows.iter().map(|w| (w.label.as_str(), w.pct)).collect::<Vec<_>>(), [("5-hour limit", 6), ("Weekly limit", 1)]);
+            assert_eq!(sum.usage_age, Some(0));
+        });
+        pane.update(cx, |p, cx| p.set_agent("", cx));
+        let sum = pane.read_with(cx, |p, _| p.host_summary());
+        assert!(!sum.codex && sum.windows.len() == 1 && sum.windows[0].pct == 40, "Claude's again");
+
+        // Refresh, with Codex never run on this host: it says so, and keeps what it had
+        pane.update(cx, |p, cx| {
+            p.set_agent(super::CODEX, cx);
+            p.refresh_usage(cx);
+        });
+        let said = crate::testkit::settle(cx, |cx| pane.read_with(cx, |p, _| !p.codex_limits_error.is_empty()));
+        assert!(said, "the refresh never answered");
+        let sum = pane.read_with(cx, |p, _| p.host_summary());
+        assert!(sum.usage_error.contains("hasn't run") && sum.windows.len() == 2, "{}", sum.usage_error);
     }
 
     #[test]
