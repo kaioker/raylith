@@ -53,3 +53,18 @@ fn cmd_click_opens_new_windows() {
     let _ = std::fs::remove_dir_all(&dir); // the daemon may still hold it open; temp anyway
     let _ = std::fs::remove_dir_all(crate::store::path().parent().expect("dir")); // as above
 }
+
+#[test]
+#[ignore]
+fn a_host_brings_its_home_and_a_folder_its_own() {
+    let (view, cx) = open();
+    let folder = |view: &Entity<ConnectView>, cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.folder_text(cx));
+    // a folder of the host's, then the host itself: back to its home
+    let r = Recent { mode: Mode::Ssh, host: "devbox".into(), root: "/srv/site".into(), at: 1 };
+    view.update_in(cx, |v, window, cx| v.fill_in(&r, window, cx));
+    assert_eq!(folder(&view, cx), "/srv/site");
+    view.update_in(cx, |v, window, cx| v.pick(Mode::Ssh, "devbox", window, cx));
+    assert_eq!(folder(&view, cx), "~");
+    view.update_in(cx, |v, window, cx| v.pick(Mode::Local, "", window, cx));
+    assert_eq!(folder(&view, cx), "~");
+}

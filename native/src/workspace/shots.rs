@@ -60,6 +60,20 @@ fn shots_workspace() {
         shots::run(&mut cx, 1500);
         shots::save(&mut cx, w.into(), shot);
     }
+    // Commit, open, with a message and one file left out
+    cx.update(|cx| {
+        w.update(cx, |ws, window, cx| {
+            ws.git.update(cx, |g, cx| {
+                g.start_commit(window, cx);
+                g.set_commit_message("Tidy the readme", window, cx);
+                g.tick("new.txt".into(), false, cx);
+            });
+        })
+        .ok();
+    });
+    shots::run(&mut cx, 500);
+    shots::save(&mut cx, w.into(), "changes-commit");
+    cx.update(|cx| ws.update(cx, |w, cx| w.git.update(cx, |g, cx| g.cancel_commit(cx))));
     cx.update(|cx| ws.update(cx, |w, cx| w.show_side(false, cx)));
     for page in [super::prefs::Page::Raylith, super::prefs::Page::Here, super::prefs::Page::Github] {
         cx.update(|cx| ws.update(cx, |w, cx| {

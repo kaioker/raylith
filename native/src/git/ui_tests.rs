@@ -78,3 +78,39 @@ fn changes_history_and_revert() {
     assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.count() == 1)), "list didn't follow");
     assert!(asked.lock().map(|l| l.iter().any(|a| a == "count 1")).unwrap_or(false), "workspace not told the new count");
 }
+
+#[test]
+#[ignore]
+fn commit_takes_the_ticked_files() {
+    let (d, panel, _asked, cx) = open("ui-commit");
+    let repo = d.repo().expect("local").to_path_buf();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(&repo).output().expect("git");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // whoever runs the tests: never this computer's own git name, nor a GitHub lookup
+    git(&["config", "user.name", "t"]);
+    git(&["config", "user.email", "t@example.com"]);
+    panel.update(cx, |p, cx| p.refresh_changes(cx));
+    assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.count() == 2)), "changes never loaded");
+    // the button, then the box: every file ticked, nothing to commit without a message
+    assert!(cx.debug_bounds("commit-button").is_some(), "no Commit button above the changes");
+    panel.update_in(cx, |p, window, cx| p.start_commit(window, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("commit-form").is_some(), "the commit box didn't open");
+    assert_eq!(panel.read_with(cx, |p, _| p.ticked().len()), 2);
+    panel.update_in(cx, |p, window, cx| {
+        p.commit(false, window, cx); // no message: nothing happens
+        let f = p.commit.as_ref().expect("still open");
+        f.message.update(cx, |m, cx| m.set_value("Just the readme\n\nnew.txt can wait", window, cx));
+        p.tick("new.txt".into(), false, cx);
+    });
+    assert_eq!(panel.read_with(cx, |p, _| p.ticked()), vec!["README.md".to_string()]);
+    panel.update_in(cx, |p, window, cx| p.commit(false, window, cx));
+    assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.commit.is_none() && p.count() == 1)), "the commit never finished: {:?}", panel.read_with(cx, |p, _| p.commit.as_ref().map(|f| f.error.clone())));
+    let note = panel.read_with(cx, |p, _| p.commit_note.clone()).unwrap_or_default();
+    assert!(note.starts_with("Committed ") && !note.contains("push"), "{note}");
+    assert_eq!(git(&["log", "-1", "--format=%B"]), "Just the readme\n\nnew.txt can wait");
+    assert_eq!(git(&["show", "--name-only", "--format=", "HEAD"]), "README.md");
+    assert_eq!(git(&["status", "--porcelain"]), "?? new.txt", "the unticked file stays a change");
+}

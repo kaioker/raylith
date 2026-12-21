@@ -333,19 +333,7 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	run := func(cmd *exec.Cmd) ([]byte, error) {
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			msg := strings.TrimSpace(stderr.String())
-			if msg == "" {
-				msg = err.Error()
-			}
-			return out, errors.New(msg)
-		}
-		return out, nil
-	}
+	run := runOut
 
 	st, _ := s.gitGitHub(c, nil)
 	state := st.(ghState)
@@ -379,15 +367,8 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 		if err := s.leaveOut(req.Exclude); err != nil {
 			return nil, err
 		}
-		if email, _ := s.git("config", "user.email"); strings.TrimSpace(string(email)) == "" {
-			// no git identity on this host: use the GitHub account's private address
-			out, err := run(s.gh(ctx, bin, "api", "user", "--jq", `.login + " " + (.id|tostring)`))
-			f := strings.Fields(string(out))
-			if err != nil || len(f) != 2 {
-				return nil, fmt.Errorf("git has no name and email on this host, and GitHub didn't say who you are: %v", err)
-			}
-			s.git("config", "user.name", f[0])
-			s.git("config", "user.email", f[1]+"+"+f[0]+"@users.noreply.github.com")
+		if err := s.ensureIdentity(ctx); err != nil {
+			return nil, err
 		}
 		if _, err := s.git("add", "-A"); err != nil {
 			return nil, err

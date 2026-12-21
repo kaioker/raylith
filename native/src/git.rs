@@ -1,13 +1,14 @@
-//! The sidebar's Changes tab: GitHub (a link, or Publish to GitHub), the files
-//! that differ from HEAD (click for a diff, ↺ to put one back), and every
-//! branch's commits as a graph (click one for its files).
+//! The sidebar's Changes tab: GitHub (a link, or Publish to GitHub), Commit (a
+//! message and the files ticked, pushed too if you like), the files that differ
+//! from HEAD (click for a diff, ↺ to put one back), and every branch's commits
+//! as a graph (click one for its files).
 
 use crate::motion;
 use crate::rpc::Rpc;
 use crate::theme::{self, Corners as _, alpha, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -27,6 +28,9 @@ const INK_DIM: u32 = theme::PAGE;
 pub struct Change {
     pub path: String,
     pub status: String,
+    /// a rename's old path, which goes in its commit too
+    #[serde(default)]
+    pub old: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -36,6 +40,34 @@ struct Status {
     changes: Vec<Change>,
     #[serde(default)]
     branch: String,
+    /// commits not pushed yet; -1 (or 0) with none, or no upstream to count from
+    #[serde(default)]
+    ahead: i64,
+    /// it has somewhere to push to
+    #[serde(default)]
+    remote: bool,
+}
+
+/// What a commit made: its id, and where it went, or why it didn't.
+#[derive(Deserialize, Default)]
+struct Committed {
+    #[serde(default)]
+    hash: String,
+    #[serde(default)]
+    pushed: String,
+    #[serde(default, rename = "pushError")]
+    push_error: String,
+}
+
+/// The commit being written, above the changed files: they get ticks.
+struct CommitForm {
+    message: Entity<TextareaState>,
+    /// changed files left out (unticked)
+    skip: HashSet<String>,
+    busy: bool,
+    error: String,
+    /// redraws as you type: the buttons wait for a message
+    _typing: Subscription,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -281,7 +313,8 @@ fn split_path(p: &str) -> (String, String) {
     }
 }
 
-fn file_row(id: impl Into<ElementId>, status: &str, path: &str, tip: String) -> Stateful<Div> {
+/// A changed file: its status, name and folder; `lead` goes first (a tick, while committing).
+fn file_row(id: impl Into<ElementId>, lead: Option<AnyElement>, status: &str, path: &str, tip: String) -> Stateful<Div> {
     let (name, dir) = split_path(path);
     h_flex()
         .id(id)
@@ -293,6 +326,7 @@ fn file_row(id: impl Into<ElementId>, status: &str, path: &str, tip: String) -> 
         .cursor_pointer()
         .child(motion::glow(alpha(theme::TEAL, 0.35), theme::RADIUS))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .children(lead)
         .child(status_badge(status))
         .child(div().flex_none().max_w(relative(0.7)).truncate().child(name))
         .child(div().flex_1().min_w_0().truncate().text_xs().text_color(hex(INK)).child(dir))
@@ -381,6 +415,9 @@ pub struct GitPanel {
     desc: Entity<InputState>,
     private: bool,
     gh_watch: Option<Task<()>>,
+    commit: Option<CommitForm>,
+    /// what the last commit or push did, until the next
+    commit_note: Option<String>,
     scroll: ScrollHandle,
     _tasks: Vec<Task<()>>,
 }
@@ -410,6 +447,8 @@ impl GitPanel {
             desc,
             private: !crate::settings::get(cx).github.public,
             gh_watch: None,
+            commit: None,
+            commit_note: None,
             scroll: ScrollHandle::new(),
             _tasks: Vec::new(),
         };
@@ -727,7 +766,7 @@ impl GitPanel {
     }
 
     fn gh_cancel(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("gh-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+        Button::new("gh-cancel").small().ghost().text_color(hex(INK)).label("Cancel").on_click(cx.listener(|this, _, _, cx| {
             this.gh_open = false;
             this.gh_watch = None;
             cx.notify();
@@ -840,6 +879,173 @@ impl GitPanel {
             .child(v_flex().min_w_0().child(div().truncate().font_family(theme::mono(cx)).text_xs().child(w.path.clone())).child(gh_note(why)))
     }
 
+    // ---- committing ------------------------------------------------------------
+
+    fn changes(&self) -> &[Change] {
+        match &self.status {
+            Some(Ok(s)) => &s.changes,
+            _ => &[],
+        }
+    }
+
+    /// Opens the commit box, every changed file ticked.
+    pub(crate) fn start_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8).placeholder("What changed, and why"));
+        message.read(cx).focus_handle(cx).focus(window, cx);
+        let _typing = cx.subscribe(&message, |_, _, _: &InputEvent, cx| cx.notify());
+        self.commit = Some(CommitForm { message, skip: HashSet::new(), busy: false, error: String::new(), _typing });
+        self.commit_note = None;
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_commit(&mut self, cx: &mut Context<Self>) {
+        self.commit = None;
+        cx.notify();
+    }
+
+    pub(crate) fn tick(&mut self, path: String, on: bool, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.commit {
+            if on {
+                f.skip.remove(&path);
+            } else {
+                f.skip.insert(path);
+            }
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_commit_message(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &self.commit {
+            f.message.update(cx, |m, cx| m.set_value(text.to_string(), window, cx));
+        }
+    }
+
+    /// The ticked files, a rename's old path with it.
+    fn ticked(&self) -> Vec<String> {
+        let Some(f) = &self.commit else { return vec![] };
+        let mut paths = Vec::new();
+        for c in self.changes().iter().filter(|c| !f.skip.contains(&c.path)) {
+            paths.push(c.path.clone());
+            paths.extend(c.old.clone());
+        }
+        paths
+    }
+
+    /// Commits the ticked files with the message, and pushes them with `push`.
+    fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.ticked();
+        let Some(f) = &mut self.commit else { return };
+        if f.busy {
+            return;
+        }
+        let message = f.message.read(cx).value().trim().to_string();
+        // as the buttons are: nothing to do without a message and a file
+        if message.is_empty() || paths.is_empty() {
+            return;
+        }
+        f.busy = true;
+        f.error.clear();
+        cx.notify();
+        let rpc = self.rpc.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let res = rpc.get::<Committed>("git.commitChanges", json!({ "message": message, "paths": paths, "push": push })).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(done) => {
+                        this.commit = None;
+                        this.commit_note = Some(match (done.pushed.is_empty(), done.push_error.is_empty()) {
+                            (false, _) => format!("Committed {} and pushed to {}.", done.hash, done.pushed),
+                            (true, false) => format!("Committed {}, but it wasn't pushed: {}", done.hash, done.push_error),
+                            _ => format!("Committed {}.", done.hash),
+                        });
+                        this.refresh_changes(cx);
+                        this.refresh_history(cx);
+                    }
+                    Err(e) => {
+                        if let Some(f) = &mut this.commit {
+                            f.busy = false;
+                            f.error = e;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// Pushes the commits not on the remote yet.
+    fn push(&mut self, cx: &mut Context<Self>) {
+        self.commit_note = Some("Pushing…".into());
+        cx.notify();
+        let rpc = self.rpc.clone();
+        self.spawn(
+            async move |this, cx| {
+                let res = rpc.get::<Committed>("git.push", json!({})).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.commit_note = Some(match res {
+                        Ok(done) => format!("Pushed to {}.", done.pushed),
+                        Err(e) => e,
+                    });
+                    this.refresh_changes(cx);
+                    this.refresh_history(cx);
+                    cx.notify();
+                });
+            },
+            cx,
+        );
+    }
+
+    /// Above the changed files: Commit (or Push, with only commits to send), or the commit box.
+    fn commit_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(Ok(s)) = &self.status else { return None };
+        if !s.repo {
+            return None;
+        }
+        let note = self.commit_note.clone().map(|n| div().px(px(6.)).pb_2().text_xs().text_color(hex(INK)).child(n));
+        if let Some(f) = &self.commit {
+            let n = s.changes.len();
+            let k = n - s.changes.iter().filter(|c| f.skip.contains(&c.path)).count();
+            let can = !f.busy && k > 0 && !f.message.read(cx).value().trim().is_empty();
+            let label = |push: bool| match (f.busy, push) {
+                (true, _) => "Committing…",
+                (false, true) => "Commit & Push",
+                (false, false) => "Commit",
+            };
+            let go = |id: &'static str, push: bool, primary: bool| {
+                let b = Button::new(id).small().disabled(!can).label(label(push)).on_click(cx.listener(move |this, _, window, cx| this.commit(push, window, cx)));
+                if primary { b.primary() } else { b }
+            };
+            let buttons = if s.remote { h_flex().gap(px(6.)).child(go("commit-push", true, true)).child(go("commit-only", false, false)) } else { h_flex().gap(px(6.)).child(go("commit-only", false, true)) };
+            let cancel = Button::new("commit-cancel").small().ghost().text_color(hex(INK)).label("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_commit(cx)));
+            let which = if k == n { format!("All {n} changed file{} below.", if n == 1 { "" } else { "s" }) } else { format!("{k} of {n} files below: untick any to leave it out.") };
+            let error = (!f.error.is_empty()).then(|| div().text_xs().text_color(hex(theme::DANGER_SOFT)).child(f.error.clone()));
+            return Some(
+                gh_card()
+                    .debug_selector(|| "commit-form".into())
+                    .child(h_flex().gap(px(6.)).font_weight(FontWeight::SEMIBOLD).child("Commit").when(!s.branch.is_empty(), |d| d.child(div().font_weight(FontWeight::NORMAL).text_xs().text_color(hex(INK_DIM)).child(format!("on {}", s.branch)))))
+                    .child(div().text_color(hex(theme::INK)).bg(hex(theme::WHITE)).round().child(Textarea::new(&f.message)))
+                    .child(gh_note(which))
+                    .children(error)
+                    .child(buttons.child(cancel))
+                    .into_any_element(),
+            );
+        }
+        let button = if !s.changes.is_empty() {
+            Some(Button::new("commit").primary().small().w_full().label("Commit").on_click(cx.listener(|this, _, window, cx| this.start_commit(window, cx))))
+        } else if s.ahead > 0 {
+            let label = format!("Push {} commit{}", s.ahead, if s.ahead == 1 { "" } else { "s" });
+            Some(Button::new("push").primary().small().w_full().label(label).on_click(cx.listener(|this, _, _, cx| this.push(cx))))
+        } else {
+            None
+        };
+        if button.is_none() && note.is_none() {
+            return None;
+        }
+        Some(v_flex().children(button.map(|b| div().debug_selector(|| "commit-button".into()).px(px(2.)).pb_2().child(b))).children(note).into_any_element())
+    }
+
     // ---- rendering -------------------------------------------------------------
 
     fn head(label: String) -> Div {
@@ -858,7 +1064,15 @@ impl GitPanel {
                     let (p, c2) = (c.path.clone(), c.clone());
                     let new = c.status == "?" || c.status == "A";
                     let tip_x: SharedString = if new { "Delete this new file".into() } else { "Discard changes (back to HEAD)".into() };
-                    file_row(("change", k), &c.status, &c.path, format!("{} ({})", c.path, status_label(&c.status)))
+                    // ticked into the commit being written
+                    let tick = self.commit.as_ref().map(|f| {
+                        let path = c.path.clone();
+                        Checkbox::new(("commit-tick", k)).checked(!f.skip.contains(&c.path)).on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            cx.stop_propagation();
+                            this.tick(path.clone(), *on, cx);
+                        }))
+                    });
+                    file_row(("change", k), tick.map(IntoElement::into_any_element), &c.status, &c.path, format!("{} ({})", c.path, status_label(&c.status)))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(GitEvent::Diff(p.clone()))))
                         .child(
                             div()
@@ -945,7 +1159,7 @@ impl GitPanel {
         let files = v_flex().children(d.files.iter().enumerate().map(|(k, f)| {
             let tip = format!("{}{} ({})", if f.old.is_empty() { String::new() } else { format!("{} → ", f.old) }, f.path, status_label(&f.status));
             let ev = (f.path.clone(), d.parent.clone(), hash.clone(), f.old.clone());
-            file_row(("cfile", k), &f.status, &f.path, tip).on_click(cx.listener(move |_, _, _, cx| {
+            file_row(("cfile", k), None, &f.status, &f.path, tip).on_click(cx.listener(move |_, _, _, cx| {
                 let (path, parent, hash, old) = ev.clone();
                 cx.emit(GitEvent::CommitDiff { path, parent, hash, old });
             }))
@@ -999,6 +1213,7 @@ impl Render for GitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.count();
         let card = self.github_card(cx);
+        let commit = self.commit_bar(cx);
         let changes = self.changes_list(cx);
         let history = self.history_list(cx);
         let detail = self.detail_view(cx).map(|d| motion::rise(div().flex_none().child(d), "detail-in"));
@@ -1015,6 +1230,7 @@ impl Render for GitPanel {
                         div().id("git-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).px_2().pt_2().pb_2().child(
                             v_flex()
                                 .children(card)
+                                .children(commit)
                                 .child(Self::head(if n > 0 { format!("Changes · {n}") } else { "Changes".into() }))
                                 .child(changes)
                                 .child(Self::head("History".into()))

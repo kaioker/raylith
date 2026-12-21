@@ -34,7 +34,7 @@ Raylith Editor (Rust + GPUI)
 
 The hosts screen lists your `~/.ssh/config` hosts, one group per `Include`d file (name a group with a `# Group: Name` line at the top of its file; the gear beside a group opens that file). Each host shows as **NAME** `user@hostname` on one line, under a dark group bar that folds away; the filter on the top line finds hosts and folders. Folders you've opened are listed under their host as **— folder** `path`.
 
-- Click a host or folder to fill in the form, double-click to connect, Cmd-click (Ctrl-click) to open it in a new window.
+- Click a host to fill in the form with its home folder (`~`), or one of its folders for that folder; double-click to connect, Cmd-click (Ctrl-click) to open it in a new window.
 - The project folder autocompletes folders on the host as you type.
 - When ssh asks for something (a security-key touch or PIN, a passphrase, a password, a new host key) Raylith shows the prompt in its window; Cancel stops that attempt.
 
@@ -83,6 +83,7 @@ A conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** under t
 - **Files.** A click selects (and shares the selection with your next message), Shift extends, Cmd/Ctrl adds or removes; double-click or Enter opens. Open folders show indent guides. Right-click for **Open**, **Inspect** (size, lines, encoding, dates, permissions, symlink target, git status, last commit), **Copy Path** and **Copy Relative Path**, **Show in Finder** (File Explorer on Windows; projects on this computer), **Rename…** (F2), **New File…**, **New Folder…** and **Delete** (Cmd+Backspace). Delete moves things to `.raylith/trash/<time>/`.
 - **Uploads.** Drop files from your computer onto the tree to upload them: onto a folder, a file (its folder) or empty space (the project). Folders keep their structure, large files go up in 1 MB pieces with progress, and Raylith asks once before replacing anything.
 - **Live files.** Files changed on disk reload in their tabs; a tab with unsaved edits gets a ⚠ instead, and saving asks before overwriting.
+- **Commit**, at the top of Changes: a box for the message, and a tick on each changed file (all ticked; untick any to leave it out). **Commit & Push** (with a remote) or **Commit** commits exactly the ticked files, even if others were staged in a terminal; the first push sets the branch's upstream. With nothing to commit but commits not yet pushed, the button is **Push N commits**. Git's hooks run as usual, and a host with no git name and email commits as your GitHub account (its private address).
 - **Changes** lists what differs from the last commit. Click a text file for a diff that follows your edits (**Edit file** opens it), a picture for before and after side by side, any other file for a card saying it changed and its size; or revert it. **History**, below, is every branch's commits as a graph with branch and tag labels; click a commit for its message and files, and a file for what it changed.
 - **GitHub.** A project not on GitHub gets **Publish to GitHub…**: a name, Private or Public, and Raylith makes the repository, a first commit (showing what it would upload first; `.env` files, keys, `node_modules` and oversized files are left out and added to `.gitignore` unless you tick them back), creates it on GitHub and pushes, using `gh` on the host, which it offers to install and sign in. Settings' GitHub page shows the repository, remote, branch and account, with links to its pull requests, issues and actions.
 
@@ -143,7 +144,7 @@ UI tests run headless: nothing opens on your screen.
 
 | Path | What |
 |---|---|
-| `daemon/` | raylithd. `server.go` (WebSocket RPC), `state.go` (daemon.json, idle exit), `layout.go` (the window's layout), `reopen.go` (conversations across restarts); files: `fs.go`, `fsbytes.go`, `find.go`, `inspect.go`, `watch.go`, `upload.go`, `trashgc.go`; `term.go`; `git.go`, `github.go`; Claude: `agent.go`, `sessions.go`, `titles.go`, `claude.go`, `claudeprune.go`; Codex: `acp.go`, `codex.go`, `codexstream.go`, `codexoptions.go`, `codexlimits.go`, `codexinstall.go`; `switch.go` (handing a conversation between agents) |
+| `daemon/` | raylithd. `server.go` (WebSocket RPC), `state.go` (daemon.json, idle exit), `layout.go` (the window's layout), `reopen.go` (conversations across restarts); files: `fs.go`, `fsbytes.go`, `find.go`, `inspect.go`, `watch.go`, `upload.go`, `trashgc.go`; `term.go`; `git.go`, `commit.go`, `github.go`; Claude: `agent.go`, `sessions.go`, `titles.go`, `claude.go`, `claudeprune.go`; Codex: `acp.go`, `codex.go`, `codexstream.go`, `codexoptions.go`, `codexlimits.go`, `codexinstall.go`; `switch.go` (handing a conversation between agents) |
 | `native/src/` | The app. `main.rs` (windows), `connect.rs` (hosts and folders), `workspace.rs` (the window; `workspace/tabs.rs` tab bar and dragging, `carry.rs` tabs between windows, `naming.rs` renaming, `prefs.rs` the settings sheet, `layout.rs` restoring the window, `leave.rs` leaving a server), `agent.rs` (a conversation; `agent/codex.rs`, `agent/models.rs`), `review.rs` (edit review), `files.rs`, `upload.rs`, `inspect.rs`, `terminal.rs` (alacritty_terminal), `git.rs`, `diffview.rs`, `preview.rs`, `settings.rs`, `store.rs` (saved folders), `servers.rs` (server colors), `rpc.rs`, `theme.rs` (Azule), `seam.rs`, `motion.rs` (animation, stacked tabs), `wheel.rs`, `icons.rs`, `design_tests.rs`, `testkit.rs` |
 | `crates/raylith-connect/` | ssh and the daemon: `~/.ssh/config` and its includes, installing raylithd, starting or reattaching to it, port forwarding, ssh's prompts (askpass), your login shell's PATH |
 | `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles |
@@ -157,7 +158,7 @@ Terminal: `Cmd+C` / `V` / `K` (`Ctrl+Shift+C` / `V` / `K` elsewhere) copy, paste
 
 ## Status
 
-**Working:** connecting over ssh with every kind of prompt; Claude and Codex conversations that outlive the window; the window restored on reconnect; file tree with uploads; editor tabs with live reload and conflict marking; previews; changes, diffs, revert and history; Publish to GitHub; the terminal; settings per server; the status bar with plan usage.
+**Working:** connecting over ssh with every kind of prompt; Claude and Codex conversations that outlive the window; the window restored on reconnect; file tree with uploads; editor tabs with live reload and conflict marking; previews; changes, diffs, revert and history; committing and pushing; Publish to GitHub; the terminal; settings per server; the status bar with plan usage.
 
 **Not yet:** search across files, language servers, more than one terminal, Windows hosts, Linux and Windows installers, and signed, notarized releases.
 

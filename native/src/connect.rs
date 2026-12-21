@@ -235,15 +235,12 @@ impl ConnectView {
         self.folder.read(cx).value().trim().to_string()
     }
 
+    /// A host, itself: its home folder, where connecting with no folder goes. A
+    /// folder of its own is picked from the folders under it (fill_in).
     fn pick(&mut self, mode: Mode, alias: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.mode != mode || (mode == Mode::Ssh && self.host_text(cx) != alias);
-        self.mode = mode.clone();
+        self.mode = mode;
         self.host.update(cx, |s, cx| s.set_value(alias.to_string(), window, cx));
-        if changed {
-            // the folder belongs to the host: a new host brings its last folder, or none
-            let last = self.store.folders_for(&mode, alias).first().map(|r| r.root.clone()).unwrap_or_default();
-            self.folder.update(cx, |s, cx| s.set_value(last, window, cx));
-        }
+        self.folder.update(cx, |s, cx| s.set_value(HOME, window, cx));
         self.suggesting = false;
         self.error = "".into();
         cx.notify();
@@ -630,6 +627,9 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, cx: &mut Contex
         }))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Click to pick, double-click to connect\n{}-click: in a new window", if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" })).build(window, cx))
 }
+
+/// A host's default folder: its home.
+const HOME: &str = "~";
 
 fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let name = r.root.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&r.root).to_string();

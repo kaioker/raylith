@@ -24,6 +24,7 @@ func registerGit(s *Server) {
 	s.handlers["git.log"] = s.gitLog
 	s.handlers["git.commit"] = s.gitCommit
 	s.handlers["git.fileAt"] = s.gitFileAt
+	registerCommit(s)
 }
 
 func (s *Server) git(args ...string) ([]byte, error) {
@@ -44,7 +45,8 @@ func (s *Server) git(args ...string) ([]byte, error) {
 
 type change struct {
 	Path   string `json:"path"`
-	Status string `json:"status"` // M, A, D, R, ?
+	Status string `json:"status"`        // M, A, D, R, ?
+	Old    string `json:"old,omitempty"` // R: where it was (committing takes both)
 }
 
 func (s *Server) gitStatus(c *Conn, _ json.RawMessage) (any, error) {
@@ -66,8 +68,12 @@ func (s *Server) gitStatus(c *Conn, _ json.RawMessage) (any, error) {
 			continue
 		}
 		xy, path := f[:2], f[3:]
+		old := ""
 		if xy[0] == 'R' || xy[0] == 'C' {
 			i++ // rename: the next field is the old path
+			if i < len(fields) && xy[0] == 'R' && strings.HasPrefix(fields[i], prefix) {
+				old = strings.TrimPrefix(fields[i], prefix)
+			}
 		}
 		// porcelain paths are relative to the repo top; keep only ours
 		if !strings.HasPrefix(path, prefix) {
@@ -87,13 +93,20 @@ func (s *Server) gitStatus(c *Conn, _ json.RawMessage) (any, error) {
 		default:
 			st = "M"
 		}
-		changes = append(changes, change{Path: path, Status: st})
+		changes = append(changes, change{Path: path, Status: st, Old: old})
 	}
 	branch := ""
 	if b, err := s.git("rev-parse", "--abbrev-ref", "HEAD"); err == nil {
 		branch = strings.TrimSpace(string(b)) // "HEAD" when detached
 	}
-	return map[string]any{"repo": true, "changes": changes, "branch": branch}, nil
+	// commits not pushed yet: -1 with no upstream to count from
+	ahead := -1
+	if out, err := s.git("rev-list", "--count", "@{upstream}..HEAD"); err == nil {
+		ahead, _ = strconv.Atoi(strings.TrimSpace(string(out)))
+	}
+	remotes, _ := s.git("remote")
+	remote := strings.TrimSpace(string(remotes)) != ""
+	return map[string]any{"repo": true, "changes": changes, "branch": branch, "ahead": ahead, "remote": remote}, nil
 }
 
 func (s *Server) gitOriginal(c *Conn, raw json.RawMessage) (any, error) {
