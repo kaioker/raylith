@@ -25,6 +25,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Instant;
 
+mod codex;
+use codex::{CodexOffer, CodexStatus};
+
 /// New conversations start in Auto: Claude decides what needs asking.
 pub const DEFAULT_MODE: &str = "auto";
 const MODES: [(&str, &str); 4] = [("default", "Ask"), ("acceptEdits", "Edit automatically"), ("plan", "Plan"), ("auto", "Auto")];
@@ -125,16 +128,6 @@ pub struct Choice {
     pub name: String,
 }
 
-/// What Codex offers on the host, for a new conversation's menus before Codex has
-/// started for it (codex.options).
-#[derive(Deserialize, Clone, Default, Debug)]
-#[serde(default)]
-pub struct CodexOffer {
-    modes: Vec<Choice>,
-    models: Vec<Choice>,
-    mode: String,
-    model: String,
-}
 
 #[derive(Deserialize, Clone, Default, Debug)]
 #[serde(default)]
@@ -461,6 +454,10 @@ pub struct AgentPane {
     hint_for: &'static str,
     /// Codex's modes and models, asked for when Codex is picked
     codex_offer: Option<CodexOffer>,
+    /// Codex on the host, asked for when Codex is picked
+    codex_status: Option<CodexStatus>,
+    codex_installing: bool,
+    codex_watch: Option<Task<()>>,
     mode: String,
     model: String,
     commands: Vec<String>,
@@ -563,6 +560,9 @@ impl AgentPane {
             composer,
             hint_for: who,
             codex_offer: None,
+            codex_status: None,
+            codex_installing: false,
+            codex_watch: None,
             // Codex says which modes it has once it starts
             mode: if draft.mode.is_empty() && draft.agent.is_empty() { DEFAULT_MODE.into() } else { draft.mode },
             agent: draft.agent,
@@ -652,39 +652,6 @@ impl AgentPane {
         if agent == CODEX {
             self.ask_codex(cx);
         }
-        cx.emit(AgentEvent::State);
-        cx.notify();
-    }
-
-    /// Fills the menus with what Codex offers: asked of the host once a pane.
-    fn ask_codex(&mut self, cx: &mut Context<Self>) {
-        if let Some(offer) = self.codex_offer.clone() {
-            self.offered(offer, cx);
-            return;
-        }
-        let rpc = self.rpc.clone();
-        self._tasks.push(cx.spawn(async move |this, cx| {
-            // not installed, or not signed in yet: the menus say Default until Codex starts
-            if let Ok(offer) = rpc.get::<CodexOffer>("codex.options", json!({})).await {
-                let _ = this.update(cx, |this, cx| this.offered(offer, cx));
-            }
-        }));
-    }
-
-    /// Codex's own starting mode and model, for a new Codex conversation that has none picked.
-    fn offered(&mut self, offer: CodexOffer, cx: &mut Context<Self>) {
-        if offer.modes.is_empty() && offer.models.is_empty() {
-            return; // nothing to show yet: ask again next time
-        }
-        if self.current.is_none() && self.agent == CODEX {
-            if self.mode.is_empty() {
-                self.mode = offer.mode.clone();
-            }
-            if self.model.is_empty() {
-                self.model = offer.model.clone();
-            }
-        }
-        self.codex_offer = Some(offer);
         cx.emit(AgentEvent::State);
         cx.notify();
     }
@@ -2321,7 +2288,7 @@ impl AgentPane {
     /// the subscription login; another just logs in.
     fn setup_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.is_codex() {
-            return None; // Claude Code's install and login: nothing to do with Codex
+            return self.codex_notice(cx); // Claude Code's install and login: nothing to do with Codex
         }
         let s = self.claude.as_ref()?;
         let api_only = s.logged_in && !s.uses_subscription();
@@ -2356,18 +2323,7 @@ impl AgentPane {
                 .child(title(format!("Claude Code isn't installed on {host}")))
                 .child(body("One click installs it with Anthropic's official installer (into your home folder, no sudo), then logs in with your Claude subscription.".into()))
                 .child(buttons.child(Button::new("setup-install").primary().label("Install Claude Code").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Installing, cx)))))
-                .child(
-                    div()
-                        .id("setup-cmd")
-                        .px_2()
-                        .py_1()
-                        .round()
-                        .bg(hex(theme::WHITE))
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_xs()
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("What runs in the terminal").build(window, cx))
-                        .child(s.install_cmd.clone()),
-                );
+                .child(codex::command_box("setup-cmd", s.install_cmd.clone(), cx));
         } else {
             // logged in, but not with the subscription: it bills an API account
             let how = if s.auth_method.is_empty() { "an API key".to_string() } else { s.auth_method.clone() };
@@ -3234,6 +3190,35 @@ mod view {
             p.set_agent("", cx);
             p.set_agent(super::CODEX, cx);
             assert_eq!(p.mode_and_model(), ("agent".to_string(), "gpt-x".to_string()), "known already when picked again");
+        });
+    }
+
+    #[test]
+    #[ignore]
+    fn codex_offers_to_install_itself() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-codex-install");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let draft = super::Draft { agent: super::CODEX.into(), ..Default::default() };
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::This(Box::new(draft)), window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        // the test daemon's home has no Codex: it says how to install it
+        for _ in 0..100 {
+            if pane.read_with(cx, |p, _| p.codex_status.is_some()) {
+                break;
+            }
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let status = pane.read_with(cx, |p, _| p.codex_status.clone()).expect("codex.status answered");
+        let installed = format!("{status:?}").contains("installed: true"); // codex-acp on this machine's PATH
+        assert!(installed || format!("{status:?}").contains("install-codex.sh"), "{status:?}");
+        pane.update(cx, |p, cx| {
+            assert_eq!(p.setup_notice(cx).is_some(), !installed, "the install card shows only while Codex is missing");
+            p.set_agent("", cx);
+            p.claude = None;
+            assert!(p.setup_notice(cx).is_none(), "not for Claude");
         });
     }
 

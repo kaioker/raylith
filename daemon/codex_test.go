@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -325,6 +327,61 @@ func TestCodexOptionsMissing(t *testing.T) {
 	a.cfg.CodexBin = "/nonexistent/codex-acp"
 	if _, err := a.handleCodexOptions(nil, nil); err == nil || !strings.Contains(err.Error(), "isn't installed") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+func TestCodexInstaller(t *testing.T) {
+	script := codexInstaller("linux", "arm64", "/h/.local/share/codex-acp", "/h/.local/share/raylith-node")
+	for _, want := range []string{"node-v[0-9.]+-linux-arm64\\.tar\\.gz$", codexPackage, "--ignore-scripts", "dir='/h/.local/share/codex-acp'", "checksum"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("script lacks %q", want)
+		}
+	}
+	if strings.Contains(script, "%!") {
+		t.Errorf("a format verb went wrong:\n%s", script)
+	}
+	// it's a script sh can read
+	path := filepath.Join(t.TempDir(), "install.sh")
+	os.WriteFile(path, []byte(script), 0o644)
+	if out, err := exec.Command("sh", "-n", path).CombinedOutput(); err != nil {
+		t.Fatalf("sh -n: %v\n%s", err, out)
+	}
+}
+
+func TestCodexUnsupported(t *testing.T) {
+	for _, c := range []struct {
+		goos, goarch string
+		ok           bool
+	}{{"darwin", "arm64", true}, {"linux", "amd64", true}, {"windows", "arm64", true}, {"freebsd", "amd64", false}, {"linux", "riscv64", false}} {
+		if got := codexUnsupported(c.goos, c.goarch) == ""; got != c.ok {
+			t.Errorf("%s/%s: supported %v, want %v", c.goos, c.goarch, got, c.ok)
+		}
+	}
+}
+
+func TestCodexStatus(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", "/usr/bin:/bin") // no node, no codex-acp
+	a := NewAgents(&Server{root: t.TempDir()}, AgentConfig{CodexBin: "codex-acp"})
+	st, err := a.codexStatus()
+	if err != nil || st.Installed || !strings.HasPrefix(st.InstallCmd, "sh '") {
+		t.Fatalf("missing: %+v, %v", st, err)
+	}
+	if _, err := os.Stat(strings.Trim(strings.TrimPrefix(st.InstallCmd, "sh "), "'")); err != nil {
+		t.Fatalf("the script isn't there to run: %v", err)
+	}
+	// where the script puts it, with its own Node
+	pkg, node := codexDirs()
+	for _, f := range []string{filepath.Join(pkg, "node_modules", ".bin", "codex-acp"), filepath.Join(node, "bin", "node")} {
+		os.MkdirAll(filepath.Dir(f), 0o755)
+		os.WriteFile(f, []byte("#!/bin/sh\n"), 0o755)
+	}
+	if st, _ := a.codexStatus(); !st.Installed {
+		t.Fatalf("installed: %+v", st)
+	}
+	env := withCodexNode([]string{"PATH=/usr/bin"})
+	if env[0] != "PATH="+filepath.Join(node, "bin")+string(os.PathListSeparator)+"/usr/bin" {
+		t.Fatalf("PATH %q", env[0])
 	}
 }
 

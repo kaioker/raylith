@@ -91,6 +91,7 @@ func NewServer(root, token string, ac AgentConfig) *Server {
 	registerGitHub(s)
 	registerAgent(s)
 	registerClaude(s)
+	registerCodex(s)
 	return s
 }
 

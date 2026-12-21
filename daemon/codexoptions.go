@@ -78,7 +78,7 @@ func (a *Agents) handleCodexOptions(_ *Conn, _ json.RawMessage) (any, error) {
 // askCodex starts Codex just to open a conversation and read what it offers,
 // then closes both.
 func (a *Agents) askCodex() (CodexOptions, error) {
-	bin, err := findClaude(a.cfg.CodexBin)
+	bin, err := a.findCodex()
 	if err != nil {
 		return CodexOptions{}, errors.New(codexMissing)
 	}

@@ -86,7 +86,7 @@ func codexEnv() []string {
 			env = append(env, kv)
 		}
 	}
-	return env
+	return withCodexNode(env)
 }
 
 // startCodex runs Codex for this session and opens its conversation.
@@ -97,7 +97,7 @@ func (s *Session) startCodex() error {
 	if s.codexConn() != nil {
 		return nil
 	}
-	bin, err := findClaude(s.a.cfg.CodexBin)
+	bin, err := s.a.findCodex()
 	if err != nil {
 		return errors.New(codexMissing)
 	}

@@ -46,7 +46,7 @@ You start on a tab with your latest conversation with Claude; files and more con
 
 A new conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** under the message box before the first message, or right-click the tab bar for **New Codex**. raylithd runs [codex-acp](https://github.com/agentclientprotocol/codex-acp) on the host and speaks the [Agent Client Protocol](https://agentclientprotocol.com) to it (`acp.go`, `codex.go`), turning what Codex sends into the same messages Claude's are drawn from (`codexstream.go`). So thinking, text, tools, edits as diffs, permission prompts, the to-do list, context use, Stop, and running on after you disconnect all look and work the same. The mode and model menus list what Codex offers.
 
-- **Install:** codex-acp is a Node package that brings Codex with it (about 390 MB), so the host needs Node. Install it without its scripts and link it onto the PATH (or `~/.local/bin`), or pass `-codex /path/to/codex-acp` to raylithd:
+- **Install:** pick Codex on a host without it and click **Install Codex**: raylithd writes `~/.local/share/raylith/install-codex.sh` and the terminal runs it (`codexinstall.go`). It installs codex-acp, a Node package that brings Codex with it (about 390 MB), and first fetches Node into `~/.local/share/raylith-node` (about 200 MB, checked against nodejs.org's checksums) if the host has no npm. Codex has no build for FreeBSD. By hand, it's this, or pass `-codex /path/to/codex-acp` to raylithd:
   ```sh
   npm install --prefix ~/.local/share/codex-acp --ignore-scripts @agentclientprotocol/codex-acp
   ln -s ~/.local/share/codex-acp/node_modules/.bin/codex-acp ~/.local/bin/codex-acp

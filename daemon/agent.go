@@ -159,7 +159,6 @@ func registerAgent(s *Server) {
 	s.handlers["agent.past"] = a.handlePast
 	s.handlers["agent.resumePast"] = a.handleResumePast
 	s.handlers["agent.rename"] = a.withSession(a.handleRename)
-	s.handlers["codex.options"] = a.handleCodexOptions
 }
 
 // ---- events -------------------------------------------------------------
