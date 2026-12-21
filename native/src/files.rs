@@ -234,7 +234,7 @@ impl FileTree {
     }
 
     /// The visible entries (path, is a folder), in tree order.
-    fn order(&self) -> Vec<(String, bool)> {
+    pub(crate) fn order(&self) -> Vec<(String, bool)> {
         self.rows()
             .into_iter()
             .filter_map(|r| match r.kind {
@@ -476,6 +476,12 @@ impl FileTree {
                 }
             }));
         }
+        menu = menu.item(PopupMenuItem::new(if many { format!("Duplicate {n} Items") } else { "Duplicate".into() }).on_click({
+            let (view, paths) = (view.clone(), paths.clone());
+            move |_, _, cx| {
+                let _ = view.update(cx, |t, cx| t.duplicate(paths.clone(), cx));
+            }
+        }));
         menu.item(PopupMenuItem::new(if many { format!("Delete {n} Items") } else { "Delete".into() }).danger().on_click({
             let view = view.clone();
             move |_, window, cx| {
@@ -582,6 +588,29 @@ impl FileTree {
                 })
             }
         };
+        self._tasks.push(task);
+    }
+
+    /// A copy beside each of `paths` ("name copy.ext"), the last one selected.
+    pub(crate) fn duplicate(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let rpc = self.rpc.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let res = rpc.call("fs.duplicate", json!({ "paths": paths })).await;
+            let _ = this.update(cx, |this, cx| {
+                // what was made before anything failed still shows
+                let made: Vec<String> = match &res {
+                    Ok(v) => serde_json::from_value(v["made"].clone()).unwrap_or_default(),
+                    Err(_) => Vec::new(),
+                };
+                if let Some(last) = made.last() {
+                    this.pending_select = Some(last.clone());
+                    this.refresh(&made, cx);
+                }
+                if let Err(e) = res {
+                    cx.emit(TreeEvent::Error(e));
+                }
+            });
+        });
         self._tasks.push(task);
     }
 

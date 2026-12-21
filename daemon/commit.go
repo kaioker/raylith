@@ -29,6 +29,8 @@ func (s *Server) gitCommitChanges(c *Conn, raw json.RawMessage) (any, error) {
 		Message string   `json:"message"`
 		Paths   []string `json:"paths"`
 		Push    bool     `json:"push"`
+		Name    string   `json:"name"`  // who's committing, for a repository that
+		Email   string   `json:"email"` // doesn't know yet (kept in its config)
 	}](raw)
 	if err != nil {
 		return nil, err
@@ -42,6 +44,13 @@ func (s *Server) gitCommitChanges(c *Conn, raw json.RawMessage) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	if name, email := strings.TrimSpace(p.Name), strings.TrimSpace(p.Email); name != "" || email != "" {
+		if name == "" || !strings.Contains(email, "@") || strings.ContainsAny(name+email, "\n<>") {
+			return nil, errors.New("give a name and an email address for your commits")
+		}
+		s.git("config", "user.name", name)
+		s.git("config", "user.email", email)
+	}
 	if err := s.ensureIdentity(ctx); err != nil {
 		return nil, err
 	}
@@ -113,11 +122,16 @@ func (s *Server) push(ctx context.Context) (string, error) {
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = s.root
-	// never a prompt nobody can answer; gh's own sign-in, where it set git up to use it
+	// never a prompt nobody can answer; gh's and glab's own sign-ins, where
+	// they set git up to use them
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	if bin, err := findClaude(ghBin); err == nil {
-		env = append(env, "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	path := os.Getenv("PATH")
+	for _, name := range []string{ghBin, glabBin} {
+		if bin, err := findClaude(name); err == nil {
+			path = filepath.Dir(bin) + string(os.PathListSeparator) + path
+		}
 	}
+	env = append(env, "PATH="+path)
 	cmd.Env = env
 	hideWindow(cmd)
 	if _, err := runOut(cmd); err != nil {
@@ -132,7 +146,7 @@ func (s *Server) pushRemote() (string, error) {
 	remotes := strings.Fields(string(out))
 	switch {
 	case len(remotes) == 0:
-		return "", errors.New("this repository has no remote to push to: publish it to GitHub first")
+		return "", errors.New("this repository has no remote to push to: publish it or add a remote first")
 	case len(remotes) == 1:
 		return remotes[0], nil
 	}
@@ -144,24 +158,47 @@ func (s *Server) pushRemote() (string, error) {
 	return "", fmt.Errorf("this branch has no upstream, and there's no origin among %s", strings.Join(remotes, ", "))
 }
 
+// hasIdentity says whether git knows who's committing here.
+func (s *Server) hasIdentity() bool {
+	email, _ := s.git("config", "user.email")
+	return strings.TrimSpace(string(email)) != ""
+}
+
 // ensureIdentity makes sure git knows who's committing: with no name and email
-// on the host, the GitHub account's, with its private address.
+// on the host, the signed-in GitHub account's (its private address), else the
+// GitLab one's (its commit address, or its private one).
 func (s *Server) ensureIdentity(ctx context.Context) error {
-	if email, _ := s.git("config", "user.email"); strings.TrimSpace(string(email)) != "" {
+	if s.hasIdentity() {
 		return nil
 	}
-	bin, err := findClaude(ghBin)
-	if err != nil {
-		return errors.New("git has no name and email on this host: set them with git config --global user.name and user.email, or install the GitHub CLI")
+	if bin, err := findClaude(ghBin); err == nil {
+		out, err := runOut(s.gh(ctx, bin, "api", "user", "--jq", `.login + " " + (.id|tostring)`))
+		if f := strings.Fields(string(out)); err == nil && len(f) == 2 {
+			s.git("config", "user.name", f[0])
+			s.git("config", "user.email", f[1]+"+"+f[0]+"@users.noreply.github.com")
+			return nil
+		}
 	}
-	out, err := runOut(s.gh(ctx, bin, "api", "user", "--jq", `.login + " " + (.id|tostring)`))
-	f := strings.Fields(string(out))
-	if err != nil || len(f) != 2 {
-		return fmt.Errorf("git has no name and email on this host, and GitHub didn't say who you are: %v", err)
+	if bin, err := findClaude(glabBin); err == nil {
+		host := gitlabHost()
+		if h, _ := remoteParts(string(must(s.git("remote", "get-url", "origin")))); h != "" && forgeOf(h) == "gitlab" {
+			host = h
+		}
+		if u, err := s.glabWho(ctx, bin, host); err == nil {
+			email := u.CommitEmail
+			if email == "" {
+				email = fmt.Sprintf("%d-%s@users.noreply.%s", u.ID, u.Username, host)
+			}
+			name := u.Name
+			if name == "" {
+				name = u.Username
+			}
+			s.git("config", "user.name", name)
+			s.git("config", "user.email", email)
+			return nil
+		}
 	}
-	s.git("config", "user.name", f[0])
-	s.git("config", "user.email", f[1]+"+"+f[0]+"@users.noreply.github.com")
-	return nil
+	return errors.New("git doesn't know who you are on this host: fill in a name and email for your commits")
 }
 
 // runOut runs cmd for its output; an error says what it printed to stderr.

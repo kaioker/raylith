@@ -114,3 +114,37 @@ fn commit_takes_the_ticked_files() {
     assert_eq!(git(&["show", "--name-only", "--format=", "HEAD"]), "README.md");
     assert_eq!(git(&["status", "--porcelain"]), "?? new.txt", "the unticked file stays a change");
 }
+
+#[test]
+#[ignore]
+fn no_remote_offers_three_ways_and_adds_one() {
+    let (d, panel, _asked, cx) = open("ui-remote");
+    let repo = d.repo().expect("local").to_path_buf();
+    let shared = repo.with_extension("shared.git");
+    let _ = std::fs::remove_dir_all(&shared);
+    panel.update(cx, |p, cx| {
+        p.refresh_changes(cx);
+        p.refresh_github(cx);
+    });
+    assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.gh.is_some() && p.count() == 2)), "never loaded");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("git-offer").is_some(), "no card offering GitHub, GitLab or a remote");
+    panel.update_in(cx, |p, window, cx| {
+        p.start_publish(super::Target::Remote, window, cx);
+        p.remote_url.update(cx, |i, cx| i.set_value(shared.to_string_lossy().to_string(), window, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("remote-form").is_some(), "the remote box didn't open");
+    panel.update(cx, |p, cx| p.add_remote(cx));
+    assert!(
+        settle(cx, |cx| panel.read_with(cx, |p, _| p.gh.as_ref().is_some_and(|s| s.forge == "other") && !p.gh_open)),
+        "the remote wasn't added: {:?}",
+        panel.read_with(cx, |p, _| p.gh_error.clone())
+    );
+    assert!(shared.join("HEAD").exists(), "no repository made at {}", shared.display());
+    // Commit & Push is offered now, and the card says where pushes go
+    assert!(settle(cx, |cx| panel.read_with(cx, |p, _| matches!(&p.status, Some(Ok(s)) if s.remote))), "status has no remote");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("git-offer").is_none());
+    let _ = std::fs::remove_dir_all(&shared);
+}

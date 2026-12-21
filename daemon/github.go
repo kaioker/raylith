@@ -29,6 +29,7 @@ func registerGitHub(s *Server) {
 	s.handlers["git.github"] = s.gitGitHub
 	s.handlers["git.preview"] = s.gitPreview
 	s.handlers["git.publish"] = s.gitPublish
+	registerForge(s)
 }
 
 type ghCLI struct {
@@ -44,10 +45,14 @@ type ghState struct {
 	Top        string `json:"top,omitempty"` // set when the folder is inside a bigger repository
 	HasCommits bool   `json:"hasCommits"`
 	Remote     string `json:"remote,omitempty"` // origin's URL
-	Slug       string `json:"slug,omitempty"`   // owner/name when origin is on GitHub
-	URL        string `json:"url,omitempty"`
-	Name       string `json:"name"` // a suggested repository name
+	Forge      string `json:"forge,omitempty"`  // where origin is: github, gitlab or other
+	Host       string `json:"host,omitempty"`   // origin's server
+	Slug       string `json:"slug,omitempty"`   // owner/name (GitLab: group/…/name) on GitHub or GitLab
+	URL        string `json:"url,omitempty"`    // its page there
+	Name       string `json:"name"`             // a suggested repository name
 	Gh         ghCLI  `json:"gh"`
+	GitLabHost string `json:"gitlabHost,omitempty"` // where a GitLab project goes, or is
+	Glab       ghCLI  `json:"glab"`
 }
 
 var ghRemote = regexp.MustCompile(`github\.com[:/]+([\w.-]+)/([\w.-]+?)(?:\.git)?/?$`)
@@ -134,10 +139,27 @@ func (s *Server) ghStatus() ghCLI {
 }
 
 func (s *Server) gitGitHub(c *Conn, _ json.RawMessage) (any, error) {
-	st := ghState{Name: repoName(s.root), Gh: s.ghStatus()}
+	st := s.repoState()
+	// what each forge's CLI says, for the ones that matter here: both while
+	// there's nowhere to publish yet, else the remote's own
+	if st.Forge == "" || st.Forge == "github" {
+		st.Gh = s.ghStatus()
+	}
+	if st.Forge == "" || st.Forge == "gitlab" {
+		if st.GitLabHost == "" {
+			st.GitLabHost = gitlabHost()
+		}
+		st.Glab = s.glabStatus(st.GitLabHost)
+	}
+	return st, nil
+}
+
+// repoState is where the folder stands as a repository, and where its remote is.
+func (s *Server) repoState() ghState {
+	st := ghState{Name: repoName(s.root)}
 	top, err := s.git("rev-parse", "--show-toplevel")
 	if err != nil {
-		return st, nil // not a repository
+		return st // not a repository
 	}
 	st.Repo = true
 	if t := strings.TrimSpace(string(top)); !samePath(t, s.root) {
@@ -145,15 +167,31 @@ func (s *Server) gitGitHub(c *Conn, _ json.RawMessage) (any, error) {
 	}
 	_, err = s.git("rev-parse", "--verify", "--quiet", "HEAD")
 	st.HasCommits = err == nil
-	if r, err := s.git("remote", "get-url", "origin"); err == nil {
-		st.Remote = strings.TrimSpace(string(r))
-		if m := ghRemote.FindStringSubmatch(st.Remote); m != nil {
-			st.Slug = m[1] + "/" + m[2]
-			st.URL = "https://github.com/" + st.Slug
+	r, err := s.git("remote", "get-url", "origin")
+	if err != nil {
+		// no origin: the only remote, if there's just one
+		if names := strings.Fields(string(must(s.git("remote")))); len(names) == 1 {
+			r, err = s.git("remote", "get-url", names[0])
 		}
 	}
-	return st, nil
+	if err == nil {
+		st.Remote = strings.TrimSpace(string(r))
+		host, path := remoteParts(st.Remote)
+		st.Host, st.Forge = host, "other"
+		if m := ghRemote.FindStringSubmatch(st.Remote); m != nil {
+			st.Forge = "github"
+			st.Slug = m[1] + "/" + m[2]
+			st.URL = "https://github.com/" + st.Slug
+		} else if host != "" && path != "" && forgeOf(host) == "gitlab" {
+			st.Forge, st.Slug, st.GitLabHost = "gitlab", path, host
+			st.URL = "https://" + host + "/" + path
+		}
+	}
+	return st
 }
+
+// must drops an error, for a command whose empty answer will do.
+func must(b []byte, _ error) []byte { return b }
 
 func samePath(a, b string) bool {
 	ra, e1 := filepath.EvalSymlinks(a)
@@ -290,7 +328,7 @@ func (s *Server) leaveOut(paths []string) error {
 	if len(old) > 0 {
 		b.WriteByte('\n')
 	}
-	b.WriteString("# left out when publishing to GitHub\n")
+	b.WriteString("# left out when publishing\n")
 	for _, p := range paths {
 		if _, err := s.resolve(strings.TrimSuffix(p, "/")); err != nil {
 			return err
@@ -313,6 +351,7 @@ type publishReq struct {
 	Description string   `json:"description"`
 	Exclude     []string `json:"exclude"`
 	Branch      string   `json:"branch"` // the first branch of a new repository; "" is main
+	Forge       string   `json:"forge"`  // github (the default) or gitlab
 }
 
 var validBranch = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,100}$`)
@@ -327,8 +366,9 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 	if !validRepo.MatchString(req.Name) || req.Name == "." || req.Name == ".." {
 		return nil, errors.New("use letters, numbers, dots, dashes and underscores for the name")
 	}
+	gitlab := req.Forge == "gitlab"
 	bin, err := findClaude(ghBin)
-	if err != nil {
+	if err != nil && !gitlab {
 		return nil, errors.New("the GitHub CLI (gh) isn't installed on this host")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -342,25 +382,16 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("this folder is part of the repository at %s: open that folder to publish it", state.Top)
 	case state.Remote != "":
 		return nil, fmt.Errorf("this repository already has a remote (%s)", state.Remote)
-	case !state.Gh.LoggedIn:
+	case gitlab && !state.Glab.LoggedIn:
+		return nil, fmt.Errorf("sign in to GitLab (%s) first", state.GitLabHost)
+	case !gitlab && !state.Gh.LoggedIn:
 		return nil, errors.New("log in to GitHub first")
 	}
 
 	// 1. a repository with a first commit
 	if !state.Repo {
-		branch := strings.TrimSpace(req.Branch)
-		if branch == "" {
-			branch = "main"
-		}
-		if !validBranch.MatchString(branch) || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
-			return nil, fmt.Errorf("%q can't be a branch name", branch)
-		}
-		if _, err := s.git("init", "--quiet", "-b", branch); err != nil {
-			// git before 2.28 has no -b
-			if _, err := s.git("init", "--quiet"); err != nil {
-				return nil, err
-			}
-			s.git("symbolic-ref", "HEAD", "refs/heads/"+branch)
+		if err := s.initRepo(req.Branch); err != nil {
+			return nil, err
 		}
 	}
 	if !state.HasCommits {
@@ -378,7 +409,15 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 		}
 	}
 
-	// 2. the GitHub repository, pushed
+	// 2. the GitHub repository or GitLab project, pushed
+	if gitlab {
+		if err := s.publishGitLab(ctx, req, state.GitLabHost); err != nil {
+			return nil, err
+		}
+		s.Broadcast("fs.changed", map[string]any{"paths": []string{".gitignore"}})
+		res, _ := s.gitGitHub(c, nil)
+		return res, nil
+	}
 	vis := "--private"
 	if !req.Private {
 		vis = "--public"

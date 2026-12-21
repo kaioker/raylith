@@ -1,6 +1,6 @@
 //! The settings sheet: Raylith's page, for every connection; this server's, which
 //! goes first where it says something (settings.rs has the rules); and this
-//! project's GitHub. Each is a tab standing up from the sheet. Opens over the
+//! project's git (GitHub, GitLab or a server of its own). Each is a tab standing up from the sheet. Opens over the
 //! window from the gear in the top bar, or ⌘, (Ctrl+,).
 
 use super::*;
@@ -206,7 +206,7 @@ impl Workspace {
     /// The pages' tabs, standing up from the sheet: Raylith, this server, GitHub.
     fn page_tabs(&self, page: Page, cx: &mut Context<Self>) -> Div {
         let colors = motion::TabColors { pane: hex(theme::CARD), near: hex(theme::SIDEBAR), far: hex(theme::CHROME) };
-        let pages = [("settings-raylith", "Raylith".to_string(), Page::Raylith), ("settings-here", self.place(), Page::Here), ("settings-github", "GitHub".to_string(), Page::Github)];
+        let pages = [("settings-raylith", "Raylith".to_string(), Page::Raylith), ("settings-here", self.place(), Page::Here), ("settings-github", "Git".to_string(), Page::Github)];
         let front = pages.iter().position(|(_, _, p)| *p == page).unwrap_or(0);
         // the page showing stands on top of the others, as the editor's tab in front does
         let mut stack = motion::Stack::new("settings-stack", front);
@@ -281,12 +281,12 @@ impl Workspace {
             .child(div().text_xs().font_family(theme::mono(cx)).text_color(hex(theme::CHROME)).child(value))
     }
 
-    /// Publish to GitHub's starting points, on Raylith's page.
+    /// Publish's starting points (GitHub and GitLab), on Raylith's page.
     fn github_rows(&self, s: &Settings) -> Vec<Row> {
         let visibility = Row {
             id: "set-gh-public",
             name: "New repositories",
-            hint: "What Publish to GitHub starts with. You can still change it in the form.",
+            hint: "What Publish to GitHub or GitLab starts with. You can still change it in the form.",
             choices: vec![(Some("private".into()), "Private".into()), (Some("public".into()), "Public".into())],
             now: Some(if s.github.public { "public" } else { "private" }.into()),
             swatches: false,
@@ -300,7 +300,7 @@ impl Workspace {
         let branch = Row {
             id: "set-gh-branch",
             name: "First branch",
-            hint: "For a folder that isn't a git repository yet.",
+            hint: "For a folder that isn't a git repository yet, when it's published or given a remote.",
             choices: branches,
             now: Some(now),
             swatches: false,
@@ -319,7 +319,7 @@ impl Workspace {
         };
         let mut rows = v_flex().id("settings-rows").flex_1().min_h_0().overflow_y_scroll();
         if page == Page::Github {
-            rows = rows.child(Self::heading("This project")).child(self.git.update(cx, |g, cx| g.github_page(cx)));
+            rows = rows.child(Self::heading("This project")).child(self.git.update(cx, |g, cx| g.repo_page(cx)));
         } else {
             let (claude, codex) = if page == Page::Here { self.agent.pane.read(cx).agents_here() } else { (None, None) };
             // a server that hasn't got an agent has no use for its rows
@@ -339,7 +339,7 @@ impl Workspace {
                 .child(Self::heading("Colors"))
                 .child(Self::row(color, cx));
             if page == Page::Raylith {
-                rows = rows.child(Self::heading("GitHub")).children(self.github_rows(&s).into_iter().map(|r| Self::row(r, cx)));
+                rows = rows.child(Self::heading("Publishing")).children(self.github_rows(&s).into_iter().map(|r| Self::row(r, cx)));
             }
             rows = rows.child(Self::heading("Version")).child(self.version_row(page, cx));
         }

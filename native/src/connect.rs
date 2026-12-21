@@ -79,6 +79,9 @@ pub struct ConnectView {
     status: SharedString,
     error: SharedString,
     busy: bool,
+    /// The connect in progress, for Close: its number, session and host.
+    running: Option<(u64, Arc<Session>, String)>,
+    attempts: u64,
     prompt: Option<(askpass::Prompt, Entity<InputState>)>,
     suggestions: Vec<String>,
     suggest_base: String,
@@ -139,6 +142,8 @@ impl ConnectView {
             status: "".into(),
             error: "".into(),
             busy: false,
+            running: None,
+            attempts: 0,
             prompt: None,
             suggestions: Vec::new(),
             suggest_base: String::new(),
@@ -335,6 +340,9 @@ impl ConnectView {
         let (ptx, prx) = smol::channel::unbounded::<String>();
         self._tasks.push(self.show_progress(prx, cx));
         let session = Arc::new(Session::default());
+        self.attempts += 1;
+        let id = self.attempts;
+        self.running = Some((id, session.clone(), attempt.host.clone()));
         let (mode, host, folder) = (attempt.mode.clone(), attempt.host.clone(), attempt.folder.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
             let s = session.clone();
@@ -352,7 +360,7 @@ impl ConnectView {
                 Ok(t) => Rpc::connect(&t.url, &t.token).await.map(|rpc| (t, rpc)),
                 Err(e) => Err(e),
             };
-            let failed = this.update_in(cx, |this, window, cx| this.finish_connect(result, attempt, session.clone(), window, cx));
+            let failed = this.update_in(cx, |this, window, cx| this.finish_connect(id, result, attempt, session.clone(), window, cx));
             if failed.is_err() {
                 session.close(); // the window closed while connecting
             }
@@ -376,7 +384,16 @@ impl ConnectView {
     }
 
     /// Connected: remember the folder and hand over to the workspace. Or say why not.
-    fn finish_connect(&mut self, result: Result<(raylith_connect::Target, Rpc), String>, attempt: Attempt, session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_connect(&mut self, id: u64, result: Result<(raylith_connect::Target, Rpc), String>, attempt: Attempt, session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        // closed: the form has moved on, whatever this attempt came back with
+        if self.running.as_ref().is_none_or(|(r, ..)| *r != id) || session.stopping() {
+            session.close();
+            if self.running.as_ref().is_some_and(|(r, ..)| *r == id) {
+                self.stopped(cx);
+            }
+            return;
+        }
+        self.running = None;
         self.busy = false;
         let (target, rpc) = match result {
             Ok(ok) => ok,
@@ -413,6 +430,36 @@ impl ConnectView {
             }
             (p, input)
         });
+        cx.notify();
+    }
+
+    /// Close, on the prompt or beside Connect: cancels the prompt (ssh stops
+    /// itself) and stops the connect (its ssh is killed). If it still hasn't
+    /// come back a moment later, the form lets it go and is ready again.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.answer(false, cx);
+        let Some((id, session, host)) = self.running.clone() else { return };
+        session.stop();
+        askpass::cancel_host(&host);
+        self.status = "Stopping…".into();
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.running.as_ref().is_some_and(|(r, ..)| *r == id) {
+                    this.stopped(cx);
+                }
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// The connect is over, by Close: the form is ready for another.
+    fn stopped(&mut self, cx: &mut Context<Self>) {
+        self.running = None;
+        self.busy = false;
+        self.error = "".into();
+        self.status = "Stopped.".into();
         cx.notify();
     }
 
@@ -576,7 +623,7 @@ impl ConnectView {
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("prompt-cancel").label("Cancel").small().on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))))
+                        .child(Button::new("prompt-close").label("Close").small().on_click(cx.listener(|this, _, _, cx| this.close(cx))))
                         .when(!touch, |d| {
                             d.child(
                                 Button::new("prompt-ok")
@@ -765,7 +812,7 @@ impl ConnectView {
     fn form(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder_open = self.suggesting && self.folder.focus_handle(cx).is_focused(window);
         let hint = |t: &'static str| div().text_xs().text_color(hex(theme::SIDEBAR)).mb_3().child(t);
-        let connect = Button::new("connect").primary().label("Connect").loading(self.busy).disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)));
+        let connect = Button::new("connect").primary().w_full().label("Connect").loading(self.busy).disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)));
         v_flex()
             .flex_1()
             .min_w_0()
@@ -777,7 +824,10 @@ impl ConnectView {
             .child(Input::new(&self.folder).font_family(cx.theme().mono_font_family.clone()))
             .when(folder_open, |d| d.child(self.suggestion_list(cx)))
             .child(hint("Type to browse folders on the host"))
-            .child(connect)
+            // Close sits on the prompt while one is up, beside Connect otherwise
+            .child(h_flex().gap_2().child(div().flex_1().child(connect)).when(self.busy && self.prompt.is_none(), |d| {
+                d.child(Button::new("connect-close").label("Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+            }))
             .when(!self.status.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(self.status.clone())))
             .children(self.prompt_panel(cx))
             .when(!self.error.is_empty(), |d| d.child(div().id("connect-error").max_h(px(180.)).overflow_y_scroll().text_sm().text_color(hex(theme::DANGER)).child(self.error.clone())))

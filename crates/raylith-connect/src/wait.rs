@@ -10,15 +10,41 @@
 //! The second waits for the first, then rides on its connection.
 
 use crate::askpass;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// What a connect that was told to stop (Close) fails with.
+pub const STOPPED: &str = "Stopped";
+
+thread_local! {
+    static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with `stop` watched by every ssh it runs on this thread: once
+/// it's set, the ssh running is killed and the step fails with STOPPED.
+pub fn stoppable<T>(stop: &Arc<AtomicBool>, f: impl FnOnce() -> T) -> T {
+    let before = STOP.with(|s| s.replace(Some(stop.clone())));
+    let out = f();
+    STOP.with(|s| *s.borrow_mut() = before);
+    out
+}
+
+/// Whether this thread's connect was told to stop.
+pub fn stopped() -> bool {
+    STOP.with(|s| s.borrow().as_ref().is_some_and(|f| f.load(Ordering::Relaxed)))
+}
+
 /// Runs `cmd` (stdout and stderr captured, `input` on stdin), giving up after
 /// `limit` of ssh's own time. Err says what happened, with ssh's last words.
 pub fn output(mut cmd: Command, input: Option<Vec<u8>>, limit: Duration) -> Result<Output, String> {
+    if stopped() {
+        return Err(STOPPED.into());
+    }
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("could not run ssh: {e}"))?;
     if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
@@ -56,6 +82,11 @@ pub fn output(mut cmd: Command, input: Option<Vec<u8>>, limit: Duration) -> Resu
             used += now - last;
         }
         last = now;
+        if stopped() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(STOPPED.into());
+        }
         if used > limit {
             let _ = child.kill();
             let _ = child.wait();
@@ -96,6 +127,25 @@ mod tests {
         let e = output(cmd, None, Duration::from_millis(400)).unwrap_err();
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         assert_eq!(e, "ssh stopped answering (connecting)");
+    }
+
+    #[test]
+    fn stops_when_told() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            s.store(true, Ordering::Relaxed);
+        });
+        let start = Instant::now();
+        let e = stoppable(&stop, || {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "sleep 30"]);
+            output(cmd, None, Duration::from_secs(60)).unwrap_err()
+        });
+        assert_eq!(e, STOPPED);
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        assert!(!stopped(), "the flag outlived the connect");
     }
 
     #[test]

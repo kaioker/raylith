@@ -68,3 +68,25 @@ fn a_host_brings_its_home_and_a_folder_its_own() {
     view.update_in(cx, |v, window, cx| v.pick(Mode::Local, "", window, cx));
     assert_eq!(folder(&view, cx), "~");
 }
+
+#[test]
+#[ignore]
+fn close_stops_a_connect_and_frees_the_form() {
+    let (view, cx) = open();
+    let dir = std::env::temp_dir().join(format!("raylith-ui-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let attempt = super::Attempt { mode: Mode::Local, host: String::new(), folder: dir.to_string_lossy().into(), open_file: None, remember: false };
+    view.update_in(cx, |v, window, cx| {
+        v.run_connect(attempt, window, cx);
+        assert!(v.busy && v.running.is_some());
+        v.close(cx); // at once: whatever the attempt comes back with, it's over
+    });
+    assert!(cx.debug_bounds("connect-close").is_none() || view.read_with(cx, |v, _| v.busy), "Close shown while idle");
+    assert!(settle(cx, |cx| view.read_with(cx, |v, _| !v.busy)), "the form never came back");
+    view.read_with(cx, |v, _| {
+        assert!(v.running.is_none());
+        assert_eq!(v.status.as_ref(), "Stopped.");
+        assert!(v.error.is_empty(), "{}", v.error);
+        assert!(v.on_connected.is_some(), "it connected anyway");
+    });
+}

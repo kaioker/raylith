@@ -26,6 +26,7 @@ func registerFileOps(s *Server) {
 	s.handlers["fs.mkdir"] = s.fsMkdir
 	s.handlers["fs.create"] = s.fsCreate
 	s.handlers["fs.trash"] = s.fsTrash
+	registerDuplicate(s)
 }
 
 type statInfo struct {

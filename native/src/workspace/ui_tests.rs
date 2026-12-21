@@ -780,3 +780,15 @@ fn leaving_follows_the_settings() {
     cx.update(|_, cx| settings::update(cx, |s| s.set(None, Pick::OnClose, Some(settings::STOP.into()))));
     assert!(ws.update_in(cx, |w, window, cx| w.may_close(window, cx)), "held the window with nothing to stop");
 }
+
+#[test]
+#[ignore]
+fn duplicate_makes_a_copy_beside_it_and_selects_it() {
+    let (d, ws, cx) = open("ui-duplicate");
+    let repo = d.repo().expect("local").to_path_buf();
+    let tree = ws.read_with(cx, |w, _| w.tree.clone());
+    assert!(settle(cx, |cx| tree.read_with(cx, |t, _| t.order().iter().any(|(p, _)| p == "a.txt"))), "the tree never loaded");
+    tree.update(cx, |t, cx| t.duplicate(vec!["a.txt".into()], cx));
+    assert!(settle(cx, |cx| tree.read_with(cx, |t, _| t.selection() == vec!["a copy.txt".to_string()])), "the copy isn't selected: {:?}", tree.read_with(cx, |t, _| t.selection()));
+    assert_eq!(std::fs::read_to_string(repo.join("a copy.txt")).ok().as_deref(), Some("a\n"));
+}

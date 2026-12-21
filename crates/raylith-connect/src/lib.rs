@@ -21,8 +21,9 @@ use std::time::Duration;
 
 /// What keeps the current connection's tunnel open: a child (local raylithd,
 /// or a dedicated ssh -L on Windows) or a forward on the shared ssh master.
+/// The third field is set by `stop`: what the connect is told by Close.
 #[derive(Default)]
-pub struct Session(Mutex<Option<Child>>, Mutex<Option<MuxForward>>);
+pub struct Session(Mutex<Option<Child>>, Mutex<Option<MuxForward>>, Arc<std::sync::atomic::AtomicBool>);
 
 #[cfg_attr(not(unix), allow(dead_code))] // Windows has no shared master
 struct MuxForward {
@@ -51,6 +52,17 @@ impl Sessions {
 }
 
 impl Session {
+    /// Stops a connect in progress: the ssh it is running is killed (see
+    /// wait::stoppable) and it fails with wait::STOPPED.
+    pub fn stop(&self) {
+        self.2.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether `stop` was called.
+    pub fn stopping(&self) -> bool {
+        self.2.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Closes whatever the previous connection left open.
     pub fn close(&self) {
         if let Some(mut c) = self.0.lock().unwrap().take() {
@@ -136,9 +148,14 @@ fn spawn_and_wait(mut cmd: Command, session: &Session) -> Result<Ready, String> 
         }
     });
 
-    let result = match rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(r) => r,
-        Err(_) => Err("timed out waiting for raylithd".into()),
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let result = loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(r) => break r,
+            Err(mpsc::RecvTimeoutError::Timeout) if wait::stopped() => break Err(wait::STOPPED.into()),
+            Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {}
+            Err(_) => break Err("timed out waiting for raylithd".into()),
+        }
     };
     match result {
         Ok(ready) => {
@@ -188,6 +205,10 @@ pub fn remote_quote(s: &str) -> String {
 /// Blocks (an upload can take a while): call it off the UI thread.
 /// `remote_dir` holds the bundled raylithd builds; `progress` gets each step.
 pub fn connect_ssh(session: &Session, remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &str) -> Result<Target, String> {
+    wait::stoppable(&session.2, || ssh_steps(session, remote_dir, progress, host, root))
+}
+
+fn ssh_steps(session: &Session, remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &str) -> Result<Target, String> {
     let (host, root) = (host.trim(), root.trim());
     if host.is_empty() {
         return Err("enter a host".into());
@@ -195,7 +216,9 @@ pub fn connect_ssh(session: &Session, remote_dir: &Path, progress: &dyn Fn(Strin
     let root = if root.is_empty() { "~" } else { root };
     let cancels = askpass::CANCELS.load(std::sync::atomic::Ordering::Relaxed);
     let cancelled = |e: String| {
-        if askpass::CANCELS.load(std::sync::atomic::Ordering::Relaxed) != cancels { "Cancelled".to_string() } else { e }
+        if wait::stopped() {
+            wait::STOPPED.to_string()
+        } else if askpass::CANCELS.load(std::sync::atomic::Ordering::Relaxed) != cancels { "Cancelled".to_string() } else { e }
     };
     // raylithd runs detached, so the tunnel only forwards a port: closing the
     // window or losing the network drops the tunnel, not the daemon or a turn.
@@ -233,6 +256,10 @@ fn forward(host: &str, remote_addr: &str, session: &Session) -> Result<u16, Stri
     *session.1.lock().unwrap() = Some(MuxForward { host: host.to_string(), spec });
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], local).into(), Duration::from_millis(200)).is_err() {
+        if wait::stopped() {
+            session.close();
+            return Err(wait::STOPPED.into());
+        }
         if std::time::Instant::now() > deadline {
             session.close();
             return Err(format!("timed out opening the ssh tunnel to {host}"));
@@ -310,6 +337,10 @@ pub fn local_daemon() -> PathBuf {
 
 /// Starts raylithd on this computer for `root` (it exits when the app does).
 pub fn connect_local(session: &Session, daemon: &Path, root: &str) -> Result<Target, String> {
+    wait::stoppable(&session.2, || local_steps(session, daemon, root))
+}
+
+fn local_steps(session: &Session, daemon: &Path, root: &str) -> Result<Target, String> {
     let root = root.trim();
     let mut root = if root.is_empty() { "~".to_string() } else { root.to_string() };
     if let Some(rest) = root.strip_prefix('~') {

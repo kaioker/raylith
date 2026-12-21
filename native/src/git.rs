@@ -46,6 +46,13 @@ struct Status {
     /// it has somewhere to push to
     #[serde(default)]
     remote: bool,
+    /// git knows who's committing (an older raylithd doesn't say: assume so)
+    #[serde(default = "yes")]
+    identity: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What a commit made: its id, and where it went, or why it didn't.
@@ -66,6 +73,8 @@ struct CommitForm {
     skip: HashSet<String>,
     busy: bool,
     error: String,
+    /// name and email, when git doesn't know who's committing here
+    who: Option<(Entity<InputState>, Entity<InputState>)>,
     /// redraws as you type: the buttons wait for a message
     _typing: Subscription,
 }
@@ -132,10 +141,53 @@ struct GhState {
     top: String,
     has_commits: bool,
     remote: String,
+    /// where the remote is: github, gitlab or other ("" with none)
+    forge: String,
+    host: String,
     slug: String,
     url: String,
     name: String,
     gh: GhCli,
+    /// the GitLab server a project goes to, or is on
+    gitlab_host: String,
+    glab: GhCli,
+}
+
+impl GhState {
+    fn cli(&self, t: Target) -> &GhCli {
+        if t == Target::GitLab { &self.glab } else { &self.gh }
+    }
+}
+
+/// Where a project without a remote can go: a new GitHub repository, a new
+/// GitLab project, or a remote of your own.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(crate) enum Target {
+    #[default]
+    GitHub,
+    GitLab,
+    Remote,
+}
+
+impl Target {
+    fn site(self) -> &'static str {
+        match self {
+            Target::GitLab => "GitLab",
+            _ => "GitHub",
+        }
+    }
+    fn tool(self) -> &'static str {
+        if self == Target::GitLab { "glab" } else { "gh" }
+    }
+    fn install_page(self) -> &'static str {
+        if self == Target::GitLab { "https://gitlab.com/gitlab-org/cli#installation" } else { "https://github.com/cli/cli#installation" }
+    }
+    fn installed(self) -> fn(&GhState) -> bool {
+        if self == Target::GitLab { |x| x.glab.installed } else { |x| x.gh.installed }
+    }
+    fn signed_in(self) -> fn(&GhState) -> bool {
+        if self == Target::GitLab { |x| x.glab.logged_in } else { |x| x.gh.logged_in }
+    }
 }
 
 #[derive(Deserialize, Clone)]
@@ -415,6 +467,12 @@ pub struct GitPanel {
     desc: Entity<InputState>,
     private: bool,
     gh_watch: Option<Task<()>>,
+    /// which publish steps are open (with gh_open)
+    target: Target,
+    remote_url: Entity<InputState>,
+    remote_create: bool,
+    /// redraws the remote box as you type: Add waits for an address
+    _remote_typing: Subscription,
     commit: Option<CommitForm>,
     /// what the last commit or push did, until the next
     commit_note: Option<String>,
@@ -428,6 +486,8 @@ impl GitPanel {
     pub fn new(rpc: Rpc, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx));
         let desc = cx.new(|cx| InputState::new(window, cx).placeholder("Description (optional)"));
+        let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…, user@host:path or /srv/git/app.git"));
+        let typing = cx.subscribe(&remote_url, |_, _, _: &InputEvent, cx| cx.notify());
         let mut this = Self {
             rpc,
             status: None,
@@ -447,6 +507,10 @@ impl GitPanel {
             desc,
             private: !crate::settings::get(cx).github.public,
             gh_watch: None,
+            target: Target::GitHub,
+            remote_url,
+            remote_create: true,
+            _remote_typing: typing,
             commit: None,
             commit_note: None,
             scroll: ScrollHandle::new(),
@@ -611,10 +675,17 @@ impl GitPanel {
         cx.notify();
     }
 
-    fn start_publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the steps for `target`: publishing there, or adding a remote.
+    pub(crate) fn start_publish(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.gh_open = true;
+        self.target = target;
         self.gh_error.clear();
         let Some(s) = self.gh.clone() else { return };
+        if target == Target::Remote {
+            self.remote_url.read(cx).focus_handle(cx).focus(window, cx);
+            cx.notify();
+            return;
+        }
         if self.name.read(cx).value().is_empty() {
             self.name.update(cx, |i, cx| i.set_value(s.name.clone(), window, cx));
         }
@@ -655,6 +726,7 @@ impl GitPanel {
             "description": self.desc.read(cx).value().to_string(),
             "exclude": self.exclude.iter().collect::<Vec<_>>(),
             "branch": crate::settings::get(cx).github.branch(),
+            "forge": if self.target == Target::GitLab { "gitlab" } else { "github" },
         });
         let rpc = self.rpc.clone();
         self.spawn(
@@ -679,90 +751,155 @@ impl GitPanel {
         );
     }
 
-    /// The GitHub card: a link when the repository is on GitHub, else the steps to publish it.
-    fn github_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let s = self.gh.as_ref()?;
-        // nothing to offer inside a bigger repository or one with another remote
-        if !s.top.is_empty() || (!s.remote.is_empty() && s.slug.is_empty()) {
-            return None;
+    /// Add a remote: origin, at the address typed (made a repository first if
+    /// need be). A folder on this host can be made an empty repository.
+    fn add_remote(&mut self, cx: &mut Context<Self>) {
+        let url = self.remote_url.read(cx).value().trim().to_string();
+        if self.gh_busy || url.is_empty() {
+            return;
         }
-        let card = if !s.slug.is_empty() {
-            gh_link(s)
-        } else if !self.gh_open {
-            self.gh_offer(s, cx)
-        } else if !s.gh.installed {
-            self.gh_needs_cli(s, cx)
-        } else if !s.gh.logged_in {
-            self.gh_needs_login(s, cx)
-        } else {
-            self.gh_form(s, cx)
-        };
-        Some(card)
+        self.gh_busy = true;
+        self.gh_error.clear();
+        cx.notify();
+        let params = json!({ "url": url, "create": self.remote_create && local_path(&url), "branch": crate::settings::get(cx).github.branch() });
+        let rpc = self.rpc.clone();
+        self.spawn(
+            async move |this, cx| {
+                let res = rpc.get::<GhState>("git.addRemote", params).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.gh_busy = false;
+                    match res {
+                        Ok(s) => {
+                            this.gh = Some(s);
+                            this.gh_open = false;
+                            cx.emit(GitEvent::Published);
+                            this.refresh_changes(cx);
+                            this.refresh_history(cx);
+                        }
+                        Err(e) => this.gh_error = e,
+                    }
+                    cx.notify();
+                });
+            },
+            cx,
+        );
     }
 
-    /// The settings' GitHub page for this project: what's set up and the next step
-    /// when it isn't on GitHub, its repository's details when it is.
-    pub fn github_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Above the changes: where the repository lives (GitHub, GitLab or a
+    /// server of its own), or, with no remote, the ways to give it one.
+    fn repo_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.gh.as_ref()?;
+        // inside a bigger repository: that one's business
+        if !s.top.is_empty() {
+            return None;
+        }
+        Some(if !s.slug.is_empty() {
+            remote_link(s)
+        } else if !s.remote.is_empty() {
+            remote_row(s)
+        } else if !self.gh_open {
+            self.offer(s, cx)
+        } else if self.target == Target::Remote {
+            self.remote_form(cx)
+        } else if !s.cli(self.target).installed {
+            self.needs_cli(s, cx)
+        } else if !s.cli(self.target).logged_in {
+            self.needs_login(s, cx)
+        } else {
+            self.publish_form(s, cx)
+        })
+    }
+
+    /// Settings' Git page for this project: where it lives and who you are
+    /// there, with links; with no remote, the ways to give it one.
+    pub fn repo_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let row = |name: &'static str, value: AnyElement| {
             h_flex().gap_4().py_2().justify_between().child(div().flex_none().text_sm().font_weight(FontWeight::SEMIBOLD).child(name)).child(h_flex().min_w_0().justify_end().child(value))
         };
         let text = |t: String| div().min_w_0().truncate().text_sm().child(t).into_any_element();
+        let mono = |t: String| div().min_w_0().truncate().text_xs().font_family(theme::mono(cx)).child(t).into_any_element();
         let dim = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
         let Some(s) = self.gh.as_ref() else { return dim("Looking at this project's repository…".into()).into_any_element() };
-        let mut page = v_flex();
+        let page = v_flex();
         if !s.top.is_empty() {
-            return page.child(dim(format!("This folder is inside the repository at {}: its GitHub settings are that repository's.", s.top))).into_any_element();
+            return page.child(dim(format!("This folder is inside the repository at {}: its settings are that repository's.", s.top))).into_any_element();
         }
-        if !s.remote.is_empty() && s.slug.is_empty() {
-            return page.child(row("Remote", text(s.remote.clone()))).child(dim("Its remote isn't on GitHub, so there's nothing to set here.".into())).into_any_element();
-        }
-        let account = if !s.gh.installed {
-            let cmd = s.gh.install_cmd.clone();
-            if cmd.is_empty() {
-                Button::new("gh-page-how").small().label("How to install gh ↗").on_click(|_, _, cx| cx.open_url("https://github.com/cli/cli#installation")).into_any_element()
+        let branch = self.branch().map(|b| row("Branch", text(b)));
+        let gitlab = s.forge == "gitlab";
+        if !s.slug.is_empty() {
+            let (site, t) = if gitlab { ("GitLab", Target::GitLab) } else { ("GitHub", Target::GitHub) };
+            let url = s.url.clone();
+            let link = |id: &'static str, label: String, path: &'static str| {
+                let to = format!("{url}{path}");
+                Button::new(id).small().label(label).on_click(move |_, _, cx| cx.open_url(&to))
+            };
+            let links = if gitlab {
+                [("git-page-2", "Merge requests ↗", "/-/merge_requests"), ("git-page-3", "Issues ↗", "/-/issues"), ("git-page-4", "Pipelines ↗", "/-/pipelines")]
             } else {
-                Button::new("gh-page-install").small().label("Install GitHub CLI").on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), |x| x.gh.installed, cx))).into_any_element()
+                [("git-page-2", "Pull requests ↗", "/pulls"), ("git-page-3", "Issues ↗", "/issues"), ("git-page-4", "Actions ↗", "/actions")]
+            };
+            let mut buttons = h_flex().flex_wrap().gap_2().pt_2().child(link("git-page-open", format!("Open on {site} ↗"), "").primary());
+            for (id, label, path) in links {
+                buttons = buttons.child(link(id, label.into(), path));
             }
-        } else if !s.gh.logged_in {
-            let cmd = s.gh.login_cmd.clone();
-            Button::new("gh-page-login").small().label("Sign in to GitHub").on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), |x| x.gh.logged_in, cx))).into_any_element()
-        } else {
-            text(if s.gh.user.is_empty() { "Signed in".into() } else { s.gh.user.clone() })
-        };
-        if s.slug.is_empty() {
-            let what = if s.repo { "A git repository, not on GitHub yet." } else { "Not a git repository yet: publishing makes it one, with a first commit." };
-            let publish = Button::new("gh-page-publish").primary().small().label("Publish to GitHub…").on_click(cx.listener(|this, _, window, cx| {
-                this.start_publish(window, cx);
-                cx.emit(GitEvent::ShowPublish);
-            }));
             return page
-                .child(dim(what.into()))
-                .child(row("GitHub account", account))
-                .child(row("Repository", publish.into_any_element()))
-                .child(dim("Publishing uses GitHub's own command-line tool (gh) on this host. The form opens in the Changes tab.".into()))
+                .child(row(if gitlab { "Project" } else { "Repository" }, text(s.slug.clone())))
+                .child(row("Remote", mono(s.remote.clone())))
+                .children(branch)
+                .child(row(if gitlab { "GitLab account" } else { "GitHub account" }, self.account(s, t, cx)))
+                .child(buttons)
                 .into_any_element();
         }
-        let url = s.url.clone();
-        let link = |id: &'static str, label: &'static str, path: &'static str| {
-            let to = format!("{url}{path}");
-            Button::new(id).small().label(label).on_click(move |_, _, cx| cx.open_url(&to))
+        if !s.remote.is_empty() {
+            return page
+                .child(row("Remote", mono(s.remote.clone())))
+                .children(branch)
+                .child(dim("A git server of its own: Commit & Push in Changes goes there, signed in as your git and ssh setup on this host says.".into()))
+                .into_any_element();
+        }
+        let what = if s.repo { "A git repository with nowhere to push to yet." } else { "Not a git repository yet: publishing or adding a remote makes it one." };
+        let (github, gitlab) = (self.account(s, Target::GitHub, cx), self.account(s, Target::GitLab, cx));
+        let start = |id: &'static str, label: &'static str, t: Target| {
+            Button::new(id).small().label(label).on_click(cx.listener(move |this, _, window, cx| {
+                this.start_publish(t, window, cx);
+                cx.emit(GitEvent::ShowPublish);
+            }))
         };
-        page = page
-            .child(row("Repository", text(s.slug.clone())))
-            .child(row("Remote", div().min_w_0().truncate().text_xs().font_family(theme::mono(cx)).child(s.remote.clone()).into_any_element()))
-            .children(self.branch().map(|b| row("Branch", text(b))))
-            .child(row("GitHub account", account))
+        page.child(dim(what.into()))
+            .child(row("GitHub account", github))
+            .child(row("GitLab account", gitlab))
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
                     .pt_2()
-                    .child(link("gh-page-open", "Open on GitHub ↗", "").primary())
-                    .child(link("gh-page-pulls", "Pull requests ↗", "/pulls"))
-                    .child(link("gh-page-issues", "Issues ↗", "/issues"))
-                    .child(link("gh-page-actions", "Actions ↗", "/actions")),
-            );
-        page.into_any_element()
+                    .child(start("git-page-github", "Publish to GitHub…", Target::GitHub).primary())
+                    .child(start("git-page-gitlab", "Publish to GitLab…", Target::GitLab))
+                    .child(start("git-page-remote", "Add a remote…", Target::Remote)),
+            )
+            .child(dim("GitHub and GitLab go through their own command-line tools (gh, glab) on this host. The steps open in the Changes tab.".into()))
+            .into_any_element()
+    }
+
+    /// Who you are on GitHub or GitLab, or the button that gets you there.
+    fn account(&self, s: &GhState, t: Target, cx: &mut Context<Self>) -> AnyElement {
+        let cli = s.cli(t);
+        let id = |what: &str| SharedString::from(format!("git-page-{what}-{}", t.tool()));
+        if !cli.installed {
+            let cmd = cli.install_cmd.clone();
+            if cmd.is_empty() {
+                let page = t.install_page();
+                return Button::new(id("how")).small().label(format!("How to install {} ↗", t.tool())).on_click(move |_, _, cx| cx.open_url(page)).into_any_element();
+            }
+            return Button::new(id("install")).small().label(format!("Install {} CLI", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), t.installed(), cx))).into_any_element();
+        }
+        if !cli.logged_in {
+            let cmd = cli.login_cmd.clone();
+            return Button::new(id("login")).small().label(format!("Sign in to {}", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), t.signed_in(), cx))).into_any_element();
+        }
+        let who = if cli.user.is_empty() { "Signed in".to_string() } else { cli.user.clone() };
+        let on = if t == Target::GitLab && s.gitlab_host != "gitlab.com" && !s.gitlab_host.is_empty() { format!("{who} on {}", s.gitlab_host) } else { who };
+        div().min_w_0().truncate().text_sm().child(on).into_any_element()
     }
 
     fn gh_cancel(&self, cx: &mut Context<Self>) -> Button {
@@ -777,55 +914,79 @@ impl GitPanel {
         (!self.gh_error.is_empty()).then(|| div().text_xs().text_color(hex(theme::DANGER_LIGHT)).child(self.gh_error.clone()))
     }
 
-    /// Not on GitHub: the button that opens the publish steps.
-    fn gh_offer(&self, s: &GhState, cx: &mut Context<Self>) -> AnyElement {
+    /// No remote: the ways to give it one.
+    fn offer(&self, s: &GhState, cx: &mut Context<Self>) -> AnyElement {
         let what = if s.repo {
-            "Put this repository on GitHub: a new repository there, with this one's commits pushed to it."
+            "Somewhere to push this repository: a new GitHub repository or GitLab project, or a git server of your own."
         } else {
-            "Put this folder on GitHub: Raylith makes it a git repository with a first commit, then a new GitHub repository, and pushes it."
+            "Somewhere to keep this folder: Raylith makes it a git repository with a first commit, then a new GitHub repository or GitLab project, and pushes it. Or add a git server of your own."
+        };
+        let start = |id: &'static str, label: &'static str, t: Target, primary: bool| {
+            let b = Button::new(id).small().label(label).on_click(cx.listener(move |this, _, window, cx| this.start_publish(t, window, cx)));
+            if primary { b.primary() } else { b }
         };
         gh_card()
-            .child(gh_title("Not on GitHub yet"))
+            .debug_selector(|| "git-offer".into())
+            .child(card_title(extra_icon(gpui_kit::assets::IconName::GitBranch), "Not shared anywhere yet"))
             .child(gh_note(what))
-            .child(h_flex().child(Button::new("gh-start").primary().small().label("Publish to GitHub…").on_click(cx.listener(|this, _, window, cx| this.start_publish(window, cx)))))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(start("gh-start", "Publish to GitHub…", Target::GitHub, true))
+                    .child(start("gl-start", "Publish to GitLab…", Target::GitLab, false))
+                    .child(start("remote-start", "Add a remote…", Target::Remote, false)),
+            )
             .into_any_element()
     }
 
-    /// gh isn't on this host: install it in the terminal (or say where to get it).
-    fn gh_needs_cli(&self, s: &GhState, cx: &mut Context<Self>) -> AnyElement {
-        let cmd = s.gh.install_cmd.clone();
+    /// gh or glab isn't on this host: install it in the terminal (or say where to get it).
+    fn needs_cli(&self, s: &GhState, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.target;
+        let cmd = s.cli(t).install_cmd.clone();
         let action = if cmd.is_empty() {
-            Button::new("gh-how").primary().small().label("How to install gh ↗").on_click(|_, _, cx| cx.open_url("https://github.com/cli/cli#installation"))
+            let page = t.install_page();
+            Button::new("gh-how").primary().small().label(format!("How to install {} ↗", t.tool())).on_click(move |_, _, cx| cx.open_url(page))
         } else {
             let c = cmd.clone();
-            Button::new("gh-install").primary().small().label("Install GitHub CLI").on_click(cx.listener(move |this, _, _, cx| this.in_terminal(c.clone(), |x| x.gh.installed, cx)))
+            Button::new("gh-install").primary().small().label(format!("Install {} CLI", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(c.clone(), t.installed(), cx)))
         };
         gh_card()
-            .child(gh_title("Needs the GitHub CLI"))
-            .child(gh_note("Publishing uses GitHub's own command-line tool (gh) on this host, signed in to your account."))
+            .child(card_title(forge_icon(t), format!("Needs the {} CLI", t.site())))
+            .child(gh_note(format!("Publishing uses {}'s own command-line tool ({}) on this host, signed in to your account.", t.site(), t.tool())))
             .child(h_flex().gap(px(6.)).child(action).child(self.gh_cancel(cx)))
             .when(!cmd.is_empty(), |d| d.child(div().px_2().py_1().round().bg(hex(theme::INK)).font_family(theme::mono(cx)).text_xs().child(cmd)))
             .children(self.gh_err())
             .into_any_element()
     }
 
-    /// gh isn't signed in: sign in in the terminal.
-    fn gh_needs_login(&self, s: &GhState, cx: &mut Context<Self>) -> AnyElement {
-        let cmd = s.gh.login_cmd.clone();
-        let login = Button::new("gh-login").primary().small().label("Sign in to GitHub").on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), |x| x.gh.logged_in, cx)));
+    /// gh or glab isn't signed in: sign in in the terminal.
+    fn needs_login(&self, s: &GhState, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.target;
+        let cmd = s.cli(t).login_cmd.clone();
+        let login = Button::new("gh-login").primary().small().label(format!("Sign in to {}", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), t.signed_in(), cx)));
+        let how = if t == Target::GitLab {
+            format!("Sign in once in the terminal below, to {}: glab asks how (in the browser, or with a token) and sets git up to push with the same login. Then come back here.", s.gitlab_host)
+        } else {
+            "Sign in once in the terminal below: it shows a one-time code and opens github.com/login/device, where you paste it. Then come back here.".to_string()
+        };
         gh_card()
-            .child(gh_title("Sign in to GitHub"))
-            .child(gh_note("Sign in once in the terminal below: it shows a one-time code and opens github.com/login/device, where you paste it. Then come back here."))
+            .child(card_title(forge_icon(t), format!("Sign in to {}", t.site())))
+            .child(gh_note(how))
             .child(h_flex().gap(px(6.)).child(login).child(self.gh_cancel(cx)))
             .children(self.gh_err())
             .into_any_element()
     }
 
     /// The publish form: name, description, private or public, what goes in, Create.
-    fn gh_form(&self, s: &GhState, cx: &mut Context<Self>) -> AnyElement {
-        let who = if s.gh.user.is_empty() { String::new() } else { format!(" (on {})", s.gh.user) };
+    fn publish_form(&self, s: &GhState, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.target;
+        let cli = s.cli(t);
+        let at = if t == Target::GitLab { format!(" at {}", s.gitlab_host) } else { String::new() };
+        let who = if cli.user.is_empty() { at } else { format!(" (on {}{at})", cli.user) };
         let can = !self.gh_busy && (s.has_commits || self.preview.is_some());
-        let create = Button::new("gh-create").primary().small().disabled(!can).label(if self.gh_busy { "Publishing…" } else { "Create repository" }).on_click(cx.listener(|this, _, _, cx| this.publish(cx)));
+        let what = if t == Target::GitLab { "Create project" } else { "Create repository" };
+        let create = Button::new("gh-create").primary().small().disabled(!can).label(if self.gh_busy { "Publishing…" } else { what }).on_click(cx.listener(|this, _, _, cx| this.publish(cx)));
         let radio = |id: &'static str, private: bool, label: &'static str| {
             Radio::new(id).checked(self.private == private).label(label).on_click(cx.listener(move |this, _, _, cx| {
                 this.private = private;
@@ -833,13 +994,33 @@ impl GitPanel {
             }))
         };
         gh_card()
-            .child(gh_title("Publish to GitHub"))
-            .child(v_flex().gap_1().child(gh_note(format!("Repository name{who}"))).child(Input::new(&self.name).small()))
+            .child(card_title(forge_icon(t), format!("Publish to {}", t.site())))
+            .child(v_flex().gap_1().child(gh_note(format!("{} name{who}", if t == Target::GitLab { "Project" } else { "Repository" }))).child(Input::new(&self.name).small()))
             .child(Input::new(&self.desc).small())
             .child(v_flex().gap_1().child(radio("gh-private", true, "Private: only you and people you invite")).child(radio("gh-public", false, "Public: anyone can see it")))
             .child(self.gh_files(s, cx))
             .children(self.gh_err())
             .child(h_flex().gap(px(6.)).child(create).child(self.gh_cancel(cx)))
+            .into_any_element()
+    }
+
+    /// Add a remote: its address, and for a folder on this host, whether to make it.
+    fn remote_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let url = self.remote_url.read(cx).value().trim().to_string();
+        let local = local_path(&url);
+        let add = Button::new("remote-add").primary().small().disabled(self.gh_busy || url.is_empty()).label(if self.gh_busy { "Adding…" } else { "Add remote" }).on_click(cx.listener(|this, _, _, cx| this.add_remote(cx)));
+        let make = Checkbox::new("remote-create").checked(self.remote_create).label("Make an empty repository there if there isn't one").on_click(cx.listener(|this, on: &bool, _, cx| {
+            this.remote_create = *on;
+            cx.notify();
+        }));
+        gh_card()
+            .debug_selector(|| "remote-form".into())
+            .child(card_title(extra_icon(gpui_kit::assets::IconName::Server), "Add a remote"))
+            .child(gh_note("Where Commit & Push sends your commits: a git server's address (https://…, ssh://… or user@host:path), or a folder on this host. It's added as origin."))
+            .child(Input::new(&self.remote_url).small().font_family(theme::mono(cx)))
+            .when(local, |d| d.child(make))
+            .children(self.gh_err())
+            .child(h_flex().gap(px(6.)).child(add).child(self.gh_cancel(cx)))
             .into_any_element()
     }
 
@@ -852,7 +1033,7 @@ impl GitPanel {
             return gh_note("Looking at what the first commit would include…").into_any_element();
         };
         let size = if p.bytes > 0 { format!(", {}", mb(p.bytes)) } else { String::new() };
-        let tail = if p.warnings.is_empty() { "." } else { ". These look like they don't belong on GitHub; ticked ones are left out (added to .gitignore):" };
+        let tail = if p.warnings.is_empty() { "." } else { ". These look like they don't belong in a shared repository; ticked ones are left out (added to .gitignore):" };
         let mut list = v_flex().gap_1().child(gh_note(format!("First commit: {} file{}{size}{tail}", p.files, if p.files == 1 { "" } else { "s" })));
         for (k, w) in p.warnings.iter().enumerate() {
             list = list.child(self.gh_warning(k, w, cx));
@@ -893,7 +1074,12 @@ impl GitPanel {
         let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8).placeholder("What changed, and why"));
         message.read(cx).focus_handle(cx).focus(window, cx);
         let _typing = cx.subscribe(&message, |_, _, _: &InputEvent, cx| cx.notify());
-        self.commit = Some(CommitForm { message, skip: HashSet::new(), busy: false, error: String::new(), _typing });
+        let who = matches!(&self.status, Some(Ok(s)) if !s.identity).then(|| {
+            let name = cx.new(|cx| InputState::new(window, cx).placeholder("Your name"));
+            let email = cx.new(|cx| InputState::new(window, cx).placeholder("Your email"));
+            (name, email)
+        });
+        self.commit = Some(CommitForm { message, skip: HashSet::new(), busy: false, error: String::new(), who, _typing });
         self.commit_note = None;
         cx.notify();
     }
@@ -940,6 +1126,7 @@ impl GitPanel {
             return;
         }
         let message = f.message.read(cx).value().trim().to_string();
+        let (name, email) = f.who.as_ref().map(|(n, e)| (n.read(cx).value().trim().to_string(), e.read(cx).value().trim().to_string())).unwrap_or_default();
         // as the buttons are: nothing to do without a message and a file
         if message.is_empty() || paths.is_empty() {
             return;
@@ -949,7 +1136,7 @@ impl GitPanel {
         cx.notify();
         let rpc = self.rpc.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let res = rpc.get::<Committed>("git.commitChanges", json!({ "message": message, "paths": paths, "push": push })).await;
+            let res = rpc.get::<Committed>("git.commitChanges", json!({ "message": message, "paths": paths, "push": push, "name": name, "email": email })).await;
             let _ = this.update(cx, |this, cx| {
                 match res {
                     Ok(done) => {
@@ -1026,6 +1213,12 @@ impl GitPanel {
                     .debug_selector(|| "commit-form".into())
                     .child(h_flex().gap(px(6.)).font_weight(FontWeight::SEMIBOLD).child("Commit").when(!s.branch.is_empty(), |d| d.child(div().font_weight(FontWeight::NORMAL).text_xs().text_color(hex(INK_DIM)).child(format!("on {}", s.branch)))))
                     .child(div().text_color(hex(theme::INK)).bg(hex(theme::WHITE)).round().child(Textarea::new(&f.message)))
+                    .children(f.who.as_ref().map(|(name, email)| {
+                        v_flex()
+                            .gap_1()
+                            .child(gh_note("Git doesn't know who you are here. These are kept in this repository's settings; left empty, your GitHub or GitLab account is used."))
+                            .child(h_flex().gap(px(6.)).child(div().flex_1().child(Input::new(name).small())).child(div().flex_1().child(Input::new(email).small())))
+                    }))
                     .child(gh_note(which))
                     .children(error)
                     .child(buttons.child(cancel))
@@ -1212,7 +1405,7 @@ impl GitPanel {
 impl Render for GitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.count();
-        let card = self.github_card(cx);
+        let card = self.repo_card(cx);
         let commit = self.commit_bar(cx);
         let changes = self.changes_list(cx);
         let history = self.history_list(cx);
@@ -1250,17 +1443,32 @@ fn gh_card() -> Div {
     theme::card(alpha(theme::TEAL, 0.6)).bg(hex(SURFACE)).gap_2().mb_2().px_3().py(px(10.)).text_sm()
 }
 
-fn gh_title(t: &'static str) -> Div {
-    h_flex().gap(px(6.)).font_weight(FontWeight::SEMIBOLD).child(gh_icon()).child(t)
+fn extra_icon(name: gpui_kit::assets::IconName) -> gpui_kit::component::Icon {
+    crate::icons::extra(name).size(px(14.))
+}
+
+/// GitHub's mark; GitLab and other servers have none in the icon set.
+fn forge_icon(t: Target) -> gpui_kit::component::Icon {
+    if t == Target::GitLab { extra_icon(gpui_kit::assets::IconName::GitFork) } else { gh_icon() }
+}
+
+fn card_title(icon: gpui_kit::component::Icon, t: impl Into<SharedString>) -> Div {
+    h_flex().gap(px(6.)).font_weight(FontWeight::SEMIBOLD).child(icon).child(t.into())
+}
+
+/// A remote address that's a folder on the host (an empty repository can be made there).
+fn local_path(url: &str) -> bool {
+    url.starts_with('/') || url.starts_with("file://") || (url.len() > 2 && url.as_bytes()[1] == b':' && matches!(url.as_bytes()[2], b'\\' | b'/'))
 }
 
 fn gh_note(t: impl Into<SharedString>) -> Div {
     div().text_xs().text_color(hex(INK_DIM)).child(t.into())
 }
 
-/// On GitHub already: its name, opening the repository in the browser.
-fn gh_link(s: &GhState) -> AnyElement {
+/// On GitHub or GitLab already: its name, opening it in the browser.
+fn remote_link(s: &GhState) -> AnyElement {
     let url = s.url.clone();
+    let icon = if s.forge == "gitlab" { forge_icon(Target::GitLab) } else { gh_icon() };
     let tip: SharedString = format!("Open {url} in your browser").into();
     h_flex()
         .id("gh-link")
@@ -1273,10 +1481,28 @@ fn gh_link(s: &GhState) -> AnyElement {
         .cursor_pointer()
         .child(motion::fill(hex(SURFACE), alpha(theme::TEAL, 0.35), theme::RADIUS))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        .child(gh_icon())
+        .child(icon)
         .child(div().flex_1().truncate().child(s.slug.clone()))
         .child(div().text_color(hex(INK_DIM)).child("↗"))
         .on_click(move |_, _, cx| cx.open_url(&url))
+        .into_any_element()
+}
+
+/// A git server of its own: where pushes go, nothing to open.
+fn remote_row(s: &GhState) -> AnyElement {
+    let shown = if s.host.is_empty() { s.remote.clone() } else { s.remote.rsplit_once(&s.host).map(|(_, rest)| format!("{}{rest}", s.host)).unwrap_or_else(|| s.remote.clone()) };
+    let tip: SharedString = format!("Commit & Push sends commits to {}", s.remote).into();
+    h_flex()
+        .id("remote-row")
+        .gap(px(6.))
+        .px_2()
+        .py(px(6.))
+        .mb_2()
+        .text_sm()
+        .text_color(hex(INK_DIM))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .child(extra_icon(gpui_kit::assets::IconName::Server))
+        .child(div().flex_1().truncate().child(shown))
         .into_any_element()
 }
 

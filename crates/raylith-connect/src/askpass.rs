@@ -9,7 +9,11 @@
 //!
 //! Touch requests ("Confirm user presence for key ...") come with
 //! SSH_ASKPASS_PROMPT=none: ssh only wants a notice up while it waits, and
-//! kills the helper once the key was touched, which closes the notice.
+//! kills the helper once the key was touched, which closes the notice. ssh
+//! then waits for the helper to exit, with no limit of its own, so a notice
+//! that outlives its touch (seen on macOS: the helper still running, ssh
+//! waiting on it, the connect spinning) is closed here after TOUCH_LIMIT:
+//! the helper exits when its socket closes, and ssh carries on.
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -23,10 +27,11 @@ use std::time::Duration;
 
 const ENV: &str = "RAYLITH_ASKPASS"; // "127.0.0.1:port token"
 
-static PENDING: OnceLock<Mutex<HashMap<u64, Sender<Reply>>>> = OnceLock::new();
+/// Prompts the window hasn't answered: where the answer goes, and the host.
+static PENDING: OnceLock<Mutex<HashMap<u64, (Sender<Reply>, String)>>> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-fn pending() -> &'static Mutex<HashMap<u64, Sender<Reply>>> {
+fn pending() -> &'static Mutex<HashMap<u64, (Sender<Reply>, String)>> {
     PENDING.get_or_init(Default::default)
 }
 
@@ -42,6 +47,13 @@ pub struct Prompt {
 
 /// The env var that tells the helper which host its ssh is for.
 pub const HOST_ENV: &str = "RAYLITH_HOST";
+
+/// How long a touch notice stays up. Security keys give up waiting for a
+/// touch well before this.
+#[cfg(not(test))]
+const TOUCH_LIMIT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const TOUCH_LIMIT: Duration = Duration::from_millis(600);
 
 /// Whether a prompt is waiting for you: ssh is not stuck, you are being asked.
 pub fn waiting() -> bool {
@@ -145,18 +157,23 @@ fn serve(sink: &dyn PromptSink, conn: TcpStream, token: &str) {
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel();
-    pending().lock().unwrap().insert(id, tx);
     let p = Prompt {
         id,
         prompt: msg["prompt"].as_str().unwrap_or("").to_string(),
         kind: msg["kind"].as_str().unwrap_or("").to_string(),
         host: msg["host"].as_str().unwrap_or("").to_string(),
     };
+    let touch = p.kind == "none";
+    pending().lock().unwrap().insert(id, (tx, p.host.clone()));
     sink.show(p);
     // Wait for the answer, or for ssh to kill the helper (touch done, timeout).
     let mut conn = conn;
     let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
+    let started = std::time::Instant::now();
     let answer = loop {
+        if touch && started.elapsed() > TOUCH_LIMIT {
+            break None; // dropping conn ends the helper, and ssh's wait for it
+        }
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(a) => break Some(a),
             Err(RecvTimeoutError::Disconnected) => break None,
@@ -191,11 +208,23 @@ enum Reply {
 
 /// The window's answer to a prompt: Some(text) for OK, None for Cancel.
 pub fn reply(id: u64, answer: Option<String>) {
-    if let Some(tx) = pending().lock().unwrap().remove(&id) {
+    if let Some((tx, _)) = pending().lock().unwrap().remove(&id) {
         let _ = tx.send(match answer {
             Some(a) => Reply::Answer(a),
             None => Reply::Cancel,
         });
+    }
+}
+
+/// Cancels every prompt `host`'s ssh is showing (Close on a connect): each
+/// helper stops its ssh, if that's still running, and exits.
+pub fn cancel_host(host: &str) {
+    let mut pending = pending().lock().unwrap();
+    let ids: Vec<u64> = pending.iter().filter(|(_, (_, h))| h == host).map(|(id, _)| *id).collect();
+    for id in ids {
+        if let Some((tx, _)) = pending.remove(&id) {
+            let _ = tx.send(Reply::Cancel);
+        }
     }
 }
 
@@ -211,4 +240,46 @@ fn token() -> String {
         out.push_str(&format!("{:016x}", h.finish()));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<String>>);
+    impl PromptSink for Sink {
+        fn show(&self, p: Prompt) {
+            self.0.lock().unwrap().push(format!("show {}", p.kind));
+        }
+        fn done(&self, _: u64) {
+            self.0.lock().unwrap().push("done".into());
+        }
+    }
+
+    /// A touch notice whose helper ssh never ends is closed after
+    /// TOUCH_LIMIT: the helper's socket closes (so it exits) and the prompt
+    /// stops counting as waiting (so the connect's clock runs again).
+    #[test]
+    fn a_touch_notice_does_not_outlive_its_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sink = Arc::new(Sink::default());
+        serve_on(sink.clone(), listener, "tok".into());
+        let mut helper = TcpStream::connect(addr).unwrap();
+        writeln!(helper, r#"{{"token":"tok","prompt":"Confirm user presence for key","kind":"none","host":"h"}}"#).unwrap();
+        let t = std::time::Instant::now();
+        while !waiting() && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(waiting(), "the notice never showed");
+        // what the helper sees: its socket closing, no answer
+        let mut line = String::new();
+        helper.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(BufReader::new(&helper).read_line(&mut line).unwrap(), 0, "got {line:?}");
+        let gone = t.elapsed();
+        assert!(gone >= TOUCH_LIMIT && gone < TOUCH_LIMIT + Duration::from_secs(2), "closed after {gone:?}");
+        assert!(!waiting(), "still counted as waiting");
+        assert_eq!(*sink.0.lock().unwrap(), vec!["show none".to_string(), "done".into()]);
+    }
 }

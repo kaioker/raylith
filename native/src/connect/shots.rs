@@ -22,6 +22,15 @@ fn shots_connect() {
             p.open.push(raylith_connect::askpass::Prompt { id: 1, prompt: "Confirm user presence for key ED25519-SK SHA256:abc".into(), kind: "none".into(), host: "CEDAR".into() })
         })
     });
+    // as while connecting: the spinning Connect with Close beside it
+    cx.update(|cx| {
+        w.update(cx, |v, _, cx| {
+            v.busy = true;
+            v.status = "Checking CEDAR…".into();
+            cx.notify();
+        })
+        .ok();
+    });
     shots::save(&mut cx, w.into(), "connect-touch");
     let _ = std::fs::remove_dir_all(crate::store::path().parent().expect("dir")); // the test's own store
 }

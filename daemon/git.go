@@ -106,7 +106,7 @@ func (s *Server) gitStatus(c *Conn, _ json.RawMessage) (any, error) {
 	}
 	remotes, _ := s.git("remote")
 	remote := strings.TrimSpace(string(remotes)) != ""
-	return map[string]any{"repo": true, "changes": changes, "branch": branch, "ahead": ahead, "remote": remote}, nil
+	return map[string]any{"repo": true, "changes": changes, "branch": branch, "ahead": ahead, "remote": remote, "identity": s.hasIdentity()}, nil
 }
 
 func (s *Server) gitOriginal(c *Conn, raw json.RawMessage) (any, error) {
