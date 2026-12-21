@@ -17,6 +17,8 @@ serde_json = "1"
 similar = "2.7"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 base64 = "0.22"
+# already in the build (GPUI decodes pictures with it): read a picture's size from its header
+image = { version = "0.25", default-features = false }
 smol = "2"
 futures = "0.3"
 async-tungstenite = "0.31"

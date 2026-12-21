@@ -10,6 +10,7 @@ use crate::files::{FileTree, TreeEvent};
 use crate::git::{GitEvent, GitPanel};
 use crate::inspect::{InspectEvent, InspectView};
 use crate::motion::{self, End, FLARE, OVERLAP, Stack, Strip, TabColors};
+use crate::preview::PreviewView;
 use crate::rpc::Rpc;
 use crate::seam;
 use crate::terminal::TerminalView;
@@ -76,18 +77,20 @@ struct Tab {
     review: Option<(Entity<ReviewView>, WeakEntity<AgentPane>)>,
     /// a diff tab (HEAD vs working, or a commit); `editor` is then the file's, shared
     diff: Option<Entity<DiffView>>,
+    /// a file that isn't text, shown (a picture) or described; `editor` is then an empty one nobody sees
+    preview: Option<Entity<PreviewView>>,
     _sub: Subscription,
 }
 
 impl Tab {
     fn new(path: String, editor: Entity<EditorState>, sub: Subscription) -> Self {
         let language = language_for(&path);
-        Self { id: next_id(), path, editor, saved: String::new(), dirty: false, conflict: false, untitled: None, naming: None, language, claude: None, review: None, diff: None, _sub: sub }
+        Self { id: next_id(), path, editor, saved: String::new(), dirty: false, conflict: false, untitled: None, naming: None, language, claude: None, review: None, diff: None, preview: None, _sub: sub }
     }
 
-    /// a file's own tab (not Claude's, a review or a diff)
+    /// a file's own tab, with its text (not Claude's, a review, a diff or a preview)
     fn is_file(&self) -> bool {
-        self.claude.is_none() && self.review.is_none() && self.diff.is_none()
+        self.claude.is_none() && self.review.is_none() && self.diff.is_none() && self.preview.is_none()
     }
 }
 
@@ -414,6 +417,17 @@ impl Workspace {
                     }
                 }
                 for path in paths {
+                    // a preview reads its file again itself
+                    let reloaded = this.update(cx, |this, cx| {
+                        for t in this.tabs.iter().filter(|t| t.path == path) {
+                            if let Some(p) = &t.preview {
+                                p.update(cx, |p, cx| p.reload(cx));
+                            }
+                        }
+                    });
+                    if reloaded.is_err() {
+                        return;
+                    }
                     let Ok(Some(rpc)) = this.update(cx, |this, _| this.tabs.iter().any(|t| t.path == path && t.is_file() && t.untitled.is_none()).then(|| this.rpc.clone())) else {
                         continue;
                     };
@@ -438,18 +452,20 @@ impl Workspace {
     }
 
     fn open(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.tabs.iter().position(|t| t.path == path && t.is_file()) {
+        if let Some(i) = self.tabs.iter().position(|t| t.path == path && (t.is_file() || t.preview.is_some())) {
             self.activate(i, window, cx);
+            return;
+        }
+        // pictures, videos, sound and PDFs by their name; anything else binary once it's read
+        if let Some(kind) = crate::preview::kind_for(&path) {
+            self.open_preview(path, kind, window, cx);
             return;
         }
         let rpc = self.rpc.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let res = rpc.call("fs.read", json!({ "path": path })).await;
             let _ = this.update_in(cx, |this, window, cx| match res {
-                Ok(v) if v["binary"].as_bool() == Some(true) => {
-                    this.message = format!("{path} is a binary file ({} bytes).", v["size"]).into();
-                    cx.notify();
-                }
+                Ok(v) if v["binary"].as_bool() == Some(true) => this.open_preview(path, crate::preview::Kind::Other, window, cx),
                 Ok(v) => match v["content"].as_str() {
                     Some(content) => this.add_tab(path, content.to_string(), None, window, cx),
                     None => {
@@ -464,6 +480,19 @@ impl Workspace {
             });
         });
         self._tasks.push(task);
+    }
+
+    /// A file that isn't text, in a tab that shows it (a picture) or says what it is and opens it outside.
+    fn open_preview(&mut self, path: String, kind: crate::preview::Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.tabs.iter().position(|t| t.path == path && t.preview.is_some()) {
+            self.activate(i, window, cx);
+            return;
+        }
+        let host = format!("{}\n{}", self.server, self.target.root);
+        let view = cx.new(|cx| PreviewView::new(self.rpc.clone(), &host, path.clone(), kind, cx));
+        let editor = cx.new(|cx| EditorState::new(window, cx));
+        self.tabs.push(Tab { preview: Some(view), ..Tab::new(path, editor, Subscription::new(|| {})) });
+        self.activate(self.tabs.len() - 1, window, cx);
     }
 
     fn add_tab(&mut self, path: String, content: String, untitled: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -993,6 +1022,7 @@ impl Workspace {
             Some(Tab { claude: Some(c), .. }) => c.pane.clone().into_any_element(),
             Some(Tab { review: Some((view, _)), .. }) => view.clone().into_any_element(),
             Some(Tab { diff: Some(view), .. }) => view.clone().into_any_element(),
+            Some(Tab { preview: Some(view), .. }) => view.clone().into_any_element(),
             Some(t) => Editor::new(&t.editor)
                 .bordered(false)
                 .rounded_none() // it fills its pane

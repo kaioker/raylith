@@ -5993,6 +5993,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui-kit",
+ "image",
  "raylith-connect",
  "serde",
  "serde_json",

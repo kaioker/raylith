@@ -673,3 +673,42 @@ fn every_tab_stays_in_sight() {
     assert!(settle(cx, |cx| width(cx, 3) > short), "the hovered tab never showed its whole name");
     assert!(settle(cx, fits), "showing one name pushed the front tab off the bar");
 }
+
+#[test]
+#[ignore]
+fn files_that_arent_text_open_in_a_preview() {
+    use base64::Engine as _;
+    let (d, ws, cx) = open("ui-preview");
+    let repo = d.repo().expect("a local repository").to_path_buf();
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+        .expect("png");
+    std::fs::write(repo.join("dot.png"), &png).expect("write");
+    std::fs::write(repo.join("clip.mp4"), [0u8, 0, 0, 24, b'f', b't', b'y', b'p']).expect("write");
+    std::fs::write(repo.join("blob.dat"), [0u8, 159, 146, 150]).expect("write");
+    let previews = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.tabs.iter().filter(|t| t.preview.is_some()).map(|t| t.path.clone()).collect::<Vec<_>>());
+    for path in ["dot.png", "clip.mp4", "blob.dat"] {
+        let p = path.to_string();
+        ws.update_in(cx, |w, window, cx| w.open(p, window, cx));
+        assert!(settle(cx, |cx| previews(cx).iter().any(|t| t == path)), "{path} never opened in a preview");
+    }
+    assert!(tab_of(&ws, cx, "dot.png").is_none(), "no text tab for a picture");
+
+    // the picture is read and shown, with its size
+    ws.update_in(cx, |w, window, cx| w.open("dot.png".into(), window, cx));
+    assert!(settle(cx, |cx| {
+        ws.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.debug_bounds("preview").is_some()
+    }));
+    assert_eq!(previews(cx).len(), 3, "opening it again goes back to its tab");
+
+    // a video opens in this computer's player, from a copy made here
+    ws.update_in(cx, |w, window, cx| w.open("clip.mp4".into(), window, cx));
+    cx.run_until_parked();
+    click(cx, "preview-open", Modifiers::default());
+    let local = ws.read_with(cx, |w, cx| w.tabs.iter().find_map(|t| t.preview.as_ref().filter(|_| t.path == "clip.mp4").map(|p| p.read(cx).local().to_path_buf())));
+    let local = local.expect("the video's tab");
+    assert!(settle(cx, |_| std::fs::read(&local).is_ok_and(|b| b.len() == 8)), "never copied to {}", local.display());
+    let _ = std::fs::remove_file(&local);
+}

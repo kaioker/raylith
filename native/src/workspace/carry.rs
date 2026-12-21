@@ -15,6 +15,8 @@ pub enum Carried {
     Working(String),
     /// what a commit did
     Commit { path: String, label: String, before: String, after: String },
+    /// a file that isn't text
+    Preview(String),
 }
 
 pub struct CarriedFile {
@@ -62,6 +64,9 @@ impl Workspace {
         if t.review.is_some() {
             return None;
         }
+        if t.preview.is_some() {
+            return Some(Carried::Preview(t.path.clone()));
+        }
         if let Some(d) = &t.diff {
             let d = d.read(cx);
             return Some(match d.fixed() {
@@ -90,6 +95,10 @@ impl Workspace {
             Carried::Claude(draft) => self.open_claude(*draft, window, cx),
             Carried::File(f) => return self.adopt_file(*f, place, window, cx),
             Carried::Working(path) => self.open_diff(path, window, cx),
+            Carried::Preview(path) => {
+                let kind = crate::preview::kind_for(&path).unwrap_or(crate::preview::Kind::Other);
+                self.open_preview(path, kind, window, cx);
+            }
             Carried::Commit { path, label, before, after } => {
                 let view = cx.new(|cx| DiffView::new(path, label, before, DiffSide::Fixed(after), cx));
                 let editor = cx.new(|cx| EditorState::new(window, cx));

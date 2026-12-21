@@ -13,6 +13,7 @@ mod git;
 mod icons;
 mod inspect;
 mod motion;
+mod preview;
 mod review;
 mod rpc;
 mod seam;
