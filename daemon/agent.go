@@ -160,6 +160,7 @@ func registerAgent(s *Server) {
 	s.handlers["agent.send"] = a.withSession(a.handleSend)
 	s.handlers["agent.permission"] = a.withSession(a.handlePermission)
 	s.handlers["agent.interrupt"] = a.withSession(a.handleInterrupt)
+	s.handlers["agent.stop_running"] = a.handleStopRunning
 	s.handlers["agent.config"] = a.withSession(a.handleConfig)
 	s.handlers["agent.close"] = a.withSession(a.handleClose)
 	s.handlers["agent.rewind"] = a.withSession(a.handleRewind)
@@ -815,6 +816,31 @@ func (a *Agents) handleInterrupt(s *Session, c *Conn, _ json.RawMessage) (any, e
 		}
 	}()
 	return nil, err
+}
+
+// handleStopRunning stops every conversation's turn, the window having closed
+// with the setting to: questions waiting are turned down, and each turn is
+// interrupted (so Claude ends the commands it runs; killed if it won't stop).
+func (a *Agents) handleStopRunning(c *Conn, _ json.RawMessage) (any, error) {
+	stopped := 0
+	for _, s := range a.all() {
+		s.mu.Lock()
+		waiting := make([]string, 0, len(s.pending))
+		for id := range s.pending {
+			waiting = append(waiting, id)
+		}
+		busy := s.busy
+		s.mu.Unlock()
+		for _, id := range waiting {
+			deny, _ := json.Marshal(map[string]any{"requestId": id, "allow": false, "message": "Stopped: the window was closed."})
+			a.handlePermission(s, c, deny)
+		}
+		if busy || len(waiting) > 0 {
+			a.handleInterrupt(s, c, nil)
+			stopped++
+		}
+	}
+	return map[string]any{"stopped": stopped}, nil
 }
 
 // handleConfig changes the permission mode and/or model, live if claude runs.

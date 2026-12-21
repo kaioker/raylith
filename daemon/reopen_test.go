@@ -110,10 +110,9 @@ func TestIdleExitAndReopen(t *testing.T) {
 	}
 
 	// the next daemon has it open again, with its mode and history
-	cmd, _, addr, token = start()
+	cmd, done, addr, token = start()
 	defer cmd.Process.Kill()
 	ws = dial(addr, token)
-	defer ws.Close()
 	var att struct{ Sessions []SessionInfo }
 	json.Unmarshal(call(ws, "agent.attach", map[string]any{}), &att)
 	if len(att.Sessions) != 1 || att.Sessions[0].ClaudeID != id || att.Sessions[0].Mode != "plan" || att.Sessions[0].Running {
@@ -124,6 +123,26 @@ func TestIdleExitAndReopen(t *testing.T) {
 	}
 	if _, err := os.Stat(open); !os.IsNotExist(err) {
 		t.Error("open.json kept after reopening")
+	}
+
+	// the app's setting, live: never, and it stays once the window goes
+	call(ws, "daemon.idle", map[string]string{"idleExit": "never"})
+	ws.Close()
+	if exited(done, 3*time.Second) {
+		t.Fatal("exited with its idle exit off")
+	}
+	// 0: it goes as soon as the window does, nothing running; stopping what runs stops nothing here
+	ws = dial(addr, token)
+	call(ws, "daemon.idle", map[string]string{"idleExit": "0s"})
+	if !strings.Contains(string(call(ws, "agent.stop_running", map[string]any{})), `"stopped":0`) {
+		t.Error("stopped something that wasn't running")
+	}
+	if exited(done, 2*time.Second) {
+		t.Fatal("exited with a window connected")
+	}
+	ws.Close()
+	if !exited(done, 3*time.Second) {
+		t.Fatal("still running 3s after the window went, set to exit right away")
 	}
 }
 

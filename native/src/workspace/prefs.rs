@@ -20,6 +20,22 @@ pub(super) enum Page {
 /// How tall the pages' tabs stand.
 const TABS_H: f32 = 34.;
 
+/// How long a server's raylithd waits before it exits (settings::Pick::IdleExit).
+const IDLE_EXITS: [(&str, &str); 9] = [
+    ("0s", "Right away"),
+    ("15m", "15 minutes"),
+    ("1h", "1 hour"),
+    ("4h", "4 hours"),
+    ("12h", "12 hours"),
+    ("24h", "24 hours"),
+    ("72h", "3 days"),
+    ("168h", "1 week"),
+    ("never", "Never"),
+];
+
+/// What closing a window does to prompts still running (settings::Pick::OnClose).
+const ON_CLOSE: [(&str, &str); 2] = [("leave", "Leave them running"), (settings::STOP, "Stop them")];
+
 /// What one menu offers: (value, label); a value of None is the default: Raylith's.
 type Choices = Vec<(Option<String>, String)>;
 /// What picking a value does.
@@ -90,6 +106,8 @@ impl Workspace {
             Pick::ClaudeMode => set_to(&MODES),
             Pick::CodexMode => self.codex_choices(cx).0,
             Pick::CodexModel => self.codex_choices(cx).1,
+            Pick::IdleExit => set_to(&IDLE_EXITS),
+            Pick::OnClose => set_to(&ON_CLOSE),
         }
     }
 
@@ -101,6 +119,8 @@ impl Workspace {
             Pick::ClaudeMode => ("set-claude-mode", "Claude's permission mode", "What Claude may do without asking."),
             Pick::CodexModel => ("set-codex-model", "Codex's model", ""),
             Pick::CodexMode => ("set-codex-mode", "Codex's mode", ""),
+            Pick::IdleExit => ("set-idle-exit", "Close the server's helper", "How long raylithd waits once no window is connected and nothing's running or waiting for you. Within it, connecting again opens the window as you left it."),
+            Pick::OnClose => ("set-on-close", "Prompts still running", "When you close or disconnect the last window on a project. Stopping turns down any question and ends the commands Claude is running."),
         };
         let mut choices = self.pick_choices(p, cx);
         let server = self.server.clone();
@@ -187,29 +207,35 @@ impl Workspace {
     fn page_tabs(&self, page: Page, cx: &mut Context<Self>) -> Div {
         let colors = motion::TabColors { pane: hex(theme::CARD), near: hex(theme::SIDEBAR), far: hex(theme::CHROME) };
         let pages = [("settings-raylith", "Raylith".to_string(), Page::Raylith), ("settings-here", self.place(), Page::Here), ("settings-github", "GitHub".to_string(), Page::Github)];
-        let mut bar = h_flex().h(px(TABS_H)).items_end();
+        let front = pages.iter().position(|(_, _, p)| *p == page).unwrap_or(0);
+        // the page showing stands on top of the others, as the editor's tab in front does
+        let mut stack = motion::Stack::new("settings-stack", front);
         for (k, (id, label, p)) in pages.into_iter().enumerate() {
-            let front = p == page;
-            bar = bar.child(
+            let shown = k == front;
+            // the first stands straight up from the sheet's left edge
+            let ends = (if k == 0 { End::Edge } else { End::Foot }, End::Foot);
+            stack = stack.tab(
+                k as u64,
                 h_flex()
                     .id(id)
                     .debug_selector(move || id.into())
                     .relative()
                     .h_full()
-                    // the first stands straight up from the sheet's left edge
-                    .ml(px(if k == 0 { -motion::FLARE } else { -2. * motion::FLARE }))
+                    // only their feet overlap
+                    .when(k > 0, |d| d.ml(px(-2. * motion::FLARE)))
                     .px(px(motion::FLARE + 16.))
                     .pt_0p5()
                     .items_center()
                     .text_sm()
-                    .when(front, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .text_color(hex(if front { theme::INK } else { theme::CARD }))
+                    .when(shown, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .text_color(hex(if shown { theme::INK } else { theme::CARD }))
                     .cursor_pointer()
-                    .child(motion::tab(usize::from(!front), colors, (if k == 0 { End::Edge } else { End::Foot }, End::Foot)))
+                    .child(motion::sheet_tab(usize::from(!shown), colors, ends, theme::RADIUS_LG))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_page(p, cx))),
             );
         }
+        let bar = h_flex().h(px(TABS_H)).items_end().child(div().h_full().ml(px(-motion::FLARE)).child(stack));
         // Done: a teal tab standing up from the sheet's right edge
         let teal = motion::TabColors { pane: hex(theme::TEAL), near: hex(theme::TEAL), far: hex(theme::TEAL) };
         bar.child(div().flex_1()).child(
@@ -226,7 +252,7 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(hex(theme::WHITE))
                 .cursor_pointer()
-                .child(motion::tab(0, teal, (End::Foot, End::Edge)))
+                .child(motion::sheet_tab(0, teal, (End::Foot, End::Edge), theme::RADIUS_LG))
                 .child("Done")
                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
         )
@@ -300,11 +326,18 @@ impl Workspace {
             let shown = |p: &Pick| match p {
                 Pick::ClaudeMode | Pick::ClaudeModel => claude != Some(false),
                 Pick::CodexMode | Pick::CodexModel => codex != Some(false),
-                Pick::Agent => true,
+                _ => true,
             };
             let picks: Vec<Row> = settings::PICKS.iter().filter(|p| shown(p)).map(|p| self.pick_row(page, *p, &s, cx)).collect();
             let color = self.color_row(page, &s, cx);
-            rows = rows.child(Self::heading("New conversations")).children(picks.into_iter().map(|r| Self::row(r, cx))).child(Self::heading("Colors")).child(Self::row(color, cx));
+            let leaving: Vec<Row> = settings::LEAVING.iter().map(|p| self.pick_row(page, *p, &s, cx)).collect();
+            rows = rows
+                .child(Self::heading("New conversations"))
+                .children(picks.into_iter().map(|r| Self::row(r, cx)))
+                .child(Self::heading("When you leave"))
+                .children(leaving.into_iter().map(|r| Self::row(r, cx)))
+                .child(Self::heading("Colors"))
+                .child(Self::row(color, cx));
             if page == Page::Raylith {
                 rows = rows.child(Self::heading("GitHub")).children(self.github_rows(&s).into_iter().map(|r| Self::row(r, cx)));
             }
@@ -317,7 +350,7 @@ impl Workspace {
             .min_h_0()
             .bg(hex(theme::CARD))
             .lift()
-            .rounded_t(px(0.)) // where the first tab and Done stand
+            // round at the top, where the Raylith and Done tabs reach down to fill its corners
             .p_4()
             .gap_1()
             .text_color(hex(theme::INK))

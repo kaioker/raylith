@@ -199,6 +199,17 @@ pub enum End {
 /// further back it stands. Where tabs fill a panel from edge to edge they all reach
 /// its top. Give the tab an id and make this its first child.
 pub fn tab(depth: usize, colors: TabColors, ends: (End, End)) -> impl IntoElement {
+    tab_shaped(depth, colors, ends, ends == (End::Foot, End::Foot), px(0.))
+}
+
+/// A tab whose top corners are round wherever it stands, standing on a sheet whose
+/// top corners are round by `bevel`: where it's at the sheet's edge it reaches down
+/// into that corner and fills it (the settings' pages).
+pub fn sheet_tab(depth: usize, colors: TabColors, ends: (End, End), bevel: Pixels) -> impl IntoElement {
+    tab_shaped(depth, colors, ends, true, bevel)
+}
+
+fn tab_shaped(depth: usize, colors: TabColors, ends: (End, End), round: bool, bevel: Pixels) -> impl IntoElement {
     backdrop(move |bounds, hovered, window, cx| {
         let at = glide("depth", depth as f32, window, cx);
         let rest = colors.at(at);
@@ -210,7 +221,7 @@ pub fn tab(depth: usize, colors: TabColors, ends: (End, End)) -> impl IntoElemen
         b.origin.y += down;
         b.size.height -= down;
         // a panel's tabs round off only the front one, easing as it changes
-        let r = if ends == (End::Foot, End::Foot) { theme::TAB_RADIUS } else { theme::TAB_RADIUS * (1. - at.min(1.)) };
+        let r = if round { theme::TAB_RADIUS } else { theme::TAB_RADIUS * (1. - at.min(1.)) };
         let shape = Shape { ends, r: px(r), feet: true };
         // no line down an area's edge, where the tab is one with what's under it
         let shoulder = b.top() + px(r);
@@ -225,6 +236,23 @@ pub fn tab(depth: usize, colors: TabColors, ends: (End, End)) -> impl IntoElemen
         }
         if let Ok(p) = tab_outline(PathBuilder::fill(), b, shape, b.bottom()).build() {
             window.paint_path(p, color);
+        }
+        // down into the round corner of the sheet under it, at the sheet's edge
+        if bevel > px(0.) {
+            let f = px(FLARE);
+            for (side, x, inward) in [(ends.0, b.left() + f, bevel), (ends.1, b.right() - f, -bevel)] {
+                if side != End::Edge {
+                    continue;
+                }
+                let mut p = PathBuilder::fill();
+                p.move_to(point(x, b.bottom()));
+                p.line_to(point(x, b.bottom() + bevel));
+                p.arc_to(point(bevel, bevel), px(0.), false, inward > px(0.), point(x + inward, b.bottom()));
+                p.close();
+                if let Ok(p) = p.build() {
+                    window.paint_path(p, color);
+                }
+            }
         }
         if let Ok(p) = tab_outline(PathBuilder::stroke(px(1.)), b, shape, shoulder).build() {
             window.paint_path(p, theme::alpha(theme::BLACK, 0.16));

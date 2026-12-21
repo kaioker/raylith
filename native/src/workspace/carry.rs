@@ -42,6 +42,15 @@ pub(super) fn register(window: &Window, cx: &mut Context<Workspace>) {
     all.push(entry);
 }
 
+/// Whether a window other than `me` is open on `server`'s `root`, and staying.
+pub(super) fn others_on(me: EntityId, server: &str, root: &str, cx: &App) -> bool {
+    let Some(all) = cx.try_global::<Windows>() else { return false };
+    all.0.iter().filter(|(_, ws)| ws.entity_id() != me).filter_map(|(_, ws)| ws.upgrade()).any(|ws| {
+        let o = ws.read(cx);
+        o.server == server && o.target.root == root && !o.leaving && !o.lost
+    })
+}
+
 #[cfg(test)]
 pub(super) fn workspace_in(window: AnyWindowHandle, cx: &App) -> Option<Entity<Workspace>> {
     cx.try_global::<Windows>()?.0.iter().find(|(w, _)| *w == window)?.1.upgrade()

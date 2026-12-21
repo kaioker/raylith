@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -73,8 +74,6 @@ func (s *Server) removeState() {
 	os.Remove(s.state.path)
 }
 
-// watchIdle calls quit once there have been no clients, no running turn and no
-// question waiting for you for the whole of idle (checked every few seconds).
 // idle: no window is connected, and no conversation is working or waiting for you.
 func (s *Server) idle() bool {
 	s.mu.Lock()
@@ -91,18 +90,58 @@ func (s *Server) idle() bool {
 	return true
 }
 
-func (s *Server) watchIdle(idle time.Duration, quit func()) {
+// never: an idle exit that's off.
+const never = time.Duration(-1)
+
+// setIdleExit changes how long the daemon waits, idle, before it exits: never,
+// or 0 for as soon as nothing is running (the app sends its setting, live).
+func (s *Server) setIdleExit(d time.Duration) {
+	s.idleExit.Store(int64(d))
+}
+
+// watchIdle calls quit once there have been no clients, no running turn and no
+// question waiting for you for the whole of the idle exit (checked each second).
+func (s *Server) watchIdle(quit func(time.Duration)) {
 	var since time.Time
-	for range time.Tick(min(idle/4, 10*time.Second)) {
-		if !s.idle() {
+	for range time.Tick(time.Second) {
+		d := time.Duration(s.idleExit.Load())
+		if d < 0 || !s.idle() {
 			since = time.Time{}
 			continue
 		}
 		if since.IsZero() {
 			since = time.Now()
-		} else if time.Since(since) >= idle {
-			quit()
+		}
+		if time.Since(since) >= d {
+			quit(d)
 			return
 		}
 	}
+}
+
+// handleIdle takes the app's setting: a duration ("24h", "0s") or "never".
+func (s *Server) handleIdle(c *Conn, raw json.RawMessage) (any, error) {
+	p, err := decode[struct {
+		IdleExit string `json:"idleExit"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	d, err := parseIdle(p.IdleExit)
+	if err != nil {
+		return nil, err
+	}
+	s.setIdleExit(d)
+	return map[string]any{}, nil
+}
+
+func parseIdle(v string) (time.Duration, error) {
+	if v == "never" {
+		return never, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("not a time to wait: %q", v)
+	}
+	return d, nil
 }

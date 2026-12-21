@@ -640,7 +640,7 @@ fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
         .debug_selector(|| selector.clone())
         .id(SharedString::from(selector.clone()))
         .w_full()
-        .pl(px(36.))
+        .pl(px(22.)) // the dash where the hosts' rows start
         .pr_2()
         .py_0p5()
         .round()

@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -58,6 +59,10 @@ type Server struct {
 
 	index fileIndex // for fs.find
 
+	layout layoutStore // what the window had open (layout.go)
+
+	idleExit atomic.Int64 // how long idle before exiting (state.go); never: off
+
 	// where the open conversations are noted on exit and found on start (reopen.go); "" = not kept
 	openPath string
 }
@@ -86,10 +91,12 @@ func NewServer(root, token string, ac AgentConfig) *Server {
 	s.agent = NewAgents(s, ac)
 	s.watcher = StartWatcher(s, raiseFileLimit())
 	s.handlers = map[string]handler{
-		"info": s.handleInfo,
+		"info":        s.handleInfo,
+		"daemon.idle": s.handleIdle,
 	}
 	registerFS(s)
 	registerTerm(s)
+	registerLayout(s)
 	registerGit(s)
 	registerGitHub(s)
 	registerAgent(s)

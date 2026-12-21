@@ -712,3 +712,71 @@ fn files_that_arent_text_open_in_a_preview() {
     assert!(settle(cx, |_| std::fs::read(&local).is_ok_and(|b| b.len() == 8)), "never copied to {}", local.display());
     let _ = std::fs::remove_file(&local);
 }
+
+#[test]
+#[ignore]
+fn connecting_again_opens_what_was_open() {
+    let mut cx = crate::testkit::ui_app();
+    let d = crate::testkit::local_daemon("ui-layout");
+    let repo = d.repo().expect("local").to_path_buf();
+    std::fs::create_dir_all(repo.join("lib/deep")).expect("mkdir");
+    std::fs::write(repo.join("lib/deep/x.rs"), "fn x() {}\n").expect("write");
+    let mut open = || {
+        let conn = d.connected();
+        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+        let ws = w.root(&mut cx).expect("workspace window");
+        (ws, VisualTestContext::from_window(w.into(), &cx).into_mut())
+    };
+    // the first window: two files after the conversation, the first in front, the
+    // terminal shut, Changes showing, a folder open
+    let (ws, vcx) = open();
+    let a = open_file(&ws, vcx, "a.txt");
+    open_file(&ws, vcx, "lib/deep/x.rs");
+    ws.update_in(vcx, |w, window, cx| {
+        w.activate(a, window, cx);
+        w.terminal_open = false;
+        w.show_side(true, cx);
+        w.tree.update(cx, |t, cx| t.expand("lib/deep", cx));
+    });
+    let want = ws.read_with(vcx, |w, cx| w.layout(cx));
+    assert_eq!(want.tabs.len(), 2, "the conversation not started yet isn't kept: {want:?}");
+    // the daemon has it once the window has said so
+    assert!(
+        settle(vcx, |_| {
+            let got = smol::block_on(d.rpc.call("layout.get", serde_json::json!({}))).ok();
+            got.and_then(|v| serde_json::from_value::<super::layout::Layout>(v["layout"].clone()).ok()).as_ref() == Some(&want)
+        }),
+        "the layout never reached the daemon"
+    );
+    // a new window on the project opens as that one was
+    let (again, vcx2) = open();
+    assert!(settle(vcx2, |cx| titles(&again, cx).iter().any(|t| t == "x.rs")), "the files never came back: {:?}", titles(&again, vcx2));
+    let back = again.read_with(vcx2, |w, cx| w.layout(cx));
+    assert_eq!(back, want);
+    let shown = again.read_with(vcx2, |w, _| w.active.map(|i| w.tabs[i].path.clone()));
+    assert_eq!(shown.as_deref(), Some("a.txt"), "the tab in front");
+    // the new conversation the window starts with stays first, as it was
+    assert!(again.read_with(vcx2, |w, _| w.tabs[0].claude.is_some()), "tabs: {:?}", titles(&again, vcx2));
+    assert!(again.read_with(vcx2, |w, _| !w.terminal_open && w.show_changes), "the terminal and Changes");
+    assert!(again.read_with(vcx2, |w, cx| w.tree.read(cx).open_folders().contains(&"lib/deep".to_string())), "the folder");
+}
+
+#[test]
+#[ignore]
+fn leaving_follows_the_settings() {
+    use crate::settings::{self, Pick};
+    let (_d, ws, cx) = open("ui-leave");
+    let sent = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.idle_sent.clone());
+    assert_eq!(sent(&ws, cx).as_deref(), Some("24h"), "the built-in idle exit goes to the daemon");
+    // Raylith's, then this server's own, which goes first; each sent as it changes
+    let server = ws.read_with(cx, |w, _| w.server.clone());
+    cx.update(|_, cx| settings::update(cx, |s| s.set(None, Pick::IdleExit, Some("0s".into()))));
+    cx.run_until_parked();
+    assert_eq!(sent(&ws, cx).as_deref(), Some("0s"));
+    cx.update(|_, cx| settings::update(cx, |s| s.set(Some(&server), Pick::IdleExit, Some("never".into()))));
+    cx.run_until_parked();
+    assert_eq!(sent(&ws, cx).as_deref(), Some("never"));
+    // nothing running: closing doesn't wait to stop anything, whatever the setting
+    cx.update(|_, cx| settings::update(cx, |s| s.set(None, Pick::OnClose, Some(settings::STOP.into()))));
+    assert!(ws.update_in(cx, |w, window, cx| w.may_close(window, cx)), "held the window with nothing to stop");
+}

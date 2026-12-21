@@ -19,14 +19,30 @@ pub enum Pick {
     /// "" leaves it to Codex
     CodexMode,
     CodexModel,
+    /// how long the server's raylithd waits, nothing connected or running, before
+    /// it exits: a duration ("24h"; "0s": as soon as that's so) or "never"
+    IdleExit,
+    /// what closing or disconnecting a window does to prompts still running:
+    /// "leave" them, or "stop" them
+    OnClose,
 }
 
+/// What a new conversation starts with.
 pub const PICKS: [Pick; 5] = [Pick::Agent, Pick::ClaudeModel, Pick::ClaudeMode, Pick::CodexModel, Pick::CodexMode];
+/// What happens when you leave a server.
+pub const LEAVING: [Pick; 2] = [Pick::IdleExit, Pick::OnClose];
+
+pub const STOP: &str = "stop";
 
 impl Pick {
     /// What it starts as when nothing's set.
     pub fn built_in(self) -> &'static str {
-        if self == Pick::ClaudeMode { DEFAULT_MODE } else { "" }
+        match self {
+            Pick::ClaudeMode => DEFAULT_MODE,
+            Pick::IdleExit => "24h",
+            Pick::OnClose => "leave",
+            _ => "",
+        }
     }
 }
 
@@ -44,6 +60,10 @@ pub struct Picks {
     pub codex_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_exit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_close: Option<String>,
 }
 
 impl Picks {
@@ -54,6 +74,8 @@ impl Picks {
             Pick::ClaudeModel => &mut self.claude_model,
             Pick::CodexMode => &mut self.codex_mode,
             Pick::CodexModel => &mut self.codex_model,
+            Pick::IdleExit => &mut self.idle_exit,
+            Pick::OnClose => &mut self.on_close,
         }
     }
 
@@ -64,6 +86,8 @@ impl Picks {
             Pick::ClaudeModel => &self.claude_model,
             Pick::CodexMode => &self.codex_mode,
             Pick::CodexModel => &self.codex_model,
+            Pick::IdleExit => &self.idle_exit,
+            Pick::OnClose => &self.on_close,
         };
         v.as_deref()
     }

@@ -44,7 +44,7 @@ func main() {
 	token := flag.String("token", "", "auth token (random if empty)")
 	stateFile := flag.String("state", "", "write {pid, addr, token, tag, busy} here (mode 0600) so the app can find and reuse this daemon; removed on exit")
 	tag := flag.String("tag", "", "build id recorded in the state file (the app uses it to replace an outdated daemon)")
-	idleExit := flag.Duration("idle-exit", 0, "exit after this long with no clients, no turn running and no question waiting (0 = never); open conversations come back with the next daemon")
+	idleExit := flag.Duration("idle-exit", 0, "exit after this long with no clients, no turn running and no question waiting (0 = never; the app can change it live, 0 included); open conversations come back with the next daemon")
 	detach := flag.Bool("detach", false, "start in the background, detached from this terminal/SSH session; prints the ready line and returns")
 	flag.BoolVar(&keepClaudeVersions, "keep-claude-versions", false, "don't remove old Claude Code versions from ~/.local/share/claude/versions")
 	trashDays := flag.Int("trash-days", 30, "remove deleted files from .raylith/trash for good after this many days (0 = never by age)")
@@ -139,8 +139,11 @@ func main() {
 	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
 	go func() { quit(fmt.Sprint((<-sig).String())) }()
 	if *idleExit > 0 {
-		go srv.watchIdle(*idleExit, func() { quit(fmt.Sprintf("idle for %s", *idleExit)) })
+		srv.setIdleExit(*idleExit)
+	} else {
+		srv.setIdleExit(never)
 	}
+	go srv.watchIdle(func(d time.Duration) { quit(fmt.Sprintf("idle for %s", d)) })
 
 	log.Printf("serving %s on %s (pid %d)", absRoot, ln.Addr(), os.Getpid())
 	if err := http.Serve(ln, srv); err != nil {

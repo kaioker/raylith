@@ -337,6 +337,11 @@ impl FileTree {
         cx.notify();
     }
 
+    /// The folders open now, the top one left out.
+    pub(crate) fn open_folders(&self) -> Vec<String> {
+        self.expanded.iter().filter(|p| !p.is_empty()).cloned().collect()
+    }
+
     /// Opens `path` and every folder above it.
     pub(crate) fn expand(&mut self, path: &str, cx: &mut Context<Self>) {
         let mut at = String::new();

@@ -1129,6 +1129,15 @@ impl AgentPane {
         cx.notify();
     }
 
+    /// Shows `sid` first: instead of the latest when it hasn't attached yet, else now.
+    pub fn begin_with(&mut self, sid: String, cx: &mut Context<Self>) {
+        if self.begin.is_some() {
+            self.begin = Some(Begin::This(Box::new(Draft::of(sid))));
+        } else if self.current.as_deref() != Some(sid.as_str()) {
+            self.open(sid, cx);
+        }
+    }
+
     pub fn open(&mut self, sid: String, cx: &mut Context<Self>) {
         self.open_seq += 1;
         let seq = self.open_seq;

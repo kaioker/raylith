@@ -1,0 +1,164 @@
+//! What the window had open, kept by the project's raylithd (layout.go) for as long
+//! as it runs: connect again within its 24 hours, from either computer, and the
+//! window opens as you left it. Its tabs in order (files, pictures and
+//! conversations), the one in front, the terminal, Files or Changes, and the
+//! folders open in the tree. Saved a moment after anything changes.
+
+use super::*;
+use crate::agent::Draft;
+use serde::Serialize;
+
+/// How often the window says what it has open, when that changed.
+const EVERY: Duration = Duration::from_secs(2);
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub(super) struct Layout {
+    pub(super) tabs: Vec<Kept>,
+    /// in `tabs`
+    active: Option<usize>,
+    terminal: bool,
+    changes: bool,
+    /// the tree's open folders, from the project's top
+    folders: Vec<String>,
+}
+
+/// One tab worth bringing back: a file (or picture), or a conversation.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Kept {
+    File(String),
+    Chat(String),
+}
+
+impl Workspace {
+    /// What's open now. Unsaved documents, diffs and reviews aren't kept.
+    pub(super) fn layout(&self, cx: &App) -> Layout {
+        let mut tabs = Vec::new();
+        let mut active = None;
+        for (i, t) in self.tabs.iter().enumerate() {
+            let kept = if let Some(c) = &t.claude {
+                c.pane.read(cx).shown().map(|s| Kept::Chat(s.to_string()))
+            } else if t.untitled.is_none() && (t.is_file() || t.preview.as_ref().is_some_and(|p| !p.read(cx).is_changes())) {
+                Some(Kept::File(t.path.clone()))
+            } else {
+                None
+            };
+            if let Some(k) = kept {
+                if self.active == Some(i) {
+                    active = Some(tabs.len());
+                }
+                tabs.push(k);
+            }
+        }
+        let mut folders = self.tree.read(cx).open_folders();
+        folders.sort();
+        Layout { tabs, active, terminal: self.terminal_open, changes: self.show_changes, folders }
+    }
+
+    /// Asks the daemon what this project's window had open, opens it, then keeps
+    /// it told. Only for a window that opens on its own (not a tab pulled out).
+    pub(super) fn keep_layout(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        let rpc = self.rpc.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if restore
+                && let Ok(v) = rpc.call("layout.get", json!({})).await
+                && let Ok(l) = serde_json::from_value::<Layout>(v["layout"].clone())
+                && l != Layout::default()
+            {
+                restore_layout(&this, &rpc, l, cx).await;
+            }
+            let mut sent: Option<Layout> = None;
+            loop {
+                smol::Timer::after(EVERY).await;
+                let Ok(now) = this.update(cx, |this, cx| this.layout(cx)) else { return };
+                if sent.as_ref() == Some(&now) {
+                    continue;
+                }
+                if rpc.is_closed() {
+                    return;
+                }
+                if rpc.call("layout.set", json!({ "layout": now })).await.is_ok() {
+                    sent = Some(now);
+                }
+            }
+        })
+    }
+}
+
+/// Opens `l`'s tabs in its order (the files read one at a time, so they land in
+/// place), the one that was in front, and the rest.
+async fn restore_layout(this: &WeakEntity<Workspace>, rpc: &Rpc, l: Layout, cx: &mut AsyncWindowContext) {
+    // the window's first conversation becomes the first one kept, so it isn't there twice
+    let mut first_chat = true;
+    // each tab's id, in the order kept
+    let mut order: Vec<Option<u64>> = Vec::new();
+    for k in &l.tabs {
+        let id = match k {
+            Kept::Chat(sid) => this
+                .update_in(cx, |this, window, cx| {
+                    if let Some(i) = this.tab_showing(sid, cx) {
+                        return Some(this.tabs[i].id);
+                    }
+                    if std::mem::take(&mut first_chat)
+                        && let Some(i) = this.tabs.iter().position(|t| t.claude.as_ref().is_some_and(|c| c.pane == this.agent.pane))
+                    {
+                        this.agent.pane.update(cx, |p, cx| p.begin_with(sid.clone(), cx));
+                        return Some(this.tabs[i].id);
+                    }
+                    this.open_claude(Draft::of(sid.clone()), window, cx);
+                    this.tabs.last().map(|t| t.id)
+                })
+                .ok()
+                .flatten(),
+            Kept::File(path) => {
+                if let Some(kind) = crate::preview::kind_for(path) {
+                    let path = path.clone();
+                    this.update_in(cx, |this, window, cx| {
+                        this.open_preview(path, kind, window, cx);
+                        this.tabs.last().map(|t| t.id)
+                    })
+                    .ok()
+                    .flatten()
+                } else {
+                    // a file deleted since is left out, quietly
+                    let res = rpc.call("fs.read", json!({ "path": path })).await;
+                    let path = path.clone();
+                    this.update_in(cx, |this, window, cx| match res {
+                        Ok(v) if v["binary"].as_bool() == Some(true) => {
+                            this.open_preview(path, crate::preview::Kind::Other, window, cx);
+                            this.tabs.last().map(|t| t.id)
+                        }
+                        Ok(v) => v["content"].as_str().map(|content| {
+                            this.add_tab(path, content.to_string(), None, window, cx);
+                            this.tabs.last().map_or(0, |t| t.id)
+                        }),
+                        Err(_) => None,
+                    })
+                    .ok()
+                    .flatten()
+                }
+            }
+        };
+        order.push(id);
+    }
+    let _ = this.update_in(cx, |this, window, cx| {
+        // into the order kept; anything else open (a new conversation) stays in front
+        let rank = |id: u64| order.iter().position(|o| *o == Some(id)).map_or(0, |p| p + 1);
+        this.tabs.sort_by_key(|t| rank(t.id));
+        let front = l.active.and_then(|a| order.get(a).copied().flatten()).and_then(|id| this.tabs.iter().position(|t| t.id == id));
+        if let Some(i) = front.or(this.tabs.len().checked_sub(1)) {
+            this.activate(i, window, cx);
+        }
+        this.terminal_open = l.terminal;
+        this.show_side(l.changes, cx);
+        let mut folders = l.folders.clone();
+        folders.sort_by_key(|f| f.matches('/').count());
+        this.tree.update(cx, |t, cx| {
+            for f in &folders {
+                t.expand(f, cx);
+            }
+        });
+        cx.notify();
+    });
+}

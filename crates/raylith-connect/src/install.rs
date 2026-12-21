@@ -252,7 +252,7 @@ pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> R
     let out = run(
         host,
         &format!(
-            "{daemon} -root {root} -listen 127.0.0.1:0 -state {state} -tag {tag} -idle-exit 12h -detach",
+            "{daemon} -root {root} -listen 127.0.0.1:0 -state {state} -tag {tag} -idle-exit 24h -detach",
             daemon = crate::remote_quote(&i.daemon),
             state = crate::remote_quote(&format!("{}/.raylith/daemon.json", i.root)),
             tag = i.version,

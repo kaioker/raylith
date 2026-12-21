@@ -148,6 +148,8 @@ pub struct Workspace {
     message: SharedString,
     focus: FocusHandle,
     on_disconnect: Option<OnDisconnect>,
+    /// the idle exit last sent to the daemon (leave.rs)
+    idle_sent: Option<String>,
     lost: bool,
     untitled_count: usize,
     /// the tab bar as last painted
@@ -251,6 +253,7 @@ impl Workspace {
         let terminal = cx.new(|cx| TerminalView::new(rpc.clone(), cx));
         let subs = vec![
             crate::servers::watch(cx),
+            Self::keep_idle_exit(cx),
             cx.subscribe_in(&tree, window, Self::on_tree),
             cx.subscribe_in(&git, window, Self::on_git),
             // commits, branch switches and pulls made outside Raylith show when you come back
@@ -288,6 +291,7 @@ impl Workspace {
             message: "".into(),
             focus,
             on_disconnect: Some(on_disconnect),
+            idle_sent: None,
             lost: false,
             untitled_count: 0,
             strip: Rc::default(),
@@ -300,6 +304,13 @@ impl Workspace {
             _subs: subs,
             _tasks: tasks,
         };
+        this.send_idle_exit(cx);
+        // a window of its own opens as the last one here was left, and keeps the
+        // daemon told (layout.rs); a tab pulled out into a window leaves that alone
+        if tab.is_none() {
+            let kept = this.keep_layout(open_file.is_none(), window, cx);
+            this._tasks.push(kept);
+        }
         match tab {
             None | Some(Carried::Claude(_)) => this.show_claude(window, cx),
             Some(t) => {
@@ -835,7 +846,7 @@ impl Workspace {
                 if answer.await == Ok(0) {
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.leaving = true;
-                        this.disconnect(window, cx);
+                        this.go_back(true, window, cx);
                     });
                 }
             });
@@ -843,6 +854,21 @@ impl Workspace {
             return;
         }
         self.leaving = true;
+        self.go_back(true, window, cx);
+    }
+
+    /// Back to the hosts and folders; first, with `stop`, the prompts still
+    /// running are stopped if the settings say so (leave.rs).
+    fn go_back(&mut self, stop: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if stop && self.stops_on_leave(cx) {
+            let rpc = self.rpc.clone();
+            let task = cx.spawn_in(window, async move |this, cx| {
+                leave::stop_running(rpc).await;
+                let _ = this.update_in(cx, |this, window, cx| this.go_back(false, window, cx));
+            });
+            self._tasks.push(task);
+            return;
+        }
         self.rpc.close();
         self.link = None; // windows pulled out of this one keep it up
         if let Some(go) = self.on_disconnect.take() {
@@ -964,17 +990,30 @@ impl Workspace {
 
     /// Closing the window: asks first when a tab has unsaved changes.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.leaving || !self.tabs.iter().any(|t| t.dirty) {
+        if self.leaving {
             return true;
         }
-        let answer = window.prompt(PromptLevel::Warning, "Some files have unsaved changes.", Some("Close the window anyway? Your changes will be lost."), &["Close", "Cancel"], cx);
+        let dirty = self.tabs.iter().any(|t| t.dirty);
+        let stop = self.stops_on_leave(cx);
+        if !dirty && !stop {
+            return true;
+        }
+        let answer = dirty.then(|| window.prompt(PromptLevel::Warning, "Some files have unsaved changes.", Some("Close the window anyway? Your changes will be lost."), &["Close", "Cancel"], cx));
+        let rpc = self.rpc.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update_in(cx, |this, window, _| {
-                    this.leaving = true;
-                    window.remove_window();
-                });
+            if let Some(answer) = answer
+                && answer.await != Ok(0)
+            {
+                return;
             }
+            // the prompts still running, as the settings say (leave.rs)
+            if stop {
+                leave::stop_running(rpc).await;
+            }
+            let _ = this.update_in(cx, |this, window, _| {
+                this.leaving = true;
+                window.remove_window();
+            });
         });
         self._tasks.push(task);
         false
@@ -1509,6 +1548,8 @@ impl Drop for Workspace {
 }
 
 mod carry;
+mod layout;
+mod leave;
 mod naming;
 mod prefs;
 mod tabs;
