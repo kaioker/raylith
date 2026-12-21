@@ -24,7 +24,8 @@ import (
 type codexLimits struct {
 	Windows   []limitWindow `json:"windows"`
 	Exhausted bool          `json:"exhausted"`
-	At        int64         `json:"at"` // unix ms of the reading
+	At        int64         `json:"at"`             // unix ms of the reading
+	Plan      string        `json:"plan,omitempty"` // the ChatGPT plan: "plus", "pro"…
 }
 
 // quotaStatus is ACP's quota status (the parts used here).
@@ -99,6 +100,17 @@ func (a *Agents) noteCodexQuota(raw json.RawMessage) (*codexLimits, error) {
 	}
 	l := quotaLimits(q, time.Now())
 	a.info.mu.Lock()
+	if prev := a.info.codex; prev != nil {
+		l.Plan = prev.Plan
+	}
+	a.info.mu.Unlock()
+	if l.Plan == "" {
+		// the quota status doesn't name the plan; Codex's own log does
+		if logged, err := rolloutLimits(codexHome()); err == nil {
+			l.Plan = logged.Plan
+		}
+	}
+	a.info.mu.Lock()
 	a.info.codex = l
 	a.info.mu.Unlock()
 	a.srv.Broadcast("codex.limits", l)
@@ -168,6 +180,7 @@ type rollout struct {
 		RateLimits *struct {
 			Primary   *rolloutWindow `json:"primary"`
 			Secondary *rolloutWindow `json:"secondary"`
+			PlanType  string         `json:"plan_type"`
 		} `json:"rate_limits"`
 	} `json:"payload"`
 }
@@ -196,7 +209,7 @@ func rolloutLimits(home string) (*codexLimits, error) {
 }
 
 func rolloutToLimits(r rollout, now time.Time) *codexLimits {
-	l := &codexLimits{Windows: []limitWindow{}, At: now.UnixMilli()}
+	l := &codexLimits{Windows: []limitWindow{}, At: now.UnixMilli(), Plan: r.Payload.RateLimits.PlanType}
 	if t, err := time.Parse(time.RFC3339, r.Timestamp); err == nil {
 		l.At = t.UnixMilli()
 	}

@@ -2,7 +2,7 @@
 //! read and written through raylithd (fs.read / fs.write), so the same window
 //! works on this computer and on any SSH host.
 
-use crate::agent::{AgentEvent, AgentPane, Begin, ClaudeLine, Draft, EditorContext, HostSummary, ReviewRequest, State};
+use crate::agent::{AgentEvent, AgentPane, Begin, ClaudeLine, CodexLine, Draft, EditorContext, HostSummary, ReviewRequest, State};
 use crate::review::{ReviewEvent, ReviewView};
 use crate::connect::{Connected, Link};
 use crate::diffview::{DiffEvent, DiffView, Side as DiffSide};
@@ -1109,7 +1109,12 @@ impl Workspace {
             .children(self.sb_agents(cx))
             .when_some(sum.conversation.clone(), |d, c| d.child(sb_item("sb-conv").tooltip(tip("Model and permission mode of this conversation (change them under the message box)")).child(c)))
             .when_some(sum.context.clone(), |d, c| {
-                let t = format!("Context: {} of {} tokens. Claude Code compacts the conversation when it fills up; /compact does it now, /clear starts fresh.", crate::inspect::thousands(c.used), crate::inspect::thousands(c.max));
+                let (used, max) = (crate::inspect::thousands(c.used), crate::inspect::thousands(c.max));
+                let t = if sum.codex {
+                    format!("Context: {used} of {max} tokens. Codex compacts the conversation when it fills up.")
+                } else {
+                    format!("Context: {used} of {max} tokens. Claude Code compacts the conversation when it fills up; /compact does it now, /clear starts fresh.")
+                };
                 d.child(sb_item("sb-ctx").tooltip(tip(t)).child(div().opacity(0.6).child("Context")).child(usage_bar(c.pct)).child(format!("{}%", c.pct)))
             })
             .children(self.sb_usage(&sum, cx))
@@ -1171,8 +1176,11 @@ impl Workspace {
         )
     }
 
-    /// Claude Code on this host: version and plan, or what's missing.
-    fn sb_claude(&self, sum: &HostSummary, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Claude Code on this host: version and plan, or what's missing. Codex, with Codex on screen.
+    fn sb_claude(&self, sum: &HostSummary, cx: &mut Context<Self>) -> Stateful<Div> {
+        if let Some(line) = &sum.codex_line {
+            return self.sb_codex(line, cx);
+        }
         let (text, t, color) = match &sum.claude {
             None => ("Claude …".to_string(), "Checking Claude Code on this host".to_string(), hex(theme::CARD)),
             Some(ClaudeLine::NotInstalled) => ("Install Claude Code".into(), "Claude Code isn't installed on this host: open the Claude tab to install it".into(), hex(theme::WARNING_LIGHT)),
@@ -1186,6 +1194,24 @@ impl Workspace {
             match agent.claude_ready() {
                 Some(true) => cx.open_url(if agent.on_subscription() { "https://claude.ai/settings/billing" } else { "https://console.anthropic.com/settings/billing" }),
                 _ => this.show_claude(window, cx),
+            }
+        }))
+    }
+
+    /// Codex on this host: its ChatGPT plan, or what's missing.
+    fn sb_codex(&self, line: &CodexLine, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (text, t, color, ready) = match line {
+            CodexLine::Checking => ("Codex".to_string(), "Checking Codex on this host".to_string(), hex(theme::CARD), false),
+            CodexLine::Unsupported(why) => ("Codex can't run here".into(), why.clone(), hex(theme::WARNING_LIGHT), false),
+            CodexLine::NotInstalled => ("Install Codex".into(), "Codex isn't installed on this host: open the Agent tab to install it".into(), hex(theme::WARNING_LIGHT), false),
+            CodexLine::Ready(Some(plan)) => (format!("Codex · {plan}"), format!("Codex on this host, using your ChatGPT {plan} plan.\nClick to see your Codex usage on chatgpt.com"), hex(theme::CARD), true),
+            CodexLine::Ready(None) => ("Codex".into(), "Codex on this host.\nClick to see your Codex usage on chatgpt.com".into(), hex(theme::CARD), true),
+        };
+        sb_button("sb-claude").tooltip(tip(t)).text_color(color).child(text).on_click(cx.listener(move |this, _, window, cx| {
+            if ready {
+                cx.open_url("https://chatgpt.com/codex/settings/usage");
+            } else {
+                this.show_claude(window, cx);
             }
         }))
     }

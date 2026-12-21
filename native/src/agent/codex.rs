@@ -35,6 +35,23 @@ pub struct CodexStatus {
 const INSTALL_WAIT: Duration = Duration::from_secs(15 * 60);
 
 impl AgentPane {
+    /// Codex on this host, for the status bar.
+    pub(super) fn codex_line(&self) -> super::CodexLine {
+        use super::CodexLine;
+        let Some(s) = &self.codex_status else { return CodexLine::Checking };
+        if !s.unsupported.is_empty() {
+            return CodexLine::Unsupported(s.unsupported.clone());
+        }
+        if !s.installed {
+            return CodexLine::NotInstalled;
+        }
+        let plan = self.codex_limits.as_ref().map(|l| l.plan.as_str()).filter(|p| !p.is_empty()).map(|p| {
+            let mut c = p.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        });
+        CodexLine::Ready(plan)
+    }
+
     /// Asks the host about Codex: is it there, and what does it offer?
     pub(super) fn ask_codex(&mut self, cx: &mut Context<Self>) {
         if self.codex_status.as_ref().is_none_or(|s| !s.installed) {

@@ -228,7 +228,7 @@ func TestCodexLimitsFromItsLog(t *testing.T) {
 	line := func(primary float64) string {
 		return `{"timestamp":"2026-12-20T19:56:01.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex",` +
 			`"primary":{"used_percent":` + strconv.FormatFloat(primary, 'f', -1, 64) + `,"window_minutes":300,"resets_at":` + strconv.FormatInt(soon, 10) + `},` +
-			`"secondary":{"used_percent":40,"window_minutes":10080,"resets_at":` + strconv.FormatInt(gone, 10) + `}}}}` + "\n"
+			`"secondary":{"used_percent":40,"window_minutes":10080,"resets_at":` + strconv.FormatInt(gone, 10) + `},"plan_type":"plus"}}}` + "\n"
 	}
 	older := "rollout-2026-12-20T15-00-00-a.jsonl"
 	newer := "rollout-2026-12-20T19-56-01-b.jsonl"
@@ -240,7 +240,7 @@ func TestCodexLimitsFromItsLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.Windows) != 2 || l.Windows[0].Label != "5-hour limit" || l.Windows[0].Pct != 6 || l.Windows[0].Resets == "" {
+	if len(l.Windows) != 2 || l.Windows[0].Label != "5-hour limit" || l.Windows[0].Pct != 6 || l.Windows[0].Resets == "" || l.Plan != "plus" {
 		t.Fatalf("the newest log's 5-hour window: %+v", l.Windows)
 	}
 	if w := l.Windows[1]; w.Label != "Weekly limit" || w.Pct != 0 || w.Resets != "" {

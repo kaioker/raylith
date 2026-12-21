@@ -218,12 +218,27 @@ struct CodexLimits {
     exhausted: bool,
     /// unix ms
     at: i64,
+    /// the ChatGPT plan, as Codex's log names it: "plus", "pro"…
+    plan: String,
+}
+
+/// What the status bar says about Codex on this host, when it's Codex on screen.
+pub enum CodexLine {
+    /// not known yet
+    Checking,
+    /// why it can't run here
+    Unsupported(String),
+    NotInstalled,
+    /// its ChatGPT plan, if known ("Plus")
+    Ready(Option<String>),
 }
 
 /// What the status bar shows about Claude on this host and the conversation.
 pub struct HostSummary {
     /// the limits are Codex's (the conversation on screen is Codex's), not Claude's
     pub codex: bool,
+    /// Codex on this host, when it's Codex on screen
+    pub codex_line: Option<CodexLine>,
     /// None while checking
     pub claude: Option<ClaudeLine>,
     pub windows: Vec<LimitWindow>,
@@ -967,6 +982,7 @@ impl AgentPane {
         };
         HostSummary {
             codex,
+            codex_line: codex.then(|| self.codex_line()),
             claude,
             windows,
             rejected,
@@ -3293,15 +3309,15 @@ mod view {
         pane.update(cx, |p, _| {
             p.limits = None;
             p.probe = Some(super::Probe { windows: vec![window("Current session", 40)], ..Default::default() });
-            p.codex_limits = Some(super::CodexLimits { windows: vec![window("5-hour limit", 6), window("Weekly limit", 1)], exhausted: false, at: chrono::Utc::now().timestamp_millis() });
+            p.codex_limits = Some(super::CodexLimits { windows: vec![window("5-hour limit", 6), window("Weekly limit", 1)], exhausted: false, at: chrono::Utc::now().timestamp_millis(), plan: "plus".into() });
             let sum = p.host_summary();
-            assert!(sum.codex);
+            assert!(sum.codex && sum.codex_line.is_some(), "Codex's line, not Claude's");
             assert_eq!(sum.windows.iter().map(|w| (w.label.as_str(), w.pct)).collect::<Vec<_>>(), [("5-hour limit", 6), ("Weekly limit", 1)]);
             assert_eq!(sum.usage_age, Some(0));
         });
         pane.update(cx, |p, cx| p.set_agent("", cx));
         let sum = pane.read_with(cx, |p, _| p.host_summary());
-        assert!(!sum.codex && sum.windows.len() == 1 && sum.windows[0].pct == 40, "Claude's again");
+        assert!(!sum.codex && sum.codex_line.is_none() && sum.windows.len() == 1 && sum.windows[0].pct == 40, "Claude's again");
 
         // Refresh, with Codex never run on this host: it says so, and keeps what it had
         pane.update(cx, |p, cx| {
@@ -3392,6 +3408,8 @@ mod view {
         assert!(installed || format!("{status:?}").contains("install-codex.sh"), "{status:?}");
         pane.update(cx, |p, cx| {
             assert_eq!(p.setup_notice(cx).is_some(), !installed, "the install card shows only while Codex is missing");
+            let line = p.host_summary().codex_line;
+            assert!(if installed { matches!(line, Some(super::CodexLine::Ready(_))) } else { matches!(line, Some(super::CodexLine::NotInstalled)) }, "the status bar says the same");
             p.set_agent("", cx);
             p.claude = None;
             assert!(p.setup_notice(cx).is_none(), "not for Claude");
