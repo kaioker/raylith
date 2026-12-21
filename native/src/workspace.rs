@@ -969,9 +969,6 @@ impl Workspace {
     }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let place = self.place();
-        let color = crate::servers::color(&self.server, cx);
-        let (server, name) = (self.server.clone(), place.clone());
         theme::top_bar().child(
             h_flex()
                 .w_full()
@@ -979,18 +976,6 @@ impl Workspace {
                 .pr(px(14.))
                 .text_color(hex(theme::CARD))
                 .child(h_flex().gap(px(10.)).child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor")).child(div().text_xs().opacity(0.55).child(crate::VERSION)))
-                // which server this window is on, in its color
-                .child(
-                    crate::servers::button("server", crate::servers::short(&place), color, cx)
-                        .debug_selector(|| "server".into())
-                        .flex_none()
-                        .h(px(32.))
-                        .px(px(14.))
-                        .text_base()
-                        .font_weight(FontWeight::BOLD)
-                        .tooltip("The server this window is on. Click to change its color.")
-                        .dropdown_menu(move |menu, _, cx| crate::servers::color_menu(server.clone(), name.clone(), menu, cx)),
-                )
                 .child(div().min_w_0().text_sm().text_color(hex(theme::PAGE)).truncate().child(self.target.root.clone()))
                 .child(div().flex_1())
                 .child(bar_button("settings", crate::icons::extra(gpui_kit::assets::IconName::Settings), if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }).on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))))
@@ -1109,6 +1094,9 @@ impl Workspace {
             format!("Ln {}, Col {}", p.line + 1, p.character + 1)
         });
         let host = self.place();
+        let (server, name) = (self.server.clone(), host.clone());
+        let label = if self.lost { format!("{host} (disconnected)") } else { host };
+        let conn_tip = if self.lost { "Connection lost. Click to change this server's color." } else { "Connected. Click to change this server's color." };
         h_flex()
             .debug_selector(|| "footer".into())
             .h(px(26.))
@@ -1118,18 +1106,20 @@ impl Workspace {
             .text_xs()
             .text_color(hex(theme::CARD))
             .child(
-                // the host's color fills the footer's corner, edge to edge, as a block of its own
-                sb_item("sb-conn")
+                // the server this window is on: its color fills the footer's corner, edge to edge,
+                // and clicking it picks another
+                crate::servers::filled("sb-conn", crate::servers::color(&self.server, cx), cx)
+                    .debug_selector(|| "sb-conn".into())
+                    .flex_none()
                     .h_full()
                     .rounded_none()
                     .pl(px(12.))
                     .pr(px(10.))
                     .mr_1()
-                    .bg(hex(crate::servers::color(&self.server, cx)))
-                    .text_color(hex(theme::WHITE))
-                    .tooltip(tip(if self.lost { "Connection lost" } else { "Connected" }))
-                    .child(div().size(px(7.)).rounded_full().bg(if self.lost { hex(theme::DANGER) } else { hex(theme::WHITE) }))
-                    .child(if self.lost { format!("{host} (disconnected)") } else { host }),
+                    .text_xs()
+                    .tooltip(conn_tip)
+                    .child(h_flex().gap_1().child(div().size(px(7.)).rounded_full().bg(if self.lost { hex(theme::DANGER) } else { hex(theme::WHITE) })).child(label))
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| crate::servers::color_menu(server.clone(), name.clone(), menu, cx)),
             )
             .children(self.sb_git(cx))
             .when(!self.message.is_empty(), |d| d.child(div().px_1p5().text_color(hex(theme::DANGER_SOFT)).truncate().child(self.message.clone())))

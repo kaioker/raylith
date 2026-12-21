@@ -468,13 +468,13 @@ fn servers_have_their_own_colors() {
     for w in [a, b] {
         let vcx = VisualTestContext::from_window(w.into(), &cx).into_mut();
         vcx.run_until_parked();
-        for part in ["server", "composer-server", "sb-conn"] {
+        for part in ["composer-server", "sb-conn"] {
             assert!(vcx.debug_bounds(part).is_some(), "{part} isn't on screen");
         }
     }
-    // the name in the top bar opens the colors; picking one sticks, and only for that server
+    // the name in the footer's corner opens the colors; picking one sticks, and only for that server
     let vcx = VisualTestContext::from_window(a.into(), &cx).into_mut();
-    click(vcx, "server", Modifiers::none());
+    click(vcx, "sb-conn", Modifiers::none());
     vcx.simulate_keystrokes("down enter");
     vcx.run_until_parked();
     let (now_a, now_b) = colors(&cx);

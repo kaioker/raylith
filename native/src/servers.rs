@@ -103,10 +103,15 @@ pub fn watch<T: 'static>(cx: &mut gpui_kit::Context<T>) -> gpui_kit::Subscriptio
 
 /// A button filled with the server's color.
 pub fn button(id: &'static str, label: impl Into<SharedString>, color: u32, cx: &App) -> Button {
+    filled(id, color, cx).label(label)
+}
+
+/// A button filled with the server's color, for what's put in it.
+pub fn filled(id: &'static str, color: u32, cx: &App) -> Button {
     let mut darker = hex(color);
     darker.l *= 0.85;
     let v = ButtonCustomVariant::new(cx).color(hex(color)).foreground(hex(crate::theme::WHITE)).hover(darker).active(darker);
-    Button::new(id).custom(v).bg(hex(color)).label(label)
+    Button::new(id).custom(v).bg(hex(color))
 }
 
 /// The menu under the server's name: its colors.
