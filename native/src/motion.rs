@@ -211,14 +211,15 @@ pub fn tab(depth: usize, colors: TabColors, ends: (End, End)) -> impl IntoElemen
         b.size.height -= down;
         // a panel's tabs round off only the front one, easing as it changes
         let r = if ends == (End::Foot, End::Foot) { theme::TAB_RADIUS } else { theme::TAB_RADIUS * (1. - at.min(1.)) };
-        let shape = Shape { ends, r: px(r) };
+        let shape = Shape { ends, r: px(r), feet: true };
         // no line down an area's edge, where the tab is one with what's under it
         let shoulder = b.top() + px(r);
         // the shade it casts on the lower tabs beside it, painted before it so none falls on itself;
-        // the front one stands highest and casts the most
+        // the front one stands highest and casts the most. It goes straight down the sides, so
+        // its own feet cover it bit by bit; along the bottom, `sheet_shade` takes over.
         let cast = 1. - 0.5 * at.min(1.);
         for w in CAST_WIDTHS {
-            if let Ok(p) = tab_outline(PathBuilder::stroke(px(w)), b, shape, shoulder).build() {
+            if let Ok(p) = tab_outline(PathBuilder::stroke(px(w)), b, Shape { feet: false, ..shape }, shoulder).build() {
                 window.paint_path(p, theme::alpha(theme::BLACK, CAST_ALPHA * cast));
             }
         }
@@ -236,33 +237,74 @@ pub fn tab(depth: usize, colors: TabColors, ends: (End, End)) -> impl IntoElemen
 struct Shape {
     ends: (End, End),
     r: Pixels,
+    /// a foot curves out to the bottom; without, its side goes straight down
+    feet: bool,
 }
 
 /// Up the left side, over the top and down the right; a side at the area's edge only from `edge` up.
-fn tab_outline(mut p: PathBuilder, b: Bounds<Pixels>, Shape { ends: (start, end), r }: Shape, edge: Pixels) -> PathBuilder {
+fn tab_outline(mut p: PathBuilder, b: Bounds<Pixels>, Shape { ends: (start, end), r, feet }: Shape, edge: Pixels) -> PathBuilder {
     let f = px(FLARE);
     let (left, right) = (b.left() + f, b.right() - f);
     // a corner with no radius left is a plain line to it
     let arc = |p: &mut PathBuilder, radius: Pixels, outward: bool, x: Pixels, y: Pixels| {
         if radius < px(0.5) { p.line_to(point(x, y)) } else { p.arc_to(point(radius, radius), px(0.), false, outward, point(x, y)) }
     };
-    if start == End::Foot {
-        p.move_to(b.bottom_left());
-        arc(&mut p, f, false, left, b.bottom() - f);
-    } else {
-        p.move_to(point(left, edge));
+    match start {
+        End::Foot if feet => {
+            p.move_to(b.bottom_left());
+            arc(&mut p, f, false, left, b.bottom() - f);
+        }
+        End::Foot => p.move_to(point(left, b.bottom())),
+        End::Edge => p.move_to(point(left, edge)),
     }
     p.line_to(point(left, b.top() + r));
     arc(&mut p, r, true, left + r, b.top());
     p.line_to(point(right - r, b.top()));
     arc(&mut p, r, true, right, b.top() + r);
-    if end == End::Foot {
-        p.line_to(point(right, b.bottom() - f));
-        arc(&mut p, f, false, b.right(), b.bottom());
-    } else {
-        p.line_to(point(right, edge));
+    match end {
+        End::Foot if feet => {
+            p.line_to(point(right, b.bottom() - f));
+            arc(&mut p, f, false, b.right(), b.bottom());
+        }
+        End::Foot => p.line_to(point(right, b.bottom())),
+        End::Edge => p.line_to(point(right, edge)),
     }
     p
+}
+
+/// The front tab's page stands over the rest of its bar, so it shades the bar's bottom
+/// edge: the [`Stack`] does under its tabs, this does on the empty bar beyond them.
+/// The last child of the bar, which has to be `relative`; the bar's tabs are `strip`'s.
+pub fn sheet_shade(strip: Rc<RefCell<Strip>>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let tabs = strip.borrow().span;
+            for (l, r) in around(bounds.left(), bounds.right(), tabs) {
+                paint_sheet_shade(l, r, bounds.bottom(), window);
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .bottom_0()
+    .w_full()
+    .h(px(CAST_WIDTHS[CAST_WIDTHS.len() - 1] / 2.))
+}
+
+/// The page's shade along a bar's bottom from `left` to `right`: the same strokes as a
+/// tab's side casts, lying flat, so the two meet without a seam.
+fn paint_sheet_shade(left: Pixels, right: Pixels, bottom: Pixels, window: &mut Window) {
+    for w in CAST_WIDTHS {
+        let top = bottom - px(w / 2.);
+        window.paint_quad(gpui_kit::fill(Bounds::from_corners(point(left, top), point(right, bottom)), theme::alpha(theme::BLACK, CAST_ALPHA)));
+    }
+}
+
+/// `left` to `right` in at most two pieces, leaving out `gap`.
+fn around(left: Pixels, right: Pixels, gap: Option<(Pixels, Pixels)>) -> Vec<(Pixels, Pixels)> {
+    let Some((l, r)) = gap else { return vec![(left, right)] };
+    [(left, l.min(right)), (r.max(left), right)].into_iter().filter(|(a, b)| b > a).collect()
 }
 
 /// Tabs in a row that overlap like a hand of cards: the front one covers its
@@ -287,6 +329,8 @@ pub struct Strip {
     pub widths: Vec<Pixels>,
     /// the front tab's left and right in the window, feet and all, where it is drawn now
     pub front: Option<(Pixels, Pixels)>,
+    /// the tabs' own left and right, all of them together
+    pub span: Option<(Pixels, Pixels)>,
 }
 
 /// The place for a tab whose left side is at `x` (from the stack's) among others
@@ -416,7 +460,8 @@ impl Element for Stack {
         let places: Vec<Pixels> = laid.iter().map(|b| b.left() - bounds.left()).collect();
         let at = id.map_or_else(|| places.clone(), |id| self.slide(id, bounds.left(), &places, window, cx));
         let front = laid.get(self.front).zip(at.get(self.front)).map(|(b, x)| (bounds.left() + *x, bounds.left() + *x + b.size.width));
-        *self.strip.borrow_mut() = Strip { origin: bounds.origin, widths: laid.iter().map(|b| b.size.width).collect(), front };
+        let span = Some((bounds.left(), bounds.right()));
+        *self.strip.borrow_mut() = Strip { origin: bounds.origin, widths: laid.iter().map(|b| b.size.width).collect(), front, span };
         // in painting order here too: the tab on top gets the click
         for i in self.back_to_front() {
             let offset = point(at[i] - places[i], px(0.));
@@ -424,8 +469,12 @@ impl Element for Stack {
         }
     }
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut Vec<LayoutId>, _: &mut (), window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut Vec<LayoutId>, _: &mut (), window: &mut Window, cx: &mut App) {
         for i in self.back_to_front() {
+            // the front tab's page shades the others' bottoms; the front tab, feet and all, covers its own
+            if i == self.front {
+                paint_sheet_shade(bounds.left(), bounds.right(), bounds.bottom(), window);
+            }
             self.tabs[i].1.paint(window, cx);
         }
     }
@@ -434,7 +483,7 @@ impl Element for Stack {
 #[cfg(test)]
 mod tests {
     // by name: gpui_kit::* would bring its own `test` macro
-    use super::{OVERLAP, SOFT, Slide, Stack, TabColors, place_for};
+    use super::{OVERLAP, SOFT, Slide, Stack, TabColors, around, place_for};
     use gpui_kit::{div, hsla, px};
     use std::time::Instant;
 
@@ -468,6 +517,15 @@ mod tests {
         assert_eq!(place_for(px(third + 51.), &others), 3, "past the last");
         assert_eq!(place_for(px(-40.), &others), 0);
         assert_eq!(place_for(px(500.), &[]), 0);
+    }
+
+    #[test]
+    fn the_sheet_shades_the_bar_around_its_tab() {
+        assert_eq!(around(px(0.), px(500.), None), [(px(0.), px(500.))]);
+        assert_eq!(around(px(0.), px(500.), Some((px(100.), px(260.)))), [(px(0.), px(100.)), (px(260.), px(500.))]);
+        // a front tab past the bar's ends: only the rest
+        assert_eq!(around(px(0.), px(250.), Some((px(-8.), px(133.)))), [(px(133.), px(250.))]);
+        assert_eq!(around(px(0.), px(250.), Some((px(120.), px(258.)))), [(px(0.), px(120.))]);
     }
 
     #[test]

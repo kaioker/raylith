@@ -1031,7 +1031,15 @@ impl Workspace {
             .relative()
             .size_full()
             .bg(hex(theme::SIDEBAR))
-            .child(div().flex_none().h(px(TAB_BAR_H)).bg(hex(theme::CHROME)).child(Stack::new("side-stack", usize::from(on)).wide().strip(self.side_strip.clone()).tab(0, files).tab(1, changes)))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(px(TAB_BAR_H))
+                    .bg(hex(theme::CHROME))
+                    .child(Stack::new("side-stack", usize::from(on)).wide().strip(self.side_strip.clone()).tab(0, files).tab(1, changes))
+                    .child(motion::sheet_shade(self.side_strip.clone())),
+            )
             .child(div().flex_1().min_h_0().child(motion::fade(div().size_full().child(panel), ("side-pane", u64::from(on)))))
     }
 

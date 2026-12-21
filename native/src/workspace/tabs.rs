@@ -268,8 +268,10 @@ impl Workspace {
             }))
             .when(self.drag.is_some(), |d| d.child(self.watch_drop(cx)))
             .when(self.frozen.is_some(), |d| d.child(self.thaw(cx)))
+            .relative()
             .child(stack)
             .child(rest)
+            .child(motion::sheet_shade(self.strip.clone()))
             .context_menu(move |menu, _, _| {
                 menu.item(menu_item(&v, "New Agent", |this, window, cx| this.new_agent(window, cx)))
                     .separator()

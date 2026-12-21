@@ -33,7 +33,7 @@ The top bar and the footer are the frame. They aren't in the pile, so they cast 
 - **Neighbours differ in shade**, so they read as two areas even without the shade between them. That's why the footer isn't the terminal's grey.
 - **Areas have square corners.** The shade says what's on top. Curves are for what lies in an area: tabs, cards, buttons, menus.
 - **Scrolled content goes under what's above it.** `seam::scrolled` adds the shade as it scrolls and shows nothing at the top: in the explorer, code and Claude. (Not in diffs: that component keeps its scroll position to itself.) Under a row of tabs it's `seam::scrolled_under`: the front tab is one with its sheet, so the shade passes it by and fades out under its feet.
-- **Tabs stack.** Each tab casts a soft shade on the lower tabs beside it, the front one most; nothing behind a tab ever shades it.
+- **Tabs stack.** Each tab casts a soft shade on the lower tabs beside it, the front one most; nothing behind a tab ever shades it. The shade runs straight down a tab's sides, under its feet, and the front tab's page shades the bar's whole bottom edge the same way (`motion::sheet_shade`), so shades meet and never just stop.
 - **Dividers appear when they're useful.** `seam::handle`: nothing at rest, a line under the pointer and while dragging.
 - **What a tab shows is said in a strip**: `seam::strip`, 36 px, for Claude, diffs and reviews alike.
 

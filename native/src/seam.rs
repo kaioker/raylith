@@ -59,7 +59,7 @@ pub fn shade(from: From) -> Div {
 }
 
 /// How many steps a shade fades out in under a front tab's foot.
-const FOOT_STEPS: usize = 4;
+const FOOT_STEPS: usize = 8;
 
 /// The shade a strip casts on what scrolls under it: none at the top, all of it
 /// once it's `SHADE` further. The last child of a `relative` area.
