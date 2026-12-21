@@ -56,7 +56,8 @@ impl Store {
         r.root = trim_slash(&r.root);
         self.recent.retain(|x| !(x.mode == r.mode && x.host == r.host && trim_slash(&x.root) == r.root));
         self.recent.insert(0, r);
-        self.recent.truncate(100);
+        // a shortcut list, not only the latest: folders brought in from elsewhere stay too
+        self.recent.truncate(1000);
     }
 
     pub fn forget(&mut self, mode: &Mode, host: &str, root: &str) {
