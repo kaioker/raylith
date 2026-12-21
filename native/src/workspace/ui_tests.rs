@@ -414,7 +414,7 @@ fn settings_say_what_new_conversations_start_with() {
     // Raylith's page: Opus, the second of Claude's models; the conversation not started yet takes it
     pick_from(cx, "set-claude-model", 2);
     assert_eq!(picks(&blank, cx), ("auto".into(), "opus".into()));
-    // this connection's own: Haiku, after "As Raylith says (Opus)"
+    // this connection's own: Haiku, after "Default"
     click(cx, "settings-here", Modifiers::none());
     pick_from(cx, "set-claude-model", 5);
     assert_eq!(picks(&blank, cx).1, "haiku", "the connection's own goes first");

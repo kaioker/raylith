@@ -11,6 +11,7 @@ use crate::review;
 use crate::rpc::Rpc;
 use crate::seam;
 use crate::theme::{self, Corners as _, alpha, hex};
+use crate::shell;
 use crate::wheel::ScrollBox;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -518,6 +519,8 @@ pub struct AgentPane {
     /// a name given to the new conversation before its first message
     pending_title: Option<String>,
     claude: Option<ClaudeStatus>,
+    /// you picked the agent of the conversation not started yet: the host's doesn't change it
+    picked_agent: bool,
     probe: Option<Probe>,
     probe_error: String,
     limits: Option<Limits>,
@@ -621,6 +624,7 @@ impl AgentPane {
             codex_offer: None,
             codex_status: None,
             codex_installing: false,
+            picked_agent: false,
             codex_watch: None,
             // Codex says which modes it has once it starts
             mode: if draft.mode.is_empty() && draft.agent.is_empty() { DEFAULT_MODE.into() } else { draft.mode },
@@ -660,11 +664,7 @@ impl AgentPane {
             _subs: subs,
         };
         pane.set_commands(Vec::new(), Vec::new());
-        if pane.agent == CODEX {
-            pane.ask_codex(cx);
-        } else {
-            pane.ask_codex_offer(cx); // Codex's models, for the Model menu
-        }
+        pane.ask_codex(cx); // is it there (agents_here), and its models, for the Model menu
         pane
     }
 
@@ -707,10 +707,30 @@ impl AgentPane {
             }
             return;
         }
+        self.picked_agent = true;
         if agent == self.agent {
             return;
         }
         self.take_defaults(Some(agent), cx);
+    }
+
+    /// Whether Claude and Codex are on this host, once it's said.
+    pub fn agents_here(&self) -> (Option<bool>, Option<bool>) {
+        (self.claude.as_ref().map(|s| s.installed), self.codex_status.as_ref().map(|s| s.installed && s.unsupported.is_empty()))
+    }
+
+    /// What's on the host comes before the settings: a conversation not started yet
+    /// that would talk to an agent the host hasn't got talks to the one it has.
+    pub(super) fn fit_to_host(&mut self, cx: &mut Context<Self>) {
+        if self.current.is_some() || self.picked_agent || !self.items.is_empty() {
+            return;
+        }
+        let other = match self.agents_here() {
+            (Some(true), Some(false)) if self.agent == CODEX => "",
+            (Some(false), Some(true)) if self.agent != CODEX => CODEX,
+            _ => return,
+        };
+        self.take_defaults(Some(other), cx);
     }
 
     /// Who a conversation not started yet talks to, `agent` or the settings', and the
@@ -772,6 +792,7 @@ impl AgentPane {
             let ready = status.installed && status.logged_in;
             let shown = this.update(cx, |this, cx| {
                 this.claude = Some(status);
+                this.fit_to_host(cx);
                 cx.notify();
             });
             if shown.is_err() {
@@ -1919,6 +1940,20 @@ impl AgentPane {
     }
 
     /// One event of the conversation on screen; true when a turn ended.
+    /// A short conversation, for pictures of the pane (testkit::shots).
+    #[cfg(test)]
+    pub(crate) fn demo(&mut self, cx: &mut Context<Self>) {
+        self.apply("agent.user", json!({ "text": "Why is the build slow?", "n": 1 }));
+        let thinking = "The user wants to know why the build is slow. I should look at the timings first, then at the profile settings in Cargo.toml.";
+        self.items.push(Item::Thinking { text: thinking.into(), secs: Some(3.2), start: Instant::now(), live: false, hidden: false, open: false });
+        let bash = |cmd: &str, out: &str, open: bool| Item::Tool { name: "Bash".into(), summary: cmd.into(), detail: cmd.into(), result: Some((out.into(), false)), open, file: None };
+        self.items.push(bash("cargo build --timings 2>&1 | tail -n 3 && echo \"done: $?\"", "   Compiling raylith v0.1.0\n    Finished `dev` profile in 41.2s\ndone: 0", true));
+        self.items.push(bash("rg -n 'opt-level' Cargo.toml # any overrides?", "12:opt-level = 3", false));
+        self.items.push(Item::Tool { name: "Read".into(), summary: "Cargo.toml".into(), detail: "{\n  \"file_path\": \"Cargo.toml\"\n}".into(), result: Some(("[profile.dev]\nopt-level = 3".into(), false)), open: false, file: None });
+        self.items.push(Item::Assistant { text: "Your dev profile has **opt-level = 3**, so every debug build is fully optimized. Dropping it to `1` should cut the build to about a third.".into(), live: false });
+        cx.notify();
+    }
+
     fn apply(&mut self, name: &str, data: Value) -> bool {
         match name {
             "agent" => return self.on_message(&data["m"]),
@@ -2539,7 +2574,7 @@ impl AgentPane {
                 let turn = motion::chevron(self.row_key("think-turn", i), *open, window, cx);
                 let body = motion::reveal(self.row_key("think-open", i), *open && !text.is_empty(), window, cx, || TextView::markdown(("thinkmd", i), text.clone()).selectable(true).into_any_element());
                 let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                theme::card(if *live { hex(theme::TEAL) } else { alpha(theme::SIDEBAR, 0.25) })
+                theme::plain_card(if *live { hex(theme::TEAL) } else { alpha(theme::SIDEBAR, 0.25) })
                     .bg(alpha(theme::CARD, 0.35))
                     .px_3()
                     .py(px(6.))
@@ -2568,20 +2603,29 @@ impl AgentPane {
             }
             Item::Tool { name, summary, detail, result, open, file } => {
                 let failed = result.as_ref().is_some_and(|r| r.1);
+                let shell = name == "Bash";
                 let body = motion::reveal(self.row_key("tool-open", i), *open, window, cx, || {
-                    let detail = pre(("tool-detail", i), detail.clone(), mono.clone(), alpha(theme::BLACK, 0.05), hex(theme::INK)).mx(px(10.)).mb(px(8.));
+                    // what went in and what came out, each under its name
+                    let caption = |t: &'static str| div().mx(px(10.)).mb_0p5().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::CHROME)).child(t);
+                    let input: AnyElement = if shell { shell::styled(detail.clone()).into_any_element() } else { detail.clone().into_any_element() };
+                    let detail = pre(("tool-detail", i), input, mono.clone(), hex(theme::WHITE), hex(theme::INK)).rounded_none().mx(px(10.)).mb(px(8.));
                     let result = result.clone().map(|(text, failed)| {
-                        let (bg, fg) = if failed { (hex(theme::DANGER_SOFT), hex(theme::DANGER)) } else { (hex(theme::WHITE), hex(theme::INK)) };
-                        pre(("tool-result", i), text, mono.clone(), bg, fg).mx(px(10.)).mb(px(8.))
+                        let (bg, fg) = if failed { (hex(theme::DANGER_SOFT), hex(theme::DANGER)) } else { (alpha(theme::BLACK, 0.05), hex(theme::INK)) };
+                        let text = if text.trim().is_empty() { "(nothing)".to_string() } else { text };
+                        v_flex().child(caption(if shell { "OUTPUT" } else { "RESULT" })).child(pre(("tool-result", i), text, mono.clone(), bg, fg).rounded_none().mx(px(10.)).mb(px(8.)))
                     });
-                    v_flex().child(detail).children(result).into_any_element()
+                    v_flex().child(caption(if shell { "COMMAND" } else { "INPUT" })).child(detail).children(result).into_any_element()
                 });
                 let edge = match result {
                     None => alpha(theme::SIDEBAR, 0.5),
                     Some((_, false)) => alpha(theme::TEAL, 0.5),
                     Some((_, true)) => hex(theme::DANGER),
                 };
-                theme::card(edge)
+                // a command's first line, coloured; the rest is in the box when it's open
+                let line = summary.lines().next().unwrap_or_default().to_string();
+                let line = if summary.lines().nth(1).is_some() { format!("{line} …") } else { line };
+                let summary_el: AnyElement = if shell { shell::styled(line).into_any_element() } else { summary.clone().into_any_element() };
+                theme::plain_card(edge)
                     .text_xs()
                     .child(
                         h_flex()
@@ -2589,11 +2633,11 @@ impl AgentPane {
                             .gap_2()
                             .px(px(10.))
                             .py(px(6.))
-                            .rounded(theme::inner_radius(1.))
                             .cursor_pointer()
-                            .child(motion::glow(alpha(theme::TEAL, 0.2), theme::inner_radius(1.)))
-                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(theme::DANGER) } else { hex(theme::TEAL_STRONG) }).child(name.clone()))
-                            .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_color(hex(theme::CHROME)).child(summary.clone()))
+                            .child(motion::glow(alpha(theme::TEAL, 0.2), px(0.)))
+                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(theme::DANGER) } else { hex(theme::TEAL_STRONG) }).child(if shell { "$".to_string() } else { name.clone() }))
+                            .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_color(hex(if shell { theme::INK } else { theme::CHROME })).child(summary_el))
+                            .child(div().flex_none().text_color(hex(theme::SIDEBAR)).child(if *open { "Hide" } else if shell { "Input/output" } else { "Details" }))
                             .when(result.is_none(), |d| d.child(div().text_color(hex(theme::SIDEBAR)).child("…")))
                             .when_some(file.clone(), |d, (path, diff)| {
                                 d.child(
@@ -2818,11 +2862,9 @@ impl AgentPane {
         let label = options.iter().find(|(v, _)| v == current).map_or_else(|| if current.is_empty() { "Default".into() } else { current.to_string() }, |(_, l)| l.clone());
         let view = cx.entity().downgrade();
         let current = current.to_string();
-        Button::new(SharedString::from(format!("{key}-picker")))
+        theme::dropdown(Button::new(SharedString::from(format!("{key}-picker"))), cx)
             .debug_selector(move || format!("{key}-picker"))
             .xsmall()
-            .outline()
-            .dropdown_caret(true)
             .label(format!("{title}: {label}"))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 for (v, l) in &options {
@@ -2841,11 +2883,9 @@ impl AgentPane {
     fn agent_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity().downgrade();
         let current = self.agent().to_string();
-        Button::new("agent-picker")
+        theme::dropdown(Button::new("agent-picker"), cx)
             .debug_selector(|| "agent-picker".into())
             .xsmall()
-            .outline()
-            .dropdown_caret(true)
             .label(format!("Agent: {}", self.who()))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 for (v, l) in AGENTS {
@@ -3196,7 +3236,7 @@ pub fn dot(state: State) -> AnyElement {
     }
 }
 
-fn pre(id: impl Into<ElementId>, text: String, font: SharedString, bg: Hsla, fg: Hsla) -> Div {
+fn pre(id: impl Into<ElementId>, text: impl IntoElement, font: SharedString, bg: Hsla, fg: Hsla) -> Div {
     // the padding is outside the part that scrolls, so text never meets the corners
     div().px_2().py_1p5().round().bg(bg).text_color(fg).font_family(font).text_xs().whitespace_normal().child(ScrollBox::new(id, px(300.), text))
 }

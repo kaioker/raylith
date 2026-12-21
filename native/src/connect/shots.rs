@@ -1,0 +1,27 @@
+//! Pictures of the connect screen (testkit::shots): `cargo test shots -- --ignored`.
+
+use super::ConnectView;
+use crate::store::{Mode, Recent, Store};
+use crate::testkit::shots;
+use gpui_kit::BorrowAppContext as _;
+
+#[test]
+#[ignore]
+fn shots_connect() {
+    let mut store = Store::default();
+    for (host, root) in [("CEDAR", "/srv"), ("CEDAR", "/srv/site"), ("", "/Users/me/code/raylith")] {
+        let mode = if host.is_empty() { Mode::Local } else { Mode::Ssh };
+        store.remember(Recent { mode, host: host.into(), root: root.into(), at: 1 });
+    }
+    store.save();
+    let mut cx = shots::app();
+    let w = cx.open_window(gpui::size(gpui::px(1100.), gpui::px(700.)), |window, cx| gpui_kit::AppContext::new(cx, |cx| ConnectView::new(window, cx, Box::new(|_, _, _| {}), None))).expect("window");
+    shots::save(&mut cx, w.into(), "connect");
+    cx.update(|cx| {
+        cx.update_global::<crate::Prompts, _>(|p, _| {
+            p.open.push(raylith_connect::askpass::Prompt { id: 1, prompt: "Confirm user presence for key ED25519-SK SHA256:abc".into(), kind: "none".into(), host: "CEDAR".into() })
+        })
+    });
+    shots::save(&mut cx, w.into(), "connect-touch");
+    let _ = std::fs::remove_dir_all(crate::store::path().parent().expect("dir")); // the test's own store
+}

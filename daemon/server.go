@@ -222,6 +222,7 @@ func (s *Server) handleInfo(c *Conn, _ json.RawMessage) (any, error) {
 		"os":       runtime.GOOS,
 		"hostname": host,
 		"version":  protocolVersion,
+		"build":    s.state.Tag, // the app's id for this daemon's build: its hash
 	}, nil
 }
 

@@ -134,6 +134,8 @@ pub enum GitEvent {
     RunInTerminal(String),
     /// the repository changed (published): refresh what shows it
     Published,
+    /// the publish steps opened: show them, in the Changes tab
+    ShowPublish,
 }
 
 /// One row of the graph: the commit, its lane, and what each lane waits for
@@ -406,7 +408,7 @@ impl GitPanel {
             exclude: HashSet::new(),
             name,
             desc,
-            private: true,
+            private: !crate::settings::get(cx).github.public,
             gh_watch: None,
             scroll: ScrollHandle::new(),
             _tasks: Vec::new(),
@@ -613,6 +615,7 @@ impl GitPanel {
             "private": self.private,
             "description": self.desc.read(cx).value().to_string(),
             "exclude": self.exclude.iter().collect::<Vec<_>>(),
+            "branch": crate::settings::get(cx).github.branch(),
         });
         let rpc = self.rpc.clone();
         self.spawn(
@@ -656,6 +659,71 @@ impl GitPanel {
             self.gh_form(s, cx)
         };
         Some(card)
+    }
+
+    /// The settings' GitHub page for this project: what's set up and the next step
+    /// when it isn't on GitHub, its repository's details when it is.
+    pub fn github_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let row = |name: &'static str, value: AnyElement| {
+            h_flex().gap_4().py_2().justify_between().child(div().flex_none().text_sm().font_weight(FontWeight::SEMIBOLD).child(name)).child(h_flex().min_w_0().justify_end().child(value))
+        };
+        let text = |t: String| div().min_w_0().truncate().text_sm().child(t).into_any_element();
+        let dim = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
+        let Some(s) = self.gh.as_ref() else { return dim("Looking at this project's repository…".into()).into_any_element() };
+        let mut page = v_flex();
+        if !s.top.is_empty() {
+            return page.child(dim(format!("This folder is inside the repository at {}: its GitHub settings are that repository's.", s.top))).into_any_element();
+        }
+        if !s.remote.is_empty() && s.slug.is_empty() {
+            return page.child(row("Remote", text(s.remote.clone()))).child(dim("Its remote isn't on GitHub, so there's nothing to set here.".into())).into_any_element();
+        }
+        let account = if !s.gh.installed {
+            let cmd = s.gh.install_cmd.clone();
+            if cmd.is_empty() {
+                Button::new("gh-page-how").small().label("How to install gh ↗").on_click(|_, _, cx| cx.open_url("https://github.com/cli/cli#installation")).into_any_element()
+            } else {
+                Button::new("gh-page-install").small().label("Install GitHub CLI").on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), |x| x.gh.installed, cx))).into_any_element()
+            }
+        } else if !s.gh.logged_in {
+            let cmd = s.gh.login_cmd.clone();
+            Button::new("gh-page-login").small().label("Sign in to GitHub").on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), |x| x.gh.logged_in, cx))).into_any_element()
+        } else {
+            text(if s.gh.user.is_empty() { "Signed in".into() } else { s.gh.user.clone() })
+        };
+        if s.slug.is_empty() {
+            let what = if s.repo { "A git repository, not on GitHub yet." } else { "Not a git repository yet: publishing makes it one, with a first commit." };
+            let publish = Button::new("gh-page-publish").primary().small().label("Publish to GitHub…").on_click(cx.listener(|this, _, window, cx| {
+                this.start_publish(window, cx);
+                cx.emit(GitEvent::ShowPublish);
+            }));
+            return page
+                .child(dim(what.into()))
+                .child(row("GitHub account", account))
+                .child(row("Repository", publish.into_any_element()))
+                .child(dim("Publishing uses GitHub's own command-line tool (gh) on this host. The form opens in the Changes tab.".into()))
+                .into_any_element();
+        }
+        let url = s.url.clone();
+        let link = |id: &'static str, label: &'static str, path: &'static str| {
+            let to = format!("{url}{path}");
+            Button::new(id).small().label(label).on_click(move |_, _, cx| cx.open_url(&to))
+        };
+        page = page
+            .child(row("Repository", text(s.slug.clone())))
+            .child(row("Remote", div().min_w_0().truncate().text_xs().font_family(theme::mono(cx)).child(s.remote.clone()).into_any_element()))
+            .children(self.branch().map(|b| row("Branch", text(b))))
+            .child(row("GitHub account", account))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .pt_2()
+                    .child(link("gh-page-open", "Open on GitHub ↗", "").primary())
+                    .child(link("gh-page-pulls", "Pull requests ↗", "/pulls"))
+                    .child(link("gh-page-issues", "Issues ↗", "/issues"))
+                    .child(link("gh-page-actions", "Actions ↗", "/actions")),
+            );
+        page.into_any_element()
     }
 
     fn gh_cancel(&self, cx: &mut Context<Self>) -> Button {

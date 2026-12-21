@@ -8,9 +8,10 @@
 //! and raylithd itself hides .raylith from the file tree.
 
 use std::hash::Hasher;
-use std::io::Write;
+use crate::wait;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output};
+use std::time::Duration;
 
 pub struct Installed {
     pub root: String,    // the project folder as an absolute path on the host
@@ -53,32 +54,85 @@ pub fn ssh_shared(host: &str) -> Command {
     #[cfg(unix)]
     cmd.args(["-o", "ControlMaster=auto", "-o", CONTROL_PATH, "-o", "ControlPersist=600"]);
     cmd.arg(host);
+    cmd.env(crate::askpass::HOST_ENV, host); // so a prompt can say which host asks
     crate::no_window(&mut cmd);
     cmd
 }
 
+/// How long a command may take on a connection that's already up.
+pub const QUICK: Duration = Duration::from_secs(20);
+/// How long logging in may take, not counting the time you're being asked something.
+const LOGIN: Duration = Duration::from_secs(30);
+
+/// Runs `script` on `host` over the shared connection (`input` on its stdin),
+/// logging in first when there's none: one login per host at a time, and a
+/// connection that stopped answering is dropped and logged into again.
+pub fn shared_output(host: &str, script: &str, input: Option<Vec<u8>>, limit: Duration) -> Result<Output, String> {
+    let command = || {
+        let mut cmd = ssh_shared(host);
+        cmd.arg(script);
+        cmd
+    };
+    if master_up(host) {
+        match wait::output(command(), input.clone(), limit) {
+            Err(e) if e.starts_with("ssh stopped answering") => drop_master(host),
+            done => return done,
+        }
+    }
+    let lock = wait::login(host);
+    let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // whoever held the lock may have logged in: then this rides on it
+    let limit = if master_up(host) { limit } else { limit + LOGIN };
+    wait::output(command(), input, limit)
+}
+
+/// Whether a shared connection to `host` is up. One that doesn't even answer
+/// that is dropped.
+#[cfg(unix)]
+fn master_up(host: &str) -> bool {
+    let mut cmd = Command::new("ssh");
+    cmd.args(["-o", CONTROL_PATH, "-O", "check", host]);
+    match wait::output(cmd, None, Duration::from_secs(5)) {
+        Ok(out) => out.status.success(),
+        Err(_) => {
+            drop_master(host);
+            false
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn master_up(_host: &str) -> bool {
+    false // Windows' OpenSSH has no shared connections
+}
+
+/// Ends the shared connection to `host` and removes its socket, so the next
+/// ssh logs in again.
+#[cfg(unix)]
+pub fn drop_master(host: &str) {
+    let mut cmd = Command::new("ssh");
+    cmd.args(["-G", "-o", CONTROL_PATH, host]);
+    let Ok(out) = wait::output(cmd, None, Duration::from_secs(5)) else { return };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let Some(path) = text.lines().find_map(|l| l.strip_prefix("controlpath ")).map(str::trim) else { return };
+    // the master's process title is "ssh: <socket> [mux]"
+    let pattern = format!("ssh: {path} \\[mux\\]");
+    let _ = Command::new("pkill").args(["-TERM", "-f", &pattern]).status();
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = Command::new("pkill").args(["-KILL", "-f", &pattern]).status();
+    let _ = std::fs::remove_file(path);
+}
+
+#[cfg(not(unix))]
+pub fn drop_master(_host: &str) {}
+
 /// Runs a remote shell command, feeding it `input` on stdin; returns stdout.
 fn run(host: &str, script: &str, input: Option<Vec<u8>>) -> Result<String, String> {
-    let mut cmd = ssh_shared(host);
-    cmd.arg(script)
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("could not run ssh: {e}"))?;
-    let writer = input.map(|bytes| {
-        let mut stdin = child.stdin.take().unwrap();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&bytes); // dropping stdin sends EOF
-        })
-    });
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if let Some(w) = writer {
-        let _ = w.join();
-    }
+    // an upload may take a while on a slow line
+    let limit = if input.is_some() { Duration::from_secs(600) } else { QUICK };
+    let out = shared_output(host, script, input, limit)?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let last = err.lines().rev().find(|l| !l.trim().is_empty()).map(str::trim);
-        return Err(last.unwrap_or("ssh failed").to_string());
+        return Err(wait::last_line(&out.stderr).unwrap_or_else(|| "ssh failed".into()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

@@ -19,6 +19,7 @@ mod rpc;
 mod seam;
 mod servers;
 mod settings;
+mod shell;
 mod store;
 mod terminal;
 #[cfg(test)]
@@ -144,11 +145,31 @@ fn window_options(bounds: WindowBounds) -> WindowOptions {
     options
 }
 
-/// ssh prompts (PIN, passphrase, key touch) for whichever window is connecting.
+/// ssh prompts (PIN, passphrase, key touch) waiting for you, oldest first.
+/// Every connect window shows them as they come, connecting or not: browsing a
+/// host's folders logs in too.
+#[derive(Default)]
 pub struct Prompts {
-    pub rx: smol::channel::Receiver<PromptMsg>,
+    pub open: Vec<askpass::Prompt>,
 }
 impl Global for Prompts {}
+
+impl Prompts {
+    /// Keeps the list up to date from the askpass listener.
+    fn follow(rx: smol::channel::Receiver<PromptMsg>, cx: &mut App) {
+        cx.spawn(async move |cx| {
+            while let Ok(msg) = rx.recv().await {
+                cx.update(|cx| {
+                    cx.update_global::<Prompts, _>(|p, _| match msg {
+                        PromptMsg::Show(prompt) => p.open.push(prompt),
+                        PromptMsg::Done(id) => p.open.retain(|q| q.id != id),
+                    })
+                });
+            }
+        })
+        .detach();
+    }
+}
 
 pub enum PromptMsg {
     Show(askpass::Prompt),
@@ -192,7 +213,8 @@ fn main() {
         if let Some((listener, token)) = prompts {
             askpass::serve_on(Arc::new(PromptSender(Mutex::new(tx))), listener, token);
         }
-        cx.set_global(Prompts { rx });
+        cx.set_global(Prompts::default());
+        Prompts::follow(rx, cx);
 
         cx.bind_keys([
             KeyBinding::new(key("cmd-shift-n", "ctrl-shift-n"), NewWindow, None),

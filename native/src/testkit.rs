@@ -119,3 +119,61 @@ pub fn settle(cx: &mut gpui::VisualTestContext, mut done: impl FnMut(&mut gpui::
     }
     false
 }
+
+/// Pictures of windows that are never shown: real text and a real (Metal)
+/// renderer, nothing on screen. `cargo test shots -- --ignored` writes them to
+/// target/shots (or $RAYLITH_SHOTS), for checking how something looks without
+/// taking the screen from whoever is working.
+#[cfg(target_os = "macos")]
+pub mod shots {
+    use gpui::{AnyWindowHandle, HeadlessAppContext};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    pub fn app() -> HeadlessAppContext {
+        let mut cx = HeadlessAppContext::with_platform(
+            std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
+            std::sync::Arc::new(crate::icons::AppAssets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+            crate::servers::init(cx);
+            crate::settings::init(cx);
+            crate::workspace::init(cx);
+            crate::files::init(cx);
+            crate::terminal::init(cx);
+            crate::agent::init(cx);
+            cx.set_global(crate::Prompts::default());
+        });
+        cx
+    }
+
+    /// Lets the app and the daemon (other threads, real time) get on for `ms`.
+    pub fn run(cx: &mut HeadlessAppContext, ms: u64) {
+        // the test platform's clock only moves when told to: timers (animations, debounces) need it
+        for _ in 0..ms / 20 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(20));
+            cx.advance_clock(Duration::from_millis(20));
+        }
+        cx.run_until_parked();
+    }
+
+    /// Draws `window` and saves it as `name`.png; returns the path.
+    pub fn save(cx: &mut HeadlessAppContext, window: AnyWindowHandle, name: &str) -> PathBuf {
+        // animations start on the first frame drawn: draw a few, apart
+        for _ in 0..4 {
+            run(cx, 100);
+            cx.update_window(window, |_, window, cx| drop(window.draw(cx))).expect("draw");
+        }
+        let dir = std::env::var_os("RAYLITH_SHOTS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/shots"));
+        std::fs::create_dir_all(&dir).expect("shots folder");
+        let path = dir.join(format!("{name}.png"));
+        cx.capture_screenshot(window).expect("a picture").save(&path).expect("saved");
+        eprintln!("shot: {}", path.display());
+        path
+    }
+}

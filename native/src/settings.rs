@@ -87,6 +87,58 @@ pub struct Settings {
     pub new_color: Option<String>,
     /// by connection: the ssh host as picked, "" for this computer
     pub connections: BTreeMap<String, Picks>,
+    /// where you last dragged the panels to; new windows open that way
+    #[serde(skip_serializing_if = "is_default")]
+    pub panels: Panels,
+    /// what Publish to GitHub starts with
+    #[serde(skip_serializing_if = "is_default")]
+    pub github: GithubDefaults,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// Publish to GitHub's starting points, for every project.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct GithubDefaults {
+    /// new repositories are private unless this says otherwise
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub public: bool,
+    /// a folder that isn't a repository yet starts on this branch; None: main
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+impl GithubDefaults {
+    pub const BRANCHES: [&str; 3] = ["main", "master", "trunk"];
+
+    pub fn branch(&self) -> String {
+        self.branch.clone().unwrap_or_else(|| "main".into())
+    }
+}
+
+/// Panel sizes in pixels; None: as Raylith starts them.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Panels {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explorer: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<f32>,
+}
+
+impl Panels {
+    pub const EXPLORER: f32 = 250.;
+    pub const TERMINAL: f32 = 120.;
+
+    pub fn explorer(&self) -> f32 {
+        self.explorer.unwrap_or(Self::EXPLORER)
+    }
+    pub fn terminal(&self) -> f32 {
+        self.terminal.unwrap_or(Self::TERMINAL)
+    }
 }
 
 impl Global for Settings {}

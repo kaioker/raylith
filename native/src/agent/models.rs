@@ -40,14 +40,14 @@ impl AgentPane {
             .filter(|s| s.agent == agent)
             .flat_map(|s| s.models.iter())
             .find(|(id, _)| *id == model)
-            .map_or_else(|| if model.is_empty() { "Default".to_string() } else { model.clone() }, |(_, l)| l.clone());
+            .map_or_else(|| if model.is_empty() { "Default model".to_string() } else { model.clone() }, |(_, l)| l.clone());
         let view = cx.entity().downgrade();
-        Button::new("model-picker")
+        // just the model it's on: the menu says the rest
+        crate::theme::dropdown(Button::new("model-picker"), cx)
             .debug_selector(|| "model-picker".into())
             .xsmall()
-            .outline()
-            .dropdown_caret(true)
-            .label(format!("Model: {label}"))
+            .tooltip("Model")
+            .label(label)
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 for (n, s) in sections.iter().enumerate() {
                     if n > 0 {

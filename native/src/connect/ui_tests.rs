@@ -12,8 +12,7 @@ use std::process::Command;
 /// The connect screen in a window, with ssh prompts wired up as main() does.
 fn open() -> (Entity<ConnectView>, &'static mut VisualTestContext) {
     let mut cx = crate::testkit::ui_app();
-    let (_tx, rx) = smol::channel::unbounded();
-    cx.update(|cx| cx.set_global(crate::Prompts { rx }));
+    cx.update(|cx| cx.set_global(crate::Prompts::default()));
     let handle = cx.add_window(|window, cx| ConnectView::new(window, cx, Box::new(|_, _, _| {}), None));
     let view = handle.root(&mut cx).expect("connect window");
     let vcx = VisualTestContext::from_window(handle.into(), &cx).into_mut();

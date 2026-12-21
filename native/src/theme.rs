@@ -111,6 +111,20 @@ pub fn card(edge: Hsla) -> Div {
     v_flex().bg(hex(CARD)).border_1().border_color(edge).round_lg()
 }
 
+/// A card for what Claude does on the way (thinking, tools): square, so the
+/// messages, yours and Claude's, are what stands out.
+pub fn plain_card(edge: Hsla) -> Div {
+    v_flex().bg(hex(CARD)).border_1().border_color(edge)
+}
+
+/// A dropdown's button, in the app's own colours rather than the toolkit's grey
+/// outline: a light chip that warms to teal under the mouse, with a caret.
+pub fn dropdown(b: gpui_kit::component::button::Button, cx: &App) -> gpui_kit::component::button::Button {
+    use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants as _};
+    let look = ButtonCustomVariant::new(cx).color(alpha(WHITE, 0.7)).foreground(hex(INK)).hover(alpha(TEAL, 0.15)).hover_foreground(hex(TEAL_STRONG)).active(alpha(TEAL, 0.25)).shadow(false);
+    b.custom(look).dropdown_caret(true)
+}
+
 /// A floating menu: its rows sit inside the curve.
 pub fn menu(d: Stateful<Div>) -> Stateful<Div> {
     d.p_1().bg(hex(CARD)).border_1().border_color(alpha(TEAL, 0.6)).lift()
@@ -127,6 +141,16 @@ pub fn meter(id: impl Into<ElementId>, track: Hsla, frac: f32, color: Hsla) -> D
 /// The editor's own colors: Monaco's light theme ("vs"), which sits well on Azule's cards.
 pub mod editor {
     pub const BG: u32 = super::WHITE; // line numbers and the rest are in monaco_light's JSON
+
+    /// Monaco's colours for a shell command (shell.rs), as in monaco_light below.
+    pub mod shell {
+        pub const COMMAND: u32 = 0x795e26; // "function"
+        pub const FLAG: u32 = 0x0070c1; // "constant"
+        pub const STRING: u32 = 0xa31515;
+        pub const VARIABLE: u32 = 0x001080;
+        pub const OPERATOR: u32 = 0x0000ff; // "keyword"
+        pub const COMMENT: u32 = 0x008000;
+    }
 }
 
 /// Monaco's light theme ("vs") for the code: its editor and token colors, in the

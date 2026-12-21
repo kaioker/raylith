@@ -52,8 +52,6 @@ pub enum TreeEvent {
     /// open a file in the editor
     Open(String),
     Inspect(String),
-    /// add to Claude's message (folders end with /)
-    Mention(Vec<String>),
     /// a file or folder was renamed (`to`) or moved to the trash (None)
     Moved { from: String, to: Option<String> },
     Error(String),
@@ -74,9 +72,20 @@ struct Editing {
     _sub: Subscription,
 }
 
+/// What showing a file in the system's file manager is called there.
+const REVEAL: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(windows) {
+    "Show in File Explorer"
+} else {
+    "Show in Files"
+};
+
 pub struct FileTree {
     rpc: Rpc,
     root: String, // the project folder on the host, for Copy Path
+    /// the host is this computer: the menu can show a file in the Finder
+    pub local: bool,
     children: HashMap<String, Vec<Entry>>, // by folder path ("" = the project root)
     expanded: HashSet<String>,
     loading: HashSet<String>,
@@ -137,6 +146,7 @@ impl FileTree {
         let mut this = Self {
             rpc,
             root,
+            local: false,
             children: HashMap::new(),
             expanded: HashSet::from([String::new()]),
             loading: HashSet::new(),
@@ -328,7 +338,7 @@ impl FileTree {
     }
 
     /// Opens `path` and every folder above it.
-    fn expand(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub(crate) fn expand(&mut self, path: &str, cx: &mut Context<Self>) {
         let mut at = String::new();
         for part in path.split('/') {
             at = join(&at, part);
@@ -413,19 +423,14 @@ impl FileTree {
         }
         let paths = self.selected_paths();
         let files: Vec<String> = self.order().into_iter().filter(|(p, d)| !d && self.selected.contains(p)).map(|(p, _)| p).collect();
-        let mentions = self.selection();
         let n = paths.len();
         let many = n > 1;
         let abs_root = self.root.trim_end_matches('/').to_string();
         let abs: Vec<String> = paths.iter().map(|p| format!("{abs_root}/{p}")).collect();
         let view = cx.entity().downgrade();
 
-        let mut menu = menu.item(PopupMenuItem::new("Inspect").on_click({
-            let (view, p) = (view.clone(), entry.path.clone());
-            move |_, _, cx| {
-                let _ = view.update(cx, |_, cx| cx.emit(TreeEvent::Inspect(p.clone())));
-            }
-        }));
+        // a click already adds to Claude: the menu has what a click doesn't
+        let mut menu = menu;
         if !files.is_empty() {
             let label = if files.len() > 1 { format!("Open {} Files", files.len()) } else { "Open".into() };
             menu = menu.item(PopupMenuItem::new(label).on_click({
@@ -439,10 +444,10 @@ impl FileTree {
                 }
             }));
         }
-        menu = menu.item(PopupMenuItem::new(if many { format!("Add {n} to Claude") } else { "Add to Claude".into() }).on_click({
-            let view = view.clone();
+        menu = menu.item(PopupMenuItem::new("Inspect").on_click({
+            let (view, p) = (view.clone(), entry.path.clone());
             move |_, _, cx| {
-                let _ = view.update(cx, |_, cx| cx.emit(TreeEvent::Mention(mentions.clone())));
+                let _ = view.update(cx, |_, cx| cx.emit(TreeEvent::Inspect(p.clone())));
             }
         }));
         if entry.dir && !many {
@@ -452,8 +457,12 @@ impl FileTree {
         menu = menu
             .separator()
             .item(copy(if many { "Copy Paths" } else { "Copy Path" }, abs.join("\n")))
-            .item(copy(if many { "Copy Relative Paths" } else { "Copy Relative Path" }, paths.join("\n")))
-            .separator();
+            .item(copy(if many { "Copy Relative Paths" } else { "Copy Relative Path" }, paths.join("\n")));
+        if self.local && !many {
+            let path = std::path::PathBuf::from(&abs[0]);
+            menu = menu.item(PopupMenuItem::new(REVEAL).on_click(move |_, _, cx| cx.reveal_path(&path)));
+        }
+        menu = menu.separator();
         if !many {
             menu = menu.item(PopupMenuItem::new("Rename…").on_click({
                 let (view, p) = (view.clone(), entry.path.clone());
@@ -491,7 +500,11 @@ impl FileTree {
         let root = self.root.clone();
         self.new_items(menu, String::new(), cx)
             .separator()
-            .item(PopupMenuItem::new("Copy Path").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(root.clone()))))
+            .item(PopupMenuItem::new("Copy Path").on_click({
+                let root = root.clone();
+                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(root.clone()))
+            }))
+            .when(self.local, |m| m.item(PopupMenuItem::new(REVEAL).on_click(move |_, _, cx| cx.reveal_path(std::path::Path::new(&root)))))
     }
 
     // ---- file operations ----------------------------------------------------
@@ -798,7 +811,7 @@ struct RowLook {
 
 impl RowLook {
     fn row(&self, i: usize, row: &Row) -> AnyElement {
-        let pad = px(4. + 12. * row.depth as f32);
+        let (pad, depth) = (px(4. + 12. * row.depth as f32), row.depth);
         // by path, so the highlight stays with its file when rows above it open or close
         let id: ElementId = match &row.kind {
             RowKind::Entry(e) => ElementId::Name(format!("row-{}", e.path).into()),
@@ -818,7 +831,9 @@ impl RowLook {
             }
             RowKind::Entry(e) => self.entry(base, e),
         };
-        div().w_full().px_1().opacity(come).top(px(-6. * (1. - come))).child(row).into_any_element()
+        // a line down from each folder this row is in, under the folder's icon
+        let guides = (0..depth).map(|k| div().absolute().top_0().bottom_0().left(px(4. + 4. + 12. * k as f32 + 7.)).w(px(1.)).bg(theme::alpha(theme::CARD, 0.3)));
+        div().relative().w_full().px_1().opacity(come).top(px(-6. * (1. - come))).children(guides).child(row).into_any_element()
     }
 
     /// A file or folder: click, right-click, drop onto it (a folder, or a file's folder).

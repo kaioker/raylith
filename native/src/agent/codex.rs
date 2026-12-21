@@ -25,10 +25,10 @@ pub struct CodexOffer {
 #[derive(Deserialize, Clone, Default, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CodexStatus {
-    installed: bool,
+    pub(super) installed: bool,
     install_cmd: String,
     /// why it can't run on this host, if it can't
-    unsupported: String,
+    pub(super) unsupported: String,
 }
 
 /// How long an install may take before Raylith stops watching for it.
@@ -60,6 +60,7 @@ impl AgentPane {
                 if let Ok(status) = rpc.get::<CodexStatus>("codex.status", json!({})).await {
                     let _ = this.update(cx, |this, cx| {
                         this.codex_status = Some(status);
+                        this.fit_to_host(cx);
                         cx.notify();
                     });
                 }

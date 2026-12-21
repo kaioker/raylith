@@ -53,6 +53,12 @@ struct Info {
     hostname: String,
     #[serde(default)]
     os: String,
+    /// the protocol it speaks
+    #[serde(default)]
+    version: u32,
+    /// its build, as the app tagged it when it started it
+    #[serde(default)]
+    build: String,
 }
 
 /// A tab: a file, a diff, a review, or a conversation with Claude.
@@ -228,7 +234,11 @@ fn pretty_language(lang: &str) -> &'static str {
 impl Workspace {
     pub fn new(conn: Connected, window: &mut Window, cx: &mut Context<Self>, on_disconnect: OnDisconnect) -> Self {
         let Connected { rpc, target, link, server, open_file, tab } = conn;
-        let tree = cx.new(|cx| FileTree::new(rpc.clone(), target.root.clone(), cx));
+        let tree = cx.new(|cx| {
+            let mut t = FileTree::new(rpc.clone(), target.root.clone(), cx);
+            t.local = server.is_empty();
+            t
+        });
         let git = cx.new(|cx| GitPanel::new(rpc.clone(), window, cx));
         let side_strip = Rc::<RefCell<Strip>>::default();
         crate::servers::assign(&server, cx);
@@ -318,7 +328,6 @@ impl Workspace {
         match ev {
             TreeEvent::Open(path) => self.open(path.clone(), window, cx),
             TreeEvent::Inspect(path) => self.inspect(path.clone(), window, cx),
-            TreeEvent::Mention(paths) => self.mention(paths.clone(), window, cx),
             TreeEvent::Moved { from, to } => self.moved(from.clone(), to.clone(), window, cx),
             TreeEvent::Error(e) => {
                 self.message = e.clone().into();
@@ -369,6 +378,10 @@ impl Workspace {
             }
             GitEvent::RunInTerminal(cmd) => self.run_in_terminal(cmd, cx),
             GitEvent::Published => cx.notify(),
+            GitEvent::ShowPublish => {
+                self.close_settings(cx);
+                self.show_side(true, cx);
+            }
         }
     }
 
@@ -380,7 +393,8 @@ impl Workspace {
             // a closed window needs no title
             let _ = this.update_in(cx, |this, window, cx| {
                 let name = if this.server.is_empty() { info.hostname.trim_end_matches(".local").to_string() } else { this.server.clone() };
-                window.set_window_title(&name);
+                // what a taskbar or window list shows: which server this is
+                window.set_window_title(&format!("{name} - Raylith"));
                 this.info = info;
                 cx.notify();
             });
@@ -483,8 +497,21 @@ impl Workspace {
     }
 
     /// A file that isn't text, in a tab that shows it (a picture) or says what it is and opens it outside.
+    /// What changed in a file that isn't text (from Changes): pictures before and after.
+    fn open_preview_changes(&mut self, path: String, kind: crate::preview::Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.tabs.iter().position(|t| t.path == path && t.preview.as_ref().is_some_and(|p| p.read(cx).is_changes())) {
+            self.activate(i, window, cx);
+            return;
+        }
+        let host = format!("{}\n{}", self.server, self.target.root);
+        let view = cx.new(|cx| PreviewView::changes(self.rpc.clone(), &host, path.clone(), kind, cx));
+        let editor = cx.new(|cx| EditorState::new(window, cx));
+        self.tabs.push(Tab { preview: Some(view), ..Tab::new(path, editor, Subscription::new(|| {})) });
+        self.activate(self.tabs.len() - 1, window, cx);
+    }
+
     fn open_preview(&mut self, path: String, kind: crate::preview::Kind, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.tabs.iter().position(|t| t.path == path && t.preview.is_some()) {
+        if let Some(i) = self.tabs.iter().position(|t| t.path == path && t.preview.as_ref().is_some_and(|p| !p.read(cx).is_changes())) {
             self.activate(i, window, cx);
             return;
         }
@@ -847,16 +874,31 @@ impl Workspace {
             self.bring(i, cx);
             return;
         }
+        // pictures, videos, PDFs...: no text to compare
+        if let Some(kind) = crate::preview::kind_for(&path) {
+            self.open_preview_changes(path, kind, window, cx);
+            return;
+        }
         let rpc = self.rpc.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let orig = rpc.call("git.original", json!({ "path": path })).await.map(|v| v["content"].as_str().unwrap_or_default().to_string()).unwrap_or_default();
+            let orig = rpc.call("git.original", json!({ "path": path })).await.unwrap_or_default();
+            let was_binary = orig["binary"].as_bool() == Some(true);
+            let orig = orig["content"].as_str().unwrap_or_default().to_string();
             let read = rpc.call("fs.read", json!({ "path": path })).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if was_binary {
+                    this.open_preview_changes(path.clone(), crate::preview::Kind::Other, window, cx);
+                    return;
+                }
                 let content = match read {
                     Ok(v) => match v["content"].as_str() {
                         Some(c) => Some(c.to_string()),
+                        None if v["binary"].as_bool() == Some(true) => {
+                            this.open_preview_changes(path.clone(), crate::preview::Kind::Other, window, cx);
+                            return;
+                        }
                         None => {
-                            this.message = format!("{path} is {} and has no text diff.", if v["binary"].as_bool() == Some(true) { "a binary file" } else { "too large" }).into();
+                            this.message = format!("{path} is too large to compare here.").into();
                             cx.notify();
                             return;
                         }
@@ -896,15 +938,22 @@ impl Workspace {
         }
         let rpc = self.rpc.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let at = async |rev: &str, p: &str| -> String {
+            // (text, whether it's binary)
+            let at = async |rev: &str, p: &str| -> (String, bool) {
                 if rev.is_empty() {
-                    return String::new();
+                    return (String::new(), false);
                 }
-                rpc.call("git.fileAt", json!({ "rev": rev, "path": p })).await.map(|v| v["content"].as_str().unwrap_or_default().to_string()).unwrap_or_default()
+                let v = rpc.call("git.fileAt", json!({ "rev": rev, "path": p })).await.unwrap_or_default();
+                (v["content"].as_str().unwrap_or_default().to_string(), v["binary"].as_bool() == Some(true))
             };
-            let before = at(&parent, if old.is_empty() { &path } else { &old }).await;
-            let after = at(&hash, &path).await;
+            let (before, b1) = at(&parent, if old.is_empty() { &path } else { &old }).await;
+            let (after, b2) = at(&hash, &path).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if b1 || b2 {
+                    this.message = format!("{path} isn't text: Raylith can show that this commit changed it, not what changed.").into();
+                    cx.notify();
+                    return;
+                }
                 let view = cx.new(|cx| DiffView::new(path.clone(), short.clone(), before, DiffSide::Fixed(after), cx));
                 let editor = cx.new(|cx| EditorState::new(window, cx));
                 this.add_diff_tab(view, editor, window, cx);
@@ -975,7 +1024,7 @@ impl Workspace {
                 .gap(px(14.))
                 .pr(px(14.))
                 .text_color(hex(theme::CARD))
-                .child(h_flex().gap(px(10.)).child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor")).child(div().text_xs().opacity(0.55).child(crate::VERSION)))
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor"))
                 .child(div().min_w_0().text_sm().text_color(hex(theme::PAGE)).truncate().child(self.target.root.clone()))
                 .child(div().flex_1())
                 .child(bar_button("settings", crate::icons::extra(gpui_kit::assets::IconName::Settings), if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }).on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))))
@@ -1054,6 +1103,7 @@ impl Workspace {
                     .relative()
                     .flex_none()
                     .h(px(TAB_BAR_H))
+                    .pt(px(2.)) // a little room between the accent line and the tab in front
                     .bg(hex(theme::CHROME))
                     .child(Stack::new("side-stack", usize::from(on)).wide().strip(self.side_strip.clone()).tab(0, files).tab(1, changes))
                     .child(motion::sheet_shade(self.side_strip.clone())),
@@ -1375,6 +1425,7 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = crate::servers::color(&self.server, cx);
+        let panels = crate::settings::get(cx).panels;
         v_flex()
             .id("workspace")
             .key_context(CONTEXT)
@@ -1395,7 +1446,11 @@ impl Render for Workspace {
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
                         .with_handle_appearance(seam::handle(color))
-                        .child(resizable_panel().size(px(250.)).size_range(px(160.)..px(600.)).child(self.sidebar(cx)))
+                        .on_resize(|state, _, cx| {
+                            let width = state.read(cx).sizes().first().map(|w| f32::from(*w));
+                            crate::settings::update(cx, |s| s.panels.explorer = width);
+                        })
+                        .child(resizable_panel().size(px(panels.explorer())).size_range(px(160.)..px(600.)).child(self.sidebar(cx)))
                         .child(resizable_panel().child(
                             // all of it lies under the explorer
                             div()
@@ -1404,9 +1459,15 @@ impl Render for Workspace {
                                 .child(
                                     v_resizable("center-split")
                                         .with_handle_appearance(seam::handle(color))
+                                        .on_resize(|state, _, cx| {
+                                            let height = state.read(cx).sizes().get(1).map(|h| f32::from(*h)).filter(|h| *h > 0.);
+                                            if height.is_some() {
+                                                crate::settings::update(cx, |s| s.panels.terminal = height);
+                                            }
+                                        })
                                         // the terminal never takes the room Claude's messages and message box need
                                         .child(resizable_panel().size_range(px(300.)..Pixels::MAX).child(v_flex().size_full().child(self.tab_bar(cx)).child(div().flex_1().min_h_0().child(self.editor_area(cx)))))
-                                        .child(resizable_panel().size(px(240.)).size_range(px(60.)..Pixels::MAX).visible(self.terminal_open).child(self.terminal_box(cx))),
+                                        .child(resizable_panel().size(px(panels.terminal())).size_range(px(60.)..Pixels::MAX).visible(self.terminal_open).child(self.terminal_box(cx))),
                                 )
                                 .child(seam::shade(seam::From::Left)),
                         )),
@@ -1450,3 +1511,6 @@ pub use carry::Carried;
 
 #[cfg(test)]
 mod ui_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod shots;

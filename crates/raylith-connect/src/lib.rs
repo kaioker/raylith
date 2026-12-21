@@ -7,6 +7,7 @@ pub mod askpass;
 pub mod install;
 pub mod login_path;
 pub mod ssh_config;
+pub mod wait;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -59,8 +60,7 @@ impl Session {
         if let Some(f) = self.1.lock().unwrap().take() {
             let mut cmd = Command::new("ssh");
             cmd.args(["-o", install::CONTROL_PATH, "-O", "cancel", "-L", &f.spec, &f.host]);
-            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            let _ = cmd.status();
+            let _ = wait::output(cmd, None, Duration::from_secs(5));
         }
     }
 }
@@ -216,7 +216,7 @@ pub fn connect_ssh(session: &Session, remote_dir: &Path, progress: &dyn Fn(Strin
 fn forward(host: &str, remote_addr: &str, session: &Session) -> Result<u16, String> {
     session.close();
     // Make sure the master is up (normally it already is, from install).
-    let out = install::ssh_shared(host).arg("true").stdin(Stdio::null()).output().map_err(|e| format!("could not run ssh: {e}"))?;
+    let out = install::shared_output(host, "true", None, install::QUICK)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("ssh to {host} failed: {}", err.trim()));
@@ -225,7 +225,7 @@ fn forward(host: &str, remote_addr: &str, session: &Session) -> Result<u16, Stri
     let spec = format!("127.0.0.1:{local}:{remote_addr}");
     let mut cmd = Command::new("ssh");
     cmd.args(["-o", install::CONTROL_PATH, "-O", "forward", "-L", &spec, host]);
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("could not run ssh: {e}"))?;
+    let out = wait::output(cmd, None, Duration::from_secs(10))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("could not forward a port to {host}: {}", err.trim()));
@@ -340,11 +340,9 @@ fn list_dirs_ssh(host: &str, dir: &str) -> Result<Vec<String>, String> {
     let dir = if dir.is_empty() { "~/" } else { dir };
     // Shared connection: every keystroke may list a folder, and only the first
     // lookup should pay for the ssh handshake.
-    let mut cmd = install::ssh_shared(host);
     // -p marks folders with a trailing /, -L counts links to folders as folders
-    cmd.arg(format!("cd {} 2>/dev/null && ls -1ApL 2>/dev/null", remote_quote(dir)));
-    cmd.stdin(Stdio::null());
-    let out = cmd.output().map_err(|e| format!("could not run ssh: {e}"))?;
+    let script = format!("cd {} 2>/dev/null && ls -1ApL 2>/dev/null", remote_quote(dir));
+    let out = install::shared_output(host, &script, None, install::QUICK)?;
     if out.status.code() == Some(255) {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ssh failed").trim().to_string());

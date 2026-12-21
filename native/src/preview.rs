@@ -104,6 +104,26 @@ enum Copying {
     Failed(String),
 }
 
+/// What the last commit had, for a tab that shows a change (from Changes).
+enum Before {
+    Reading,
+    /// the file is new since the commit
+    Missing,
+    Picture { image: Arc<Image>, size: Option<(u32, u32)>, bytes: u64 },
+    /// not shown (not a picture, or too large): how big it was
+    Size(u64),
+    Failed(String),
+}
+
+#[derive(Deserialize)]
+struct Original {
+    exists: bool,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    data: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Piece {
     data: String,
@@ -126,7 +146,10 @@ pub struct PreviewView {
     /// the copy there is the file as it is now
     copied: bool,
     scroll: ScrollHandle,
+    /// Some: this tab shows what changed since the last commit
+    before: Option<Before>,
     _task: Option<Task<()>>,
+    _before: Option<Task<()>>,
     _copy: Option<Task<()>>,
 }
 
@@ -145,11 +168,42 @@ impl PreviewView {
             local,
             copied: false,
             scroll: ScrollHandle::new(),
+            before: None,
             _task: None,
+            _before: None,
             _copy: None,
         };
         v.reload(cx);
         v
+    }
+
+    /// A tab for what changed in a file that isn't text: the last commit's
+    /// version beside today's for a picture, the sizes for anything else.
+    pub fn changes(rpc: Rpc, host: &str, path: String, kind: Kind, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::new(rpc, host, path, kind, cx);
+        v.before = Some(Before::Reading);
+        let (rpc, path) = (v.rpc.clone(), v.path.clone());
+        v._before = Some(cx.spawn(async move |this, cx| {
+            let before = match rpc.get::<Original>("git.originalBytes", json!({ "path": path })).await {
+                Err(e) => Before::Failed(e),
+                Ok(o) if !o.exists => Before::Missing,
+                Ok(Original { size, data: Some(data), .. }) => match (kind, base64::engine::general_purpose::STANDARD.decode(&data)) {
+                    (Kind::Picture(format), Ok(bytes)) => Before::Picture { size: picture_size(&bytes, format), image: Arc::new(Image::from_bytes(format, bytes)), bytes: size },
+                    _ => Before::Size(size),
+                },
+                Ok(o) => Before::Size(o.size),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.before = Some(before);
+                cx.notify();
+            });
+        }));
+        v
+    }
+
+    /// Whether this tab shows a change rather than the file.
+    pub fn is_changes(&self) -> bool {
+        self.before.is_some()
     }
 
     /// Where it's copied to on this computer.
@@ -322,11 +376,14 @@ pub fn human_size(n: u64) -> String {
 
 impl Render for PreviewView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match &self.shown {
+        let body = match (&self.before, &self.shown) {
+            (Some(before), now) => self.compare(before, now, cx),
+            (None, shown) => match shown {
             Shown::Reading => self.middle(div().text_color(hex(theme::SIDEBAR)).child("Reading…")),
             Shown::Failed(e) => self.middle(div().text_color(hex(theme::DANGER)).child(format!("Couldn't read {}: {e}", self.path))),
             Shown::Picture { image, .. } => self.picture(image.clone()),
             Shown::Details => self.details(cx),
+            },
         };
         v_flex()
             .debug_selector(|| "preview".into())
@@ -343,13 +400,16 @@ impl PreviewView {
     /// What it is, how big, and what can be done with it.
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut facts = vec![self.kind.describe(&extension(&self.path))];
+        if self.before.is_some() {
+            facts.push("changes since the last commit".into());
+        }
         if let Shown::Picture { size: Some((w, h)), .. } = &self.shown {
             facts.push(format!("{w} × {h}"));
         }
         if let Some(n) = self.size {
             facts.push(human_size(n));
         }
-        let picture = matches!(self.shown, Shown::Picture { .. });
+        let picture = matches!(self.shown, Shown::Picture { .. }) && self.before.is_none();
         // the header and what it's about are one page: a hairline between them
         crate::seam::hairline(h_flex())
             .flex_none()
@@ -408,6 +468,74 @@ impl PreviewView {
         // a drawing grows to the tab; a photo is never made bigger than it is
         let pic = if svg { pic.size_full() } else { pic };
         div().size_full().p_4().flex().items_center().justify_center().child(pic).into_any_element()
+    }
+
+    /// Before and now. Pictures side by side; anything else, what Raylith can
+    /// say about it (that it changed, and its sizes) and that it can't show more.
+    fn compare(&self, before: &Before, now: &Shown, cx: &mut Context<Self>) -> AnyElement {
+        let gone = matches!(now, Shown::Failed(_));
+        if let Kind::Picture(_) = self.kind
+            && !matches!(now, Shown::Details)
+            && !matches!(before, Before::Size(_))
+        {
+            let side = |label: String, body: AnyElement| {
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(div().flex_none().px_3().py_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::CHROME)).child(label))
+                    .child(div().flex_1().min_h_0().relative().child(div().absolute().inset_0().child(body)))
+            };
+            let note = |t: &str| self.middle(div().text_sm().text_color(hex(theme::SIDEBAR)).child(t.to_string()));
+            let facts = |what: &str, dims: Option<(u32, u32)>, bytes: Option<u64>| {
+                let mut f = vec![what.to_uppercase()];
+                f.extend(dims.map(|(w, h)| format!("{w} × {h}")));
+                f.extend(bytes.map(human_size));
+                f.join(" · ")
+            };
+            let (left_label, left) = match before {
+                Before::Reading => (facts("Before", None, None), note("Reading…")),
+                Before::Missing => (facts("Before", None, None), note("Not there: the file is new")),
+                Before::Failed(e) => (facts("Before", None, None), note(&format!("Couldn't read it: {e}"))),
+                Before::Picture { image, size, bytes } => (facts("Before", *size, Some(*bytes)), self.picture(image.clone())),
+                Before::Size(_) => unreachable!("handled below"),
+            };
+            let (right_label, right) = match now {
+                Shown::Picture { image, size } => (facts("Now", *size, self.size), self.picture(image.clone())),
+                Shown::Failed(_) => (facts("Now", None, None), note("Not there: the file was deleted")),
+                _ => (facts("Now", None, None), note("Reading…")),
+            };
+            return h_flex()
+                .size_full()
+                .child(side(left_label, left))
+                .child(div().flex_none().w(px(1.)).h_full().bg(hex(theme::CARD)))
+                .child(side(right_label, right))
+                .into_any_element();
+        }
+        // not a picture (or too large to show): say what can be said, and what can't
+        let name = self.path.rsplit('/').next().unwrap_or(&self.path).to_string();
+        let was = match before {
+            Before::Reading => "…".to_string(),
+            Before::Missing => "not there".to_string(),
+            Before::Failed(e) => format!("unknown ({e})"),
+            Before::Picture { bytes, .. } | Before::Size(bytes) => human_size(*bytes),
+        };
+        let is = if gone { "deleted".to_string() } else { self.size.map(human_size).unwrap_or_else(|| "…".into()) };
+        let limit = match self.kind {
+            Kind::Picture(_) => "It's too large to compare here.".to_string(),
+            k => format!("Raylith compares text and pictures. For a {} it can only tell you that it changed, and its size.", k.describe(&extension(&self.path))),
+        };
+        self.middle(
+            v_flex()
+                .max_w(px(460.))
+                .items_center()
+                .gap_3()
+                .child(self.kind.icon().size(px(48.)).text_color(hex(theme::SIDEBAR)))
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(div().text_sm().child(format!("Before: {was}  →  Now: {is}")))
+                .child(div().text_sm().text_color(hex(theme::CHROME)).text_center().child(limit))
+                .when(!gone, |d| d.child(self.open_button("preview-open", cx).primary())),
+        )
     }
 
     /// What it is, and the way to open it, for what isn't shown here.

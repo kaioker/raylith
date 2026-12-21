@@ -1,0 +1,71 @@
+//! Pictures of a workspace on a test repository (testkit::shots), on a server
+//! named CEDAR: `cargo test shots -- --ignored`.
+
+use super::Workspace;
+use crate::testkit::{self, shots};
+use gpui_kit::{AppContext as _, Entity};
+
+fn open(cx: &mut gpui::HeadlessAppContext, d: &testkit::Daemon) -> (gpui::WindowHandle<Workspace>, Entity<Workspace>) {
+    let conn = crate::connect::Connected { server: "CEDAR".into(), ..d.connected() };
+    let mut ws = None;
+    let w = cx
+        .open_window(gpui::size(gpui::px(1300.), gpui::px(820.)), |window, cx| {
+            let e = cx.new(|cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+            ws = Some(e.clone());
+            e
+        })
+        .expect("window");
+    shots::run(cx, 1500);
+    (w, ws.expect("workspace"))
+}
+
+#[test]
+#[ignore]
+fn shots_workspace() {
+    let d = testkit::local_daemon("shots");
+    let repo = d.repo().expect("local").to_path_buf();
+    for f in ["src/app/main.rs", "src/app/view/list.rs", "src/lib.rs", "docs/guide.md"] {
+        let p = repo.join(f);
+        std::fs::create_dir_all(p.parent().expect("dir")).expect("dir");
+        std::fs::write(p, "fn main() {}\n").expect("write");
+    }
+    // a picture and a binary file, committed and then changed
+    let picture = |color: [u8; 3], stripe: bool| {
+        let img = image::RgbImage::from_fn(160, 120, |x, y| image::Rgb(if stripe && (x / 20 + y / 20) % 2 == 0 { [255, 255, 255] } else { color }));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).expect("png");
+        out.into_inner()
+    };
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).current_dir(&repo).status().expect("git").success());
+    std::fs::write(repo.join("logo.png"), picture([0, 135, 130], false)).expect("write");
+    std::fs::write(repo.join("data.bin"), [0u8, 1, 2, 3, 255]).expect("write");
+    git(&["add", "logo.png", "data.bin"]);
+    git(&["commit", "-qm", "Pictures"]);
+    std::fs::write(repo.join("logo.png"), picture([124, 58, 237], true)).expect("write");
+    std::fs::write(repo.join("data.bin"), vec![7u8; 5000]).expect("write");
+    let mut cx = shots::app();
+    let (w, ws) = open(&mut cx, &d);
+    let tree = cx.update(|cx| ws.read(cx).tree.clone());
+    for dir in ["src", "src/app", "src/app/view", "docs"] {
+        cx.update(|cx| tree.update(cx, |t, cx| t.expand(dir, cx)));
+        shots::run(&mut cx, 400);
+    }
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.demo(cx))));
+    shots::save(&mut cx, w.into(), "workspace");
+    cx.update(|cx| ws.update(cx, |w, cx| w.show_side(true, cx)));
+    shots::run(&mut cx, 1500);
+    shots::save(&mut cx, w.into(), "changes");
+    for (file, shot) in [("logo.png", "changes-picture"), ("data.bin", "changes-binary")] {
+        cx.update(|cx| ws.update(cx, |w, cx| w.git.update(cx, |_, cx| cx.emit(crate::git::GitEvent::Diff(file.into())))));
+        shots::run(&mut cx, 1500);
+        shots::save(&mut cx, w.into(), shot);
+    }
+    cx.update(|cx| ws.update(cx, |w, cx| w.show_side(false, cx)));
+    for page in [super::prefs::Page::Raylith, super::prefs::Page::Here, super::prefs::Page::Github] {
+        cx.update(|cx| ws.update(cx, |w, cx| {
+            w.settings_page = Some(page);
+            cx.notify();
+        }));
+        shots::save(&mut cx, w.into(), &format!("settings-{page:?}").to_lowercase());
+    }
+}

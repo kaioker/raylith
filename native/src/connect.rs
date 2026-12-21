@@ -9,7 +9,7 @@ use crate::seam;
 use crate::store::{self, Mode, Recent, Store};
 use crate::theme::{self, Corners as _, alpha, hex};
 use crate::workspace::Carried;
-use crate::{PromptMsg, Prompts};
+use crate::Prompts;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
@@ -42,7 +42,8 @@ pub struct Link(pub Arc<Session>);
 
 impl Drop for Link {
     fn drop(&mut self) {
-        self.0.close();
+        let session = self.0.clone();
+        std::thread::spawn(move || session.close()); // it talks to ssh: not on the window's thread
     }
 }
 
@@ -150,6 +151,8 @@ impl ConnectView {
         this.load_hosts(cx);
         // back from editing ~/.ssh/config: pick up the changes
         this._subs.push(crate::servers::watch(cx));
+        this._subs.push(cx.observe_global_in::<Prompts>(window, |this, window, cx| this.sync_prompt(window, cx)));
+        this.sync_prompt(window, cx);
         this._subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() && !this.busy {
                 this.load_hosts(cx);
@@ -290,10 +293,18 @@ impl ConnectView {
         cx.notify();
     }
 
-    fn connect_to(&mut self, r: &Recent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts a folder you've used into the form, ready to connect.
+    fn fill_in(&mut self, r: &Recent, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = r.mode.clone();
         self.host.update(cx, |s, cx| s.set_value(r.host.clone(), window, cx));
         self.folder.update(cx, |s, cx| s.set_value(r.root.clone(), window, cx));
+        self.suggesting = false;
+        self.error = "".into();
+        cx.notify();
+    }
+
+    fn connect_to(&mut self, r: &Recent, window: &mut Window, cx: &mut Context<Self>) {
+        self.fill_in(r, window, cx);
         self.connect(window, cx);
     }
 
@@ -326,7 +337,6 @@ impl ConnectView {
         cx.notify();
         let (ptx, prx) = smol::channel::unbounded::<String>();
         self._tasks.push(self.show_progress(prx, cx));
-        let prompt_task = self.watch_prompts(window, cx);
         let session = Arc::new(Session::default());
         let (mode, host, folder) = (attempt.mode.clone(), attempt.host.clone(), attempt.folder.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -345,7 +355,6 @@ impl ConnectView {
                 Ok(t) => Rpc::connect(&t.url, &t.token).await.map(|rpc| (t, rpc)),
                 Err(e) => Err(e),
             };
-            drop(prompt_task);
             let failed = this.update_in(cx, |this, window, cx| this.finish_connect(result, attempt, session.clone(), window, cx));
             if failed.is_err() {
                 session.close(); // the window closed while connecting
@@ -369,22 +378,9 @@ impl ConnectView {
         })
     }
 
-    /// ssh prompts (PIN, passphrase, key touch) while this window connects.
-    fn watch_prompts(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
-        let prompts = cx.global::<Prompts>().rx.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok(msg) = prompts.recv().await {
-                if this.update_in(cx, |this, window, cx| this.on_prompt(msg, window, cx)).is_err() {
-                    return;
-                }
-            }
-        })
-    }
-
     /// Connected: remember the folder and hand over to the workspace. Or say why not.
     fn finish_connect(&mut self, result: Result<(raylith_connect::Target, Rpc), String>, attempt: Attempt, session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = false;
-        self.prompt = None;
         let (target, rpc) = match result {
             Ok(ok) => ok,
             Err(e) => {
@@ -406,23 +402,20 @@ impl ConnectView {
         }
     }
 
-    fn on_prompt(&mut self, msg: PromptMsg, window: &mut Window, cx: &mut Context<Self>) {
-        match msg {
-            PromptMsg::Show(p) => {
-                let masked = p.kind.is_empty();
-                let input = cx.new(|cx| InputState::new(window, cx).masked(masked));
-                if p.kind != "none" {
-                    let focus = input.focus_handle(cx);
-                    window.defer(cx, move |window, cx| focus.focus(window, cx));
-                }
-                self.prompt = Some((p, input));
-            }
-            PromptMsg::Done(id) => {
-                if self.prompt.as_ref().is_some_and(|(p, _)| p.id == id) {
-                    self.prompt = None;
-                }
-            }
+    /// Shows the oldest prompt waiting (from any ssh this app runs), or none.
+    fn sync_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = cx.try_global::<Prompts>().and_then(|p| p.open.first().cloned());
+        if first.as_ref().map(|p| p.id) == self.prompt.as_ref().map(|(p, _)| p.id) {
+            return;
         }
+        self.prompt = first.map(|p| {
+            let input = cx.new(|cx| InputState::new(window, cx).masked(p.kind.is_empty()));
+            if p.kind != "none" && window.is_window_active() {
+                let focus = input.focus_handle(cx);
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
+            (p, input)
+        });
         cx.notify();
     }
 
@@ -436,6 +429,7 @@ impl ConnectView {
                 Some(input.read(cx).value().to_string())
             };
             askpass::reply(p.id, answer);
+            cx.update_global::<Prompts, _>(|g, _| g.open.retain(|q| q.id != p.id)); // answered here: gone everywhere
         }
         cx.notify();
     }
@@ -446,7 +440,7 @@ impl ConnectView {
         let q = self.filter.read(cx).value().trim().to_lowercase();
         let mut rows: Vec<AnyElement> = Vec::new();
         let section = |this: &mut Self, name: &str, file: Option<String>, hosts: Vec<(Mode, String, String, String)>, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>| {
-            let mut inner: Vec<AnyElement> = Vec::new();
+            let mut shown = Vec::new();
             for (mode, alias, label, detail) in hosts {
                 let mounts: Vec<Recent> = this
                     .store
@@ -459,11 +453,17 @@ impl ConnectView {
                 if !hit {
                     continue;
                 }
+                shown.push((mode, alias, label, detail, mounts));
+            }
+            let last = shown.len().saturating_sub(1);
+            let mut inner: Vec<AnyElement> = Vec::new();
+            for (k, (mode, alias, label, detail, mounts)) in shown.into_iter().enumerate() {
                 let selected = this.mode == mode && (mode == Mode::Local || this.host_text(cx) == alias);
-                inner.push(host_row(&mode, &alias, &label, &detail, selected, cx).into_any_element());
-                for r in mounts {
-                    inner.push(mount_row(&r, cx).into_any_element());
-                }
+                // a host and its folders, with a line under them where another host follows
+                let block = v_flex().py_0p5().child(host_row(&mode, &alias, &label, &detail, selected, cx));
+                let block = if k < last { seam::hairline(block) } else { block };
+                let block = mounts.iter().fold(block, |b, r| b.child(mount_row(r, cx)));
+                inner.push(block.into_any_element());
             }
             if inner.is_empty() {
                 return;
@@ -567,7 +567,12 @@ impl ConnectView {
                     h_flex()
                         .gap_2()
                         .when(touch, |d| d.child(div().size(px(10.)).rounded_full().bg(hex(theme::TEAL))))
-                        .child(div().text_sm().child(if touch { "Touch your security key".to_string() } else { p.prompt.trim().to_string() })),
+                        .child(div().text_sm().child(match (touch, p.host.is_empty()) {
+                            (true, true) => "Touch your security key".to_string(),
+                            (true, false) => format!("Touch your security key to log in to {}", p.host),
+                            (false, true) => p.prompt.trim().to_string(),
+                            (false, false) => format!("{}: {}", p.host, p.prompt.trim()),
+                        })),
                 )
                 .when(touch, |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(p.prompt.trim().to_string())))
                 .when(!touch && !confirm, |d| d.child(Input::new(input)))
@@ -604,14 +609,15 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, selected: bool,
         .round()
         .cursor_pointer()
         .child(motion::fill(theme::alpha(theme::TEAL, if selected { 0.25 } else { 0. }), theme::alpha(theme::TEAL, if selected { 0.32 } else { 0.15 }), theme::RADIUS))
+        // one line: the host's name, then where ssh goes
         .child(
             h_flex()
                 .gap_2()
-                .child(div().flex_1().min_w_0().truncate().text_sm().child(label.to_string()))
+                .child(div().flex_none().text_sm().font_weight(FontWeight::SEMIBOLD).child(label.to_string()))
+                .child(div().flex_1().min_w_0().truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(detail.to_string()))
                 // the color its windows have, once you've connected
                 .children(crate::servers::known(if matches!(mode, Mode::Local) { "" } else { alias }, cx).map(|c| div().flex_none().size(px(12.)).rounded_full().bg(hex(c)))),
         )
-        .when(!detail.is_empty(), |d| d.child(div().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(detail.to_string())))
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             if ev.modifiers().secondary(cx) {
                 crate::open_window_at(Some(Start { mode: m.clone(), host: a.clone(), root: String::new() }), cx);
@@ -640,12 +646,15 @@ fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
         .round()
         .cursor_pointer()
         .child(motion::glow(theme::alpha(theme::TEAL, 0.20), theme::RADIUS))
+        // one line: the folder's name, then where it is
         .child(
-            v_flex()
+            h_flex()
                 .flex_1()
                 .min_w_0()
-                .child(h_flex().gap_1().text_sm().child(div().text_color(hex(theme::TEAL)).child("▪")).child(name))
-                .child(div().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).truncate().child(r.root.clone())),
+                .gap_2()
+                .text_sm()
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(div().min_w_0().truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(r.root.clone())),
         )
         .child(
             div()
@@ -665,20 +674,23 @@ fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
             if ev.modifiers().secondary(cx) {
                 crate::open_window_at(Some(Start { mode: open.mode.clone(), host: open.host.clone(), root: open.root.clone() }), cx);
             } else {
-                this.connect_to(&open, window, cx);
+                this.fill_in(&open, window, cx);
+                if ev.click_count() >= 2 {
+                    this.connect(window, cx);
+                }
             }
         }))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Connect to {}\n{}-click: in a new window", tip_root, if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" })).build(window, cx))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{}\nClick to fill in, double-click to connect\n{}-click: in a new window", tip_root, if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" })).build(window, cx))
 }
 
 /// The gear that opens an ssh config file in Raylith.
-fn gear(id: &str, file: Option<String>, cx: &mut Context<ConnectView>) -> impl IntoElement {
+fn gear(id: &str, file: Option<String>, color: u32, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let tip = format!("Edit {}", file.as_deref().unwrap_or("~/.ssh/config"));
     div()
         .id(SharedString::from(format!("gear-{id}")))
         .px_1()
-        .text_color(hex(theme::CHROME))
-        .hover(|s| s.text_color(hex(theme::INK)))
+        .text_color(hex(color))
+        .hover(|s| s.opacity(0.7))
         .child(gpui_kit::component::Icon::new(IconName::Settings).size(px(13.)))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -693,17 +705,19 @@ fn group_row(name: &str, id: &str, file: Option<String>, count: usize, open: boo
     h_flex()
         .id(SharedString::from(format!("group-{id}")))
         .gap_2()
+        .mt_1()
         .px_2()
-        .pt_2()
-        .pb_1()
+        .py_1()
+        .round_sm()
+        .bg(hex(theme::CHROME))
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(hex(theme::CHROME))
+        .text_color(hex(theme::CARD))
         .cursor_pointer()
         .child(div().w(px(10.)).child(if open { "▾" } else { "▸" }))
         .child(name.to_uppercase())
         .child(div().ml_auto().font_weight(FontWeight::NORMAL).child(count.to_string()))
-        .children(file.map(|f| gear(&gear_id, Some(f), cx)))
+        .children(file.map(|f| gear(&gear_id, Some(f), theme::CARD, cx)))
         .on_click(cx.listener(move |this, _, _, cx| {
             let groups = &mut this.store.collapsed_groups;
             if let Some(i) = groups.iter().position(|g| g == &id) {
@@ -742,11 +756,7 @@ impl Render for ConnectView {
 impl ConnectView {
     /// Hosts on the left: filter, This computer, ~/.ssh/config's hosts and their folders.
     fn hosts_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let head = seam::hairline(v_flex())
-            .gap_2()
-            .p_2()
-            .child(h_flex().justify_between().child(field_label("Hosts")).child(gear("main", None, cx)))
-            .child(Input::new(&self.filter).small());
+        let head = seam::hairline(h_flex()).gap_2().p_2().child(div().flex_1().child(Input::new(&self.filter).small())).child(gear("main", None, theme::CHROME, cx));
         v_flex().w(px(330.)).flex_none().h(px(440.)).round_lg().border_1().border_color(alpha(theme::SIDEBAR, 0.5)).bg(hex(theme::WHITE)).child(head).child(self.host_list(cx))
     }
 
@@ -782,7 +792,6 @@ fn connect_top_bar() -> impl IntoElement {
             .pr(px(14.))
             .text_color(hex(theme::CARD))
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor"))
-            .child(div().text_xs().opacity(0.55).child(crate::VERSION))
             .child(div().flex_1())
             .child(crate::workspace::bar_button("new-window", IconName::Plus, keys).on_click(|_, _, cx| crate::open_raylith_window(cx))),
     )
@@ -790,3 +799,6 @@ fn connect_top_bar() -> impl IntoElement {
 
 #[cfg(test)]
 mod ui_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod shots;

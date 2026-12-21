@@ -1,6 +1,7 @@
-//! The settings sheet: Raylith's page, for every connection, and this connection's,
-//! which goes first where it says something (settings.rs has the rules). Opens over
-//! the window from the gear in the top bar, or ⌘, (Ctrl+,).
+//! The settings sheet: Raylith's page, for every connection; this server's, which
+//! goes first where it says something (settings.rs has the rules); and this
+//! project's GitHub. Each is a tab standing up from the sheet. Opens over the
+//! window from the gear in the top bar, or ⌘, (Ctrl+,).
 
 use super::*;
 use crate::agent::{AGENTS, MODELS, MODES};
@@ -13,9 +14,10 @@ use gpui_kit::component::menu::PopupMenuItem;
 pub(super) enum Page {
     Raylith,
     Here,
+    Github,
 }
 
-/// What one menu offers: (value, label); a value of None is "as Raylith says".
+/// What one menu offers: (value, label); a value of None is the default: Raylith's.
 type Choices = Vec<(Option<String>, String)>;
 /// What picking a value does.
 type Apply = Rc<dyn Fn(Option<String>, &mut App)>;
@@ -100,12 +102,28 @@ impl Workspace {
         let mut choices = self.pick_choices(p, cx);
         let server = self.server.clone();
         let (now, apply): (Option<String>, Apply) = match page {
-            Page::Raylith => (Some(s.raylith_value(p)), Rc::new(move |v, cx| settings::update(cx, |s| s.set(None, p, v)))),
             Page::Here => {
-                let raylith = label_of(&choices, &Some(s.raylith_value(p)));
-                choices.insert(0, (None, format!("As Raylith says ({raylith})")));
-                (s.own(&server, p).map(str::to_string), Rc::new(move |v, cx| settings::update(cx, |s| s.set(Some(&server), p, v))))
+                let mut now = s.own(&server, p).map(str::to_string);
+                if p == Pick::Agent {
+                    // what's on the server comes before any setting: an agent it doesn't have isn't offered,
+                    // and a default it doesn't have shows as the one it does
+                    let (claude, codex) = self.agent.pane.read(cx).agents_here();
+                    let missing = match (claude, codex) {
+                        (Some(true), Some(false)) => Some(crate::agent::CODEX),
+                        (Some(false), Some(true)) => Some(""),
+                        _ => None,
+                    };
+                    if let Some(gone) = missing {
+                        choices.retain(|(v, _)| v.as_deref() != Some(gone));
+                        if s.value(&server, p) == gone {
+                            now = choices.first().and_then(|(v, _)| v.clone());
+                        }
+                    }
+                }
+                choices.insert(0, (None, "Default".to_string()));
+                (now, Rc::new(move |v, cx| settings::update(cx, |s| s.set(Some(&server), p, v))))
             }
+            _ => (Some(s.raylith_value(p)), Rc::new(move |v, cx| settings::update(cx, |s| s.set(None, p, v)))),
         };
         Row { id, name, hint, choices, now, swatches: false, apply }
     }
@@ -132,10 +150,10 @@ impl Workspace {
     }
 
     /// One row: its name and what it's for, and its menu.
-    fn row(r: Row) -> impl IntoElement {
+    fn row(r: Row, cx: &App) -> impl IntoElement {
         let Row { id, name, hint, choices, now, swatches, apply } = r;
         let label = label_of(&choices, &now);
-        let menu = Button::new(id).debug_selector(move || id.into()).small().outline().dropdown_caret(true).label(label).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+        let menu = theme::dropdown(Button::new(id), cx).debug_selector(move || id.into()).small().label(label).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
             for (value, l) in &choices {
                 let (apply, v) = (apply.clone(), value.clone());
                 let swatch = swatches.then(|| COLORS.iter().find(|(n, _)| Some(n.to_string()) == *value).map(|(_, c)| *c)).flatten();
@@ -162,13 +180,104 @@ impl Workspace {
         div().pt_3().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child(text.to_uppercase())
     }
 
-    /// The page switch: Raylith, and this connection.
-    fn page_switch(&self, page: Page, cx: &mut Context<Self>) -> impl IntoElement {
-        let here = self.place();
-        let button = |id: &'static str, label: String, p: Page, cx: &mut Context<Self>| {
-            Button::new(id).debug_selector(move || id.into()).small().label(label).map(|b| if p == page { b.primary() } else { b.ghost() }).on_click(cx.listener(move |this, _, _, cx| this.show_page(p, cx)))
+    /// The pages' tabs, standing up from the sheet: Raylith, this server, GitHub.
+    fn page_tabs(&self, page: Page, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = motion::TabColors { pane: hex(theme::CARD), near: hex(theme::SIDEBAR), far: hex(theme::CHROME) };
+        let pages = [("settings-raylith", "Raylith".to_string(), Page::Raylith), ("settings-here", self.place(), Page::Here), ("settings-github", "GitHub".to_string(), Page::Github)];
+        let mut bar = h_flex().h(px(34.)).items_end();
+        for (k, (id, label, p)) in pages.into_iter().enumerate() {
+            let front = p == page;
+            bar = bar.child(
+                h_flex()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .relative()
+                    .h_full()
+                    // the first stands straight up from the sheet's left edge
+                    .ml(px(if k == 0 { -motion::FLARE } else { -2. * motion::FLARE }))
+                    .px(px(motion::FLARE + 16.))
+                    .pt_0p5()
+                    .items_center()
+                    .text_sm()
+                    .when(front, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .text_color(hex(if front { theme::INK } else { theme::CARD }))
+                    .cursor_pointer()
+                    .child(motion::tab(usize::from(!front), colors, (if k == 0 { End::Edge } else { End::Foot }, End::Foot)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_page(p, cx))),
+            );
+        }
+        // Done: a teal tab standing up from the sheet's right edge
+        let teal = motion::TabColors { pane: hex(theme::TEAL), near: hex(theme::TEAL), far: hex(theme::TEAL) };
+        bar.child(div().flex_1()).child(
+            h_flex()
+                .id("settings-close")
+                .debug_selector(|| "settings-close".into())
+                .relative()
+                .h_full()
+                .mr(px(-motion::FLARE))
+                .px(px(motion::FLARE + 18.))
+                .pt_0p5()
+                .items_center()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hex(theme::WHITE))
+                .cursor_pointer()
+                .child(motion::tab(0, teal, (End::Foot, End::Edge)))
+                .child("Done")
+                .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
+        )
+    }
+
+    /// What's running: Raylith itself, or the server's raylithd.
+    fn version_row(&self, page: Page, cx: &App) -> impl IntoElement {
+        let (name, value) = match page {
+            Page::Here => {
+                // this computer's runs from inside the app, and has no tag; a server's is tagged by its build
+                let build = if self.server.is_empty() {
+                    format!("the one in Raylith {}", crate::VERSION)
+                } else if self.info.build.is_empty() {
+                    "build not known".to_string()
+                } else {
+                    format!("build {}", &self.info.build[..self.info.build.len().min(12)])
+                };
+                ("raylithd on this server", format!("{build} · protocol {}", self.info.version))
+            }
+            _ => ("Raylith", crate::VERSION.to_string()),
         };
-        h_flex().gap_1().child(button("settings-raylith", "Raylith".into(), Page::Raylith, cx)).child(button("settings-here", here, Page::Here, cx))
+        h_flex()
+            .py_2()
+            .justify_between()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
+            .child(div().text_xs().font_family(theme::mono(cx)).text_color(hex(theme::CHROME)).child(value))
+    }
+
+    /// Publish to GitHub's starting points, on Raylith's page.
+    fn github_rows(&self, s: &Settings) -> Vec<Row> {
+        let visibility = Row {
+            id: "set-gh-public",
+            name: "New repositories",
+            hint: "What Publish to GitHub starts with. You can still change it in the form.",
+            choices: vec![(Some("private".into()), "Private".into()), (Some("public".into()), "Public".into())],
+            now: Some(if s.github.public { "public" } else { "private" }.into()),
+            swatches: false,
+            apply: Rc::new(|v, cx| settings::update(cx, |s| s.github.public = v.as_deref() == Some("public"))),
+        };
+        let mut branches: Choices = settings::GithubDefaults::BRANCHES.iter().map(|b| (Some(b.to_string()), b.to_string())).collect();
+        let now = s.github.branch();
+        if !branches.iter().any(|(v, _)| v.as_deref() == Some(&now)) {
+            branches.push((Some(now.clone()), now.clone()));
+        }
+        let branch = Row {
+            id: "set-gh-branch",
+            name: "First branch",
+            hint: "For a folder that isn't a git repository yet.",
+            choices: branches,
+            now: Some(now),
+            swatches: false,
+            apply: Rc::new(|v, cx| settings::update(cx, |s| s.github.branch = v.filter(|b| b != "main"))),
+        };
+        vec![visibility, branch]
     }
 
     /// The sheet over the window.
@@ -177,34 +286,47 @@ impl Workspace {
         let about = match page {
             Page::Raylith => "For every connection, unless it says otherwise on its own page.".to_string(),
             Page::Here => format!("Only for {}. What it doesn't set comes from the Raylith page.", self.place()),
+            Page::Github => format!("This project on {}: {}", self.place(), self.target.root),
         };
-        let picks: Vec<Row> = settings::PICKS.iter().map(|p| self.pick_row(page, *p, &s, cx)).collect();
-        let color = self.color_row(page, &s, cx);
-        let card = theme::menu(v_flex().id("settings"))
+        let mut rows = v_flex().id("settings-rows").flex_1().min_h_0().overflow_y_scroll();
+        if page == Page::Github {
+            rows = rows.child(Self::heading("This project")).child(self.git.update(cx, |g, cx| g.github_page(cx)));
+        } else {
+            let (claude, codex) = if page == Page::Here { self.agent.pane.read(cx).agents_here() } else { (None, None) };
+            // a server that hasn't got an agent has no use for its rows
+            let shown = |p: &Pick| match p {
+                Pick::ClaudeMode | Pick::ClaudeModel => claude != Some(false),
+                Pick::CodexMode | Pick::CodexModel => codex != Some(false),
+                Pick::Agent => true,
+            };
+            let picks: Vec<Row> = settings::PICKS.iter().filter(|p| shown(p)).map(|p| self.pick_row(page, *p, &s, cx)).collect();
+            let color = self.color_row(page, &s, cx);
+            rows = rows.child(Self::heading("New conversations")).children(picks.into_iter().map(|r| Self::row(r, cx))).child(Self::heading("Colors")).child(Self::row(color, cx));
+            if page == Page::Raylith {
+                rows = rows.child(Self::heading("GitHub")).children(self.github_rows(&s).into_iter().map(|r| Self::row(r, cx)));
+            }
+            rows = rows.child(Self::heading("Version")).child(self.version_row(page, cx));
+        }
+        let sheet = v_flex()
+            .id("settings")
             .debug_selector(|| "settings".into())
-            .w(px(560.))
-            .max_h(relative(0.85))
+            .flex_1()
+            .min_h_0()
+            .bg(hex(theme::CARD))
+            .lift()
+            .rounded_t(px(0.)) // where the first tab and Done stand
             .p_4()
             .gap_1()
             .text_color(hex(theme::INK))
+            .child(div().text_xs().text_color(hex(theme::CHROME)).child(about))
+            .child(rows);
+        let card = v_flex()
+            .id("settings-card")
+            .w(px(560.))
+            .max_h(relative(0.85))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Settings"))
-                    .child(Button::new("settings-close").debug_selector(|| "settings-close".into()).small().ghost().label("Done").on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)))),
-            )
-            .child(self.page_switch(page, cx))
-            .child(div().pt_1().text_xs().text_color(hex(theme::CHROME)).child(about))
-            .child(
-                v_flex()
-                    .id("settings-rows")
-                    .overflow_y_scroll()
-                    .child(Self::heading("New conversations"))
-                    .children(picks.into_iter().map(Self::row))
-                    .child(Self::heading("Colors"))
-                    .child(Self::row(color)),
-            );
+            .child(self.page_tabs(page, cx))
+            .child(sheet);
         div()
             .absolute()
             .inset_0()

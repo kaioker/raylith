@@ -312,7 +312,10 @@ type publishReq struct {
 	Private     bool     `json:"private"`
 	Description string   `json:"description"`
 	Exclude     []string `json:"exclude"`
+	Branch      string   `json:"branch"` // the first branch of a new repository; "" is main
 }
+
+var validBranch = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,100}$`)
 
 var validRepo = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
@@ -357,12 +360,19 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 
 	// 1. a repository with a first commit
 	if !state.Repo {
-		if _, err := s.git("init", "--quiet", "-b", "main"); err != nil {
+		branch := strings.TrimSpace(req.Branch)
+		if branch == "" {
+			branch = "main"
+		}
+		if !validBranch.MatchString(branch) || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
+			return nil, fmt.Errorf("%q can't be a branch name", branch)
+		}
+		if _, err := s.git("init", "--quiet", "-b", branch); err != nil {
 			// git before 2.28 has no -b
 			if _, err := s.git("init", "--quiet"); err != nil {
 				return nil, err
 			}
-			s.git("symbolic-ref", "HEAD", "refs/heads/main")
+			s.git("symbolic-ref", "HEAD", "refs/heads/"+branch)
 		}
 	}
 	if !state.HasCommits {

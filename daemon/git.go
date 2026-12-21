@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Git gives the "what did the agent change?" review view: status lists the
@@ -17,6 +19,7 @@ import (
 func registerGit(s *Server) {
 	s.handlers["git.status"] = s.gitStatus
 	s.handlers["git.original"] = s.gitOriginal
+	s.handlers["git.originalBytes"] = s.gitOriginalBytes
 	s.handlers["git.revert"] = s.gitRevert
 	s.handlers["git.log"] = s.gitLog
 	s.handlers["git.commit"] = s.gitCommit
@@ -105,7 +108,36 @@ func (s *Server) gitOriginal(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return map[string]any{"exists": false, "content": ""}, nil
 	}
-	return map[string]any{"exists": true, "content": string(out)}, nil
+	return textOrBinary(out), nil
+}
+
+// maxOriginalBytes is the most git.originalBytes sends: a picture to compare,
+// not a disk image.
+const maxOriginalBytes = 64 << 20
+
+// gitOriginalBytes is git.original for files that aren't text: the HEAD
+// version base64'd, or only its size when it's over maxOriginalBytes.
+func (s *Server) gitOriginalBytes(c *Conn, raw json.RawMessage) (any, error) {
+	p, err := decode[struct{ Path string }](raw)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.resolve(p.Path); err != nil {
+		return nil, err
+	}
+	sizeOut, err := s.git("cat-file", "-s", "HEAD:./"+p.Path)
+	if err != nil {
+		return map[string]any{"exists": false}, nil
+	}
+	size, _ := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64)
+	if size > maxOriginalBytes {
+		return map[string]any{"exists": true, "size": size, "tooLarge": true}, nil
+	}
+	out, err := s.git("show", "HEAD:./"+p.Path)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"exists": true, "size": len(out), "data": base64.StdEncoding.EncodeToString(out)}, nil
 }
 
 // gitRevert puts a file back to HEAD, or deletes it if HEAD never had it.
@@ -239,5 +271,15 @@ func (s *Server) gitFileAt(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return map[string]any{"exists": false, "content": ""}, nil
 	}
-	return map[string]any{"exists": true, "content": string(out)}, nil
+	return textOrBinary(out), nil
+}
+
+// textOrBinary is a file's content for a text diff, or word that it has none:
+// what isn't text would arrive mangled.
+func textOrBinary(out []byte) map[string]any {
+	head := out[:min(len(out), 8000)]
+	if bytes.IndexByte(head, 0) >= 0 || !utf8.Valid(out) {
+		return map[string]any{"exists": true, "content": "", "binary": true}
+	}
+	return map[string]any{"exists": true, "content": string(out)}
 }

@@ -23,6 +23,7 @@ fn open(name: &str) -> (crate::testkit::Daemon, Entity<GitPanel>, Arc<Mutex<Vec<
                 GitEvent::Count(n) => format!("count {n}"),
                 GitEvent::RunInTerminal(c) => format!("run {c}"),
                 GitEvent::Published => "published".into(),
+                GitEvent::ShowPublish => "show publish".into(),
             };
             if let Ok(mut l) = log.lock() {
                 l.push(what);

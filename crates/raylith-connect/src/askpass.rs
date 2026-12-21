@@ -36,6 +36,16 @@ pub struct Prompt {
     pub prompt: String,
     /// "none": a notice (touch your key), no answer; "confirm": yes/no; "": text
     pub kind: String,
+    /// the ssh host that is asking (RAYLITH_HOST on its ssh), "" if not known
+    pub host: String,
+}
+
+/// The env var that tells the helper which host its ssh is for.
+pub const HOST_ENV: &str = "RAYLITH_HOST";
+
+/// Whether a prompt is waiting for you: ssh is not stuck, you are being asked.
+pub fn waiting() -> bool {
+    !pending().lock().unwrap().is_empty()
 }
 
 /// Where prompts are shown: the app's window. `done` closes one (answered, or
@@ -50,10 +60,11 @@ pub fn helper() -> bool {
     let Ok(env) = std::env::var(ENV) else { return false };
     let prompt = std::env::args().nth(1).unwrap_or_default();
     let kind = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
+    let host = std::env::var(HOST_ENV).unwrap_or_default();
     let code = (|| -> Option<i32> {
         let (addr, token) = env.split_once(' ')?;
         let mut s = TcpStream::connect(addr).ok()?;
-        let msg = serde_json::json!({ "token": token, "prompt": prompt, "kind": kind });
+        let msg = serde_json::json!({ "token": token, "prompt": prompt, "kind": kind, "host": host });
         writeln!(s, "{msg}").ok()?;
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).ok()?;
@@ -139,6 +150,7 @@ fn serve(sink: &dyn PromptSink, conn: TcpStream, token: &str) {
         id,
         prompt: msg["prompt"].as_str().unwrap_or("").to_string(),
         kind: msg["kind"].as_str().unwrap_or("").to_string(),
+        host: msg["host"].as_str().unwrap_or("").to_string(),
     };
     sink.show(p);
     // Wait for the answer, or for ssh to kill the helper (touch done, timeout).
