@@ -57,6 +57,8 @@ type acpOption struct {
 	Kind     string `json:"kind"`
 }
 
+const codexMissing = "Codex isn't installed on this host: Raylith runs it through codex-acp, which isn't on the PATH"
+
 const codexSignIn = "Codex isn't signed in on this host, and this codex-acp offers no way to sign in from here: " +
 	"set OPENAI_API_KEY (or CODEX_API_KEY) where raylithd starts on the host, or update codex-acp."
 
@@ -97,7 +99,7 @@ func (s *Session) startCodex() error {
 	}
 	bin, err := findClaude(s.a.cfg.CodexBin)
 	if err != nil {
-		return errors.New("Codex isn't installed on this host: Raylith runs it through codex-acp, which isn't on the PATH")
+		return errors.New(codexMissing)
 	}
 	h := &codexHandler{s: s, stream: newCodexStream()}
 	conn, err := startACP(bin, s.a.srv.root, codexEnv(), h, s.codexExited)
@@ -136,8 +138,9 @@ type codexInit struct {
 	} `json:"authMethods"`
 }
 
-func (s *Session) codexHandshake(conn *acpConn) error {
-	raw, err := conn.call("initialize", map[string]any{
+// acpHello is what Raylith tells an agent about itself when it starts.
+func acpHello() map[string]any {
+	return map[string]any{
 		"protocolVersion": 1,
 		"clientCapabilities": map[string]any{
 			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
@@ -146,7 +149,11 @@ func (s *Session) codexHandshake(conn *acpConn) error {
 			"elicitation": map[string]any{"url": map[string]any{}},
 		},
 		"clientInfo": map[string]any{"name": "raylith", "title": "Raylith"},
-	}, 30*time.Second)
+	}
+}
+
+func (s *Session) codexHandshake(conn *acpConn) error {
+	raw, err := conn.call("initialize", acpHello(), 30*time.Second)
 	if err != nil {
 		return err
 	}
@@ -286,6 +293,7 @@ func (s *Session) codexSession(raw json.RawMessage) {
 	}
 	s.mu.Unlock()
 	s.codexOptions(o.ConfigOptions)
+	s.a.rememberCodex(readOpened(o))
 }
 
 // codexApplyWanted sets the mode and model picked before Codex started.
@@ -327,6 +335,18 @@ func (s *Session) note(text string) {
 
 // codexOptions takes Codex's config options: the model choice is one of them.
 func (s *Session) codexOptions(raw json.RawMessage) {
+	id, models, current := modelChoice(raw)
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	s.codex.modelOpt, s.codex.models, s.model = id, models, current
+	s.mu.Unlock()
+}
+
+// modelChoice finds the model among Codex's config options: the option's id,
+// its choices and the one picked; no id if there's none.
+func modelChoice(raw json.RawMessage) (id string, models []Choice, current string) {
 	var opts []struct {
 		ID           string            `json:"id"`
 		Category     string            `json:"category"`
@@ -334,20 +354,15 @@ func (s *Session) codexOptions(raw json.RawMessage) {
 		Options      []json.RawMessage `json:"options"`
 	}
 	if json.Unmarshal(raw, &opts) != nil {
-		return
+		return "", nil, ""
 	}
 	for _, o := range opts {
-		if o.Category != "model" && o.ID != "model" {
-			continue
+		if o.Category == "model" || o.ID == "model" {
+			json.Unmarshal(o.CurrentValue, &current)
+			return o.ID, flattenChoices(o.Options), current
 		}
-		var current string
-		json.Unmarshal(o.CurrentValue, &current)
-		models := flattenChoices(o.Options)
-		s.mu.Lock()
-		s.codex.modelOpt, s.codex.models, s.model = o.ID, models, current
-		s.mu.Unlock()
-		return
 	}
+	return "", nil, ""
 }
 
 // flattenChoices reads a select's options, flat or in groups.

@@ -77,6 +77,10 @@ func fakeACP() {
 		case "session/prompt":
 			f.turn()
 			reply(map[string]any{"stopReason": "end_turn"})
+		default:
+			if len(m.ID) > 0 { // as a real agent answers what it doesn't know
+				f.send(map[string]any{"id": m.ID, "error": map[string]any{"code": -32601, "message": "Method not found"}})
+			}
 		}
 	}
 }
@@ -284,6 +288,43 @@ func TestCodexDeviceCodeSignIn(t *testing.T) {
 	text, _ := all[0]["message"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if !strings.Contains(text, "ABCD-1234") || !strings.Contains(text, "(https://auth.example/device)") {
 		t.Fatalf("sign-in shown as %q", text)
+	}
+}
+
+func TestCodexOptions(t *testing.T) {
+	a, _ := newCodexTest(t, "")
+	got, err := a.handleCodexOptions(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := got.(CodexOptions)
+	if o.Mode != "auto" || o.Model != "gpt-5" || len(o.Modes) != 2 || len(o.Models) != 2 || o.Models[1].Name != "GPT-5 mini" {
+		t.Fatalf("options %+v", o)
+	}
+	// asked once: later answers come from what's kept, even with Codex gone
+	a.cfg.CodexBin = "/nonexistent/codex-acp"
+	if again, err := a.handleCodexOptions(nil, nil); err != nil || again.(CodexOptions).Mode != "auto" {
+		t.Fatalf("second ask: %+v, %v", again, err)
+	}
+}
+
+func TestCodexOptionsNotSignedIn(t *testing.T) {
+	a, _ := newCodexTest(t, "")
+	t.Setenv("OPENAI_API_KEY", "") // no key: no sign-in without someone there
+	got, err := a.handleCodexOptions(nil, nil)
+	if err != nil || !got.(CodexOptions).empty() {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if _, kept := a.rememberedCodex(); kept {
+		t.Fatal("kept an empty answer, so it would never ask again")
+	}
+}
+
+func TestCodexOptionsMissing(t *testing.T) {
+	a, _ := newCodexTest(t, "")
+	a.cfg.CodexBin = "/nonexistent/codex-acp"
+	if _, err := a.handleCodexOptions(nil, nil); err == nil || !strings.Contains(err.Error(), "isn't installed") {
+		t.Fatalf("err %v", err)
 	}
 }
 
