@@ -183,7 +183,7 @@ impl TabColors {
 /// another, so it's darkest at the tab's side and fades out half the widest away.
 const CAST_WIDTHS: [f32; 6] = [2., 4., 6., 8., 10., 12.];
 /// How dark each of them is.
-const CAST_ALPHA: f32 = 0.035;
+const CAST_ALPHA: f32 = 0.0175; // halved: shadows stay quiet
 
 /// How a tab ends on one side.
 #[derive(Clone, Copy, PartialEq)]

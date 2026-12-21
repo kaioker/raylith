@@ -458,9 +458,8 @@ impl ConnectView {
             let last = shown.len().saturating_sub(1);
             let mut inner: Vec<AnyElement> = Vec::new();
             for (k, (mode, alias, label, detail, mounts)) in shown.into_iter().enumerate() {
-                let selected = this.mode == mode && (mode == Mode::Local || this.host_text(cx) == alias);
                 // a host and its folders, with a line under them where another host follows
-                let block = v_flex().py_0p5().child(host_row(&mode, &alias, &label, &detail, selected, cx));
+                let block = v_flex().py_0p5().child(host_row(&mode, &alias, &label, &detail, cx));
                 let block = if k < last { seam::hairline(block) } else { block };
                 let block = mounts.iter().fold(block, |b, r| b.child(mount_row(r, cx)));
                 inner.push(block.into_any_element());
@@ -596,7 +595,7 @@ impl ConnectView {
     }
 }
 
-fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, selected: bool, cx: &mut Context<ConnectView>) -> impl IntoElement {
+fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let (m, a) = (mode.clone(), alias.to_string());
     let selector = format!("host-{alias}-{}", matches!(mode, Mode::Local));
     v_flex()
@@ -608,7 +607,8 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, selected: bool,
         .py_1()
         .round()
         .cursor_pointer()
-        .child(motion::fill(theme::alpha(theme::TEAL, if selected { 0.25 } else { 0. }), theme::alpha(theme::TEAL, if selected { 0.32 } else { 0.15 }), theme::RADIUS))
+        // only under the mouse: the form on the right says what's picked
+        .child(motion::glow(theme::alpha(theme::TEAL, 0.15), theme::RADIUS))
         // one line: the host's name, then where ssh goes
         .child(
             h_flex()
@@ -653,6 +653,7 @@ fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
                 .min_w_0()
                 .gap_2()
                 .text_sm()
+                .child(div().flex_none().text_color(hex(theme::CHROME)).child("—"))
                 .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
                 .child(div().min_w_0().truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(r.root.clone())),
         )

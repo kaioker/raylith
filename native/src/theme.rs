@@ -86,7 +86,9 @@ pub trait Corners: Styled + Sized {
     }
     /// above everything else: menus, dialogs, what's being dragged
     fn lift(self) -> Self {
-        self.round_lg().shadow_lg()
+        // Tailwind's shadow-lg at half its strength: shadows stay quiet here
+        let s = |y: f32, blur: f32, spread: f32| gpui_kit::BoxShadow::new(px(0.), px(y), alpha(BLACK, 0.05)).blur_radius(px(blur)).spread_radius(px(spread));
+        self.round_lg().shadow(vec![s(10., 15., -3.), s(4., 6., -4.)])
     }
 }
 

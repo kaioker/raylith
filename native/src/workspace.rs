@@ -1155,22 +1155,26 @@ impl Workspace {
             .bg(hex(theme::FOOTER))
             .text_xs()
             .text_color(hex(theme::CARD))
-            .child(
-                // the server this window is on: its color fills the footer's corner, edge to edge,
-                // and clicking it picks another
-                crate::servers::filled("sb-conn", crate::servers::color(&self.server, cx), cx)
+            .child({
+                // the server this window is on: its color fills the footer's corner, top to bottom
+                // (the menu's wrapper keeps the button its own height, so the color is on a block
+                // behind it), and clicking it picks another
+                let fill = crate::servers::color(&self.server, cx);
+                let mut darker = hex(fill);
+                darker.l *= 0.85;
+                let clear = gpui_kit::component::button::ButtonCustomVariant::new(cx).color(gpui_kit::transparent_black()).foreground(hex(theme::WHITE)).hover(gpui_kit::transparent_black()).active(gpui_kit::transparent_black());
+                let button = Button::new("sb-conn")
+                    .custom(clear)
                     .debug_selector(|| "sb-conn".into())
-                    .flex_none()
-                    .h_full()
                     .rounded_none()
                     .pl(px(12.))
                     .pr(px(10.))
-                    .mr_1()
                     .text_xs()
                     .tooltip(conn_tip)
                     .child(h_flex().gap_1().child(div().size(px(7.)).rounded_full().bg(if self.lost { hex(theme::DANGER) } else { hex(theme::WHITE) })).child(label))
-                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| crate::servers::color_menu(server.clone(), name.clone(), menu, cx)),
-            )
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| crate::servers::color_menu(server.clone(), name.clone(), menu, cx));
+                h_flex().id("sb-conn-fill").flex_none().h_full().mr_1().items_center().bg(hex(fill)).hover(move |s| s.bg(darker)).child(button)
+            })
             .children(self.sb_git(cx))
             .when(!self.message.is_empty(), |d| d.child(div().px_1p5().text_color(hex(theme::DANGER_SOFT)).truncate().child(self.message.clone())))
             .child(div().flex_1())
@@ -1301,7 +1305,7 @@ impl Workspace {
         theme::menu(v_flex().id("usage-pop"))
             .debug_selector(|| "usage-pop".into())
             .absolute()
-            .bottom(px(32.))
+            .bottom(px(6.)) // over the status bar, inside the area above it
             .right(px(8.))
             .w(px(300.))
             .p_3()
@@ -1443,7 +1447,9 @@ impl Render for Workspace {
             .child(self.top_bar(cx))
             .child(seam::accent(color).debug_selector(|| "accent-top".into()))
             .child(
-                div().flex_1().min_h_0().child(
+                // between the bars: whatever opens here (settings, the usage card, the lost
+                // connection) and every shadow stays here, under the bars and their lines
+                div().relative().flex_1().min_h_0().overflow_hidden().child(
                     h_resizable("workspace-split")
                         .with_handle_appearance(seam::handle(color))
                         .on_resize(|state, _, cx| {
@@ -1471,13 +1477,10 @@ impl Render for Workspace {
                                 )
                                 .child(seam::shade(seam::From::Left)),
                         )),
-                ),
-            )
-            .child(seam::accent(color).debug_selector(|| "accent-bottom".into()))
-            .child(self.status_bar(cx))
-            .when(self.usage_open, |d| d.child(motion::rise(self.usage_popover(cx), "usage-in")))
-            .when_some(self.settings_page, |d, page| d.child(motion::fade(self.settings_sheet(page, cx), "settings-in")))
-            .when(self.lost, |d| {
+                )
+                .when(self.usage_open, |d| d.child(motion::rise(self.usage_popover(cx), "usage-in")))
+                .when_some(self.settings_page, |d, page| d.child(motion::fade(self.settings_sheet(page, cx), "settings-in")))
+                .when(self.lost, |d| {
                 let lost = div()
                         .absolute()
                         .inset_0()
@@ -1492,7 +1495,10 @@ impl Render for Workspace {
                         .child(div().text_sm().child("Claude keeps working on the host. Reconnect to pick up where it is."))
                         .child(Button::new("reconnect").primary().label("Back to hosts").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))));
                 d.child(motion::fade(lost, "lost-in"))
-            })
+            }),
+            )
+            .child(seam::accent(color).debug_selector(|| "accent-bottom".into()))
+            .child(self.status_bar(cx))
     }
 }
 

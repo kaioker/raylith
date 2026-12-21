@@ -17,7 +17,7 @@ pub const ACCENT: Pixels = px(2.);
 /// How far a shade reaches.
 pub const SHADE: Pixels = px(8.);
 /// How dark it is right at the edge that casts it.
-const DARK: f32 = 0.24;
+const DARK: f32 = 0.12; // halved: shadows stay quiet
 /// The strip under the tabs that says what the tab shows.
 pub const STRIP_H: Pixels = px(36.);
 

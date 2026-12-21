@@ -17,6 +17,9 @@ pub(super) enum Page {
     Github,
 }
 
+/// How tall the pages' tabs stand.
+const TABS_H: f32 = 34.;
+
 /// What one menu offers: (value, label); a value of None is the default: Raylith's.
 type Choices = Vec<(Option<String>, String)>;
 /// What picking a value does.
@@ -181,10 +184,10 @@ impl Workspace {
     }
 
     /// The pages' tabs, standing up from the sheet: Raylith, this server, GitHub.
-    fn page_tabs(&self, page: Page, cx: &mut Context<Self>) -> impl IntoElement {
+    fn page_tabs(&self, page: Page, cx: &mut Context<Self>) -> Div {
         let colors = motion::TabColors { pane: hex(theme::CARD), near: hex(theme::SIDEBAR), far: hex(theme::CHROME) };
         let pages = [("settings-raylith", "Raylith".to_string(), Page::Raylith), ("settings-here", self.place(), Page::Here), ("settings-github", "GitHub".to_string(), Page::Github)];
-        let mut bar = h_flex().h(px(34.)).items_end();
+        let mut bar = h_flex().h(px(TABS_H)).items_end();
         for (k, (id, label, p)) in pages.into_iter().enumerate() {
             let front = p == page;
             bar = bar.child(
@@ -320,19 +323,25 @@ impl Workspace {
             .text_color(hex(theme::INK))
             .child(div().text_xs().text_color(hex(theme::CHROME)).child(about))
             .child(rows);
+        // the tabs go on after the sheet, so they stand over its shadow, and the
+        // card hangs from a fixed top, so they stay put whichever page is up
         let card = v_flex()
             .id("settings-card")
+            .relative()
             .w(px(560.))
-            .max_h(relative(0.85))
+            .max_h_full()
+            .pt(px(TABS_H))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.page_tabs(page, cx))
-            .child(sheet);
+            .child(sheet)
+            .child(self.page_tabs(page, cx).absolute().top_0().left_0().right_0());
         div()
             .absolute()
             .inset_0()
             .flex()
-            .items_center()
+            .items_start()
             .justify_center()
+            .pt(px(48.))
+            .pb(px(24.))
             .bg(theme::alpha(theme::INK, 0.35))
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_settings(cx)))
