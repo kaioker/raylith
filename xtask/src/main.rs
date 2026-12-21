@@ -121,6 +121,12 @@ fn daemon() -> Res<PathBuf> {
         let bytes = fs::read(&bin).map_err(|e| e.to_string())?;
         if (goos, goarch) == host {
             let local = out.join(exe("raylithd", goos));
+            // a new file, not the old one written over: macOS remembers a signed binary's
+            // signature by its file, and kills the new one if it's written in place
+            match fs::remove_file(&local) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", local.display())),
+                _ => {}
+            }
             fs::copy(&bin, &local).map_err(|e| format!("{}: {e}", local.display()))?;
             println!("built {}", local.display());
         }
