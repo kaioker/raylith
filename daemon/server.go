@@ -57,6 +57,9 @@ type Server struct {
 	state stateInfo
 
 	index fileIndex // for fs.find
+
+	// where the open conversations are noted on exit and found on start (reopen.go); "" = not kept
+	openPath string
 }
 
 type Conn struct {
@@ -206,8 +209,9 @@ func (s *Server) broadcastAgent(ev event, sid string) {
 }
 
 func (s *Server) Shutdown() {
+	s.removeState() // first, so a window connecting now starts a new daemon rather than this one
+	s.agent.saveOpen(s.openPath)
 	s.agent.StopAll()
-	s.removeState()
 	s.mu.Lock()
 	for c := range s.conns {
 		c.closeTerms()

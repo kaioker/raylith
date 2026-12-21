@@ -111,7 +111,7 @@ On connect, Raylith installs the daemon **inside the project**: connecting to `/
 
 ### Disconnecting doesn't stop Claude
 
-raylithd runs **detached** on the host (its own session, `-detach`), one per project, and records itself in `.raylith/daemon.json` (pid, port, token, version, busy; mode 0600). The app's ssh only forwards a port to it. Close the window, sleep the laptop or lose the network, and a Claude turn keeps running; connect again and the app finds the daemon, reattaches, and replays the conversation, including any permission prompt still waiting for you. A daemon exits after 12 hours with no clients and no turn running. When the app has a newer raylithd, it replaces the old daemon only while it's idle. Logs go to `.raylith/daemon.log`. Terminals still close on disconnect.
+raylithd runs **detached** on the host (its own session, `-detach`), one per project, and records itself in `.raylith/daemon.json` (pid, port, token, version, busy; mode 0600). The app's ssh only forwards a port to it. Close the window, sleep the laptop or lose the network, and a Claude turn keeps running; connect again and the app finds the daemon, reattaches, and replays the conversation, including any permission prompt still waiting for you. A daemon exits after 12 hours with no clients and nothing working or waiting for you. It notes the Claude conversations it had open in `.raylith/open.json`, and the next one opens them again, idle until you send something (Codex conversations aren't brought back). When the app has a newer raylithd, it replaces the old daemon only while it's idle. Logs go to `.raylith/daemon.log`. Terminals still close on disconnect.
 
 ## Layout
 

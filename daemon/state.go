@@ -73,15 +73,28 @@ func (s *Server) removeState() {
 	os.Remove(s.state.path)
 }
 
-// watchIdle calls quit once there have been no clients and no running Claude
-// turn for the whole of idle.
+// watchIdle calls quit once there have been no clients, no running turn and no
+// question waiting for you for the whole of idle (checked every few seconds).
+// idle: no window is connected, and no conversation is working or waiting for you.
+func (s *Server) idle() bool {
+	s.mu.Lock()
+	clients := len(s.conns)
+	s.mu.Unlock()
+	if clients > 0 {
+		return false
+	}
+	for _, i := range s.agent.list() {
+		if i.Busy || i.Waiting {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) watchIdle(idle time.Duration, quit func()) {
 	var since time.Time
-	for range time.Tick(30 * time.Second) {
-		s.mu.Lock()
-		clients := len(s.conns)
-		s.mu.Unlock()
-		if clients > 0 || s.agent.AnyBusy() {
+	for range time.Tick(min(idle/4, 10*time.Second)) {
+		if !s.idle() {
 			since = time.Time{}
 			continue
 		}

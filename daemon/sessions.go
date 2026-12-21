@@ -282,25 +282,35 @@ func (a *Agents) handleResumePast(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.ClaudeID == "" || strings.ContainsAny(p.ClaudeID, `/\.`) {
+	s, err := a.resume(p.ClaudeID, p.Mode, p.Model)
+	if err != nil {
+		return nil, err
+	}
+	return s.Info(), nil
+}
+
+// resume opens a Claude Code conversation stored on this host, with its
+// history; Claude itself starts with the next message.
+func (a *Agents) resume(claudeID, mode, model string) (*Session, error) {
+	if claudeID == "" || strings.ContainsAny(claudeID, `/\.`) {
 		return nil, errors.New("bad session id")
 	}
 	for _, s := range a.all() {
-		if s.Info().ClaudeID == p.ClaudeID {
-			return s.Info(), nil
+		if s.Info().ClaudeID == claudeID {
+			return s, nil
 		}
 	}
 	var path string
 	for _, dir := range a.projectDirs() {
-		if _, err := os.Stat(filepath.Join(dir, p.ClaudeID+".jsonl")); err == nil {
-			path = filepath.Join(dir, p.ClaudeID+".jsonl")
+		if _, err := os.Stat(filepath.Join(dir, claudeID+".jsonl")); err == nil {
+			path = filepath.Join(dir, claudeID+".jsonl")
 			break
 		}
 	}
 	if path == "" {
 		return nil, errors.New("that conversation isn't stored on this host")
 	}
-	s := a.create("", p.ClaudeID, p.Mode, p.Model)
+	s := a.create("", claudeID, mode, model)
 	history, title, lastAsst, truncated := loadTranscript(path, s.ID)
 	named := lastCustomTitle(path)
 	s.mu.Lock()
@@ -321,7 +331,7 @@ func (a *Agents) handleResumePast(c *Conn, raw json.RawMessage) (any, error) {
 	s.history, s.truncated = history, truncated
 	a.hmu.Unlock()
 	a.broadcastStatus(s)
-	return s.Info(), nil
+	return s, nil
 }
 
 // loadTranscript turns a Claude Code session file into the events the UI
