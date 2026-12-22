@@ -403,11 +403,20 @@ fn pick_from(cx: &mut VisualTestContext, selector: &'static str, steps: usize) {
     cx.run_until_parked();
 }
 
+/// Has the host answer that Claude is on it and Codex isn't, whatever this computer has.
+fn only_claude_here(pane: &Entity<crate::agent::AgentPane>, cx: &mut VisualTestContext) {
+    let answered = |cx: &mut VisualTestContext| pane.read_with(cx, |a, _| matches!(a.agents_here(), (Some(_), Some(_))));
+    assert!(settle(cx, answered), "the host never said which agents it has");
+    pane.update(cx, |a, cx| a.pretend_agents(true, false, cx));
+    cx.run_until_parked();
+}
+
 #[test]
 #[ignore]
 fn settings_say_what_new_conversations_start_with() {
     let (_d, ws, cx) = open("ui-settings");
     let blank = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    only_claude_here(&blank, cx); // a server without Claude has no rows for it
     let picks = |pane: &Entity<crate::agent::AgentPane>, cx: &mut VisualTestContext| pane.read_with(cx, |a, _| a.mode_and_model());
     cx.simulate_keystrokes("cmd-,");
     assert!(cx.debug_bounds("settings").is_some(), "no settings sheet");
@@ -422,6 +431,7 @@ fn settings_say_what_new_conversations_start_with() {
     assert!(cx.debug_bounds("settings").is_none(), "Escape closes it");
     ws.update_in(cx, |w, window, cx| w.new_agent(window, cx));
     let fresh = ws.read_with(cx, |w, _| w.tabs.last().and_then(|t| t.claude.as_ref()).map(|c| c.pane.clone())).expect("a new conversation");
+    only_claude_here(&fresh, cx);
     assert_eq!(picks(&fresh, cx).1, "haiku");
     // back to Raylith's: the page it was left on opens again
     cx.simulate_keystrokes("cmd-,");
@@ -436,6 +446,7 @@ fn settings_say_what_new_conversations_start_with() {
 fn mode_and_model_are_dropdowns() {
     let (_d, ws, cx) = open("ui-pickers");
     let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    only_claude_here(&agent, cx); // Claude's modes and models, not Codex's
     assert!(settle(cx, |cx| cx.debug_bounds("mode-picker").is_some() && cx.debug_bounds("model-picker").is_some()), "no pickers under the message box");
     let (mode, model) = agent.read_with(cx, |a, _| a.mode_and_model());
     assert_eq!((mode.as_str(), model.as_str()), ("auto", ""), "unexpected starting choices");

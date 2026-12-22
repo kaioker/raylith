@@ -719,6 +719,16 @@ impl AgentPane {
         (self.claude.as_ref().map(|s| s.installed), self.codex_status.as_ref().map(|s| s.installed && s.unsupported.is_empty()))
     }
 
+    /// Puts these agents on the host, whatever the computer running the tests has. For
+    /// once the host has answered for both (agents_here), so its answer can't undo it.
+    #[cfg(test)]
+    pub fn pretend_agents(&mut self, claude: bool, codex: bool, cx: &mut Context<Self>) {
+        self.claude = Some(ClaudeStatus { installed: claude, ..Default::default() });
+        self.codex_status = Some(codex::CodexStatus { installed: codex, ..Default::default() });
+        self.fit_to_host(cx);
+        cx.notify();
+    }
+
     /// What's on the host comes before the settings: a conversation not started yet
     /// that would talk to an agent the host hasn't got talks to the one it has.
     pub(super) fn fit_to_host(&mut self, cx: &mut Context<Self>) {
@@ -3444,6 +3454,8 @@ mod view {
         let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::This(Box::new(draft)), window, cx));
         let pane = handle.root(&mut cx).expect("agent window");
         let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        // Codex by choice: one that only starts with it goes to Claude where Claude is and Codex isn't
+        pane.update(cx, |p, cx| p.set_agent(super::CODEX, cx));
         // the test daemon's home has no Codex: it says how to install it
         for _ in 0..100 {
             if pane.read_with(cx, |p, _| p.codex_status.is_some()) {

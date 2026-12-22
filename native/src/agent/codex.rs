@@ -26,7 +26,7 @@ pub struct CodexOffer {
 #[serde(rename_all = "camelCase", default)]
 pub struct CodexStatus {
     pub(super) installed: bool,
-    install_cmd: String,
+    pub(super) install_cmd: String,
     /// why it can't run on this host, if it can't
     pub(super) unsupported: String,
 }
