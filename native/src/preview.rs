@@ -380,7 +380,7 @@ impl Render for PreviewView {
             (Some(before), now) => self.compare(before, now, cx),
             (None, shown) => match shown {
             Shown::Reading => self.middle(div().text_color(hex(theme::SIDEBAR)).child("Reading…")),
-            Shown::Failed(e) => self.middle(div().text_color(hex(theme::DANGER)).child(format!("Couldn't read {}: {e}", self.path))),
+            Shown::Failed(e) => self.middle(div().text_color(hex(theme::DANGER)).child(theme::copyable("preview-error", format!("Couldn't read {}: {e}", self.path)))),
             Shown::Picture { image, .. } => self.picture(image.clone()),
             Shown::Details => self.details(cx),
             },
@@ -558,7 +558,7 @@ impl PreviewView {
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(name))
                 .child(div().text_sm().text_color(hex(theme::CHROME)).text_center().child(why))
                 .child(self.open_button("preview-open", cx).primary())
-                .children(failed.map(|e| div().text_sm().text_color(hex(theme::DANGER)).text_center().child(e))),
+                .children(failed.map(|e| div().text_sm().text_color(hex(theme::DANGER)).text_center().child(theme::copyable("play-error", e)))),
         )
     }
 }

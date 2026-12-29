@@ -5,13 +5,17 @@
 //! The socket runs on smol's executor; the UI awaits calls and reads event
 //! channels from its own tasks.
 
-use async_tungstenite::tungstenite::Message;
+use async_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use futures::channel::oneshot;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// The biggest message taken. A long conversation comes as one, and an older
+/// raylithd sends it in one frame (the library stops at 16 MB unless told).
+const MESSAGE_MAX: usize = 1 << 30;
 
 type Socket = async_tungstenite::WebSocketStream<smol::net::TcpStream>;
 type Reply = Result<Value, String>;
@@ -32,6 +36,8 @@ struct Inner {
     /// (prefix, sender): every event whose name starts with prefix, in arrival order
     streams: Mutex<Vec<Stream>>,
     closed: AtomicBool,
+    /// what broke it, when it wasn't simply closed
+    why: Mutex<String>,
 }
 
 impl Rpc {
@@ -53,7 +59,7 @@ impl Rpc {
         smol::spawn(async move {
             match new.handshake().await {
                 Ok(ws) => new.0.run(ws, out),
-                Err(_) => new.0.hung_up(),
+                Err(e) => new.0.hung_up(e),
             }
         })
         .detach();
@@ -68,7 +74,8 @@ impl Rpc {
     async fn handshake(&self) -> Result<Socket, String> {
         let failed = |e: &dyn std::fmt::Display| format!("could not connect to {}: {e}", self.0.addr);
         let stream = smol::net::TcpStream::connect(&self.0.addr).await.map_err(|e| failed(&e))?;
-        let (ws, _) = async_tungstenite::client_async(&self.0.request, stream).await.map_err(|e| failed(&e))?;
+        let config = WebSocketConfig::default().max_message_size(Some(MESSAGE_MAX)).max_frame_size(Some(MESSAGE_MAX));
+        let (ws, _) = async_tungstenite::client_async_with_config(&self.0.request, stream, Some(config)).await.map_err(|e| failed(&e))?;
         Ok(ws)
     }
 
@@ -83,13 +90,14 @@ impl Rpc {
             listeners: Mutex::default(),
             streams: Mutex::default(),
             closed: AtomicBool::new(false),
+            why: Mutex::default(),
         });
         (Rpc(inner), out_rx)
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         if self.0.closed.load(Ordering::SeqCst) {
-            return Err("disconnected".into());
+            return Err(self.0.disconnected());
         }
         let id = self.0.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -97,9 +105,9 @@ impl Rpc {
         let msg = json!({ "id": id, "method": method, "params": params }).to_string();
         if self.0.out.send(msg).await.is_err() {
             self.0.pending.lock().unwrap().remove(&id);
-            return Err("disconnected".into());
+            return Err(self.0.disconnected());
         }
-        rx.await.unwrap_or_else(|_| Err("disconnected".into()))
+        rx.await.unwrap_or_else(|_| Err(self.0.disconnected()))
     }
 
     /// The socket has closed: every call from now on fails.
@@ -146,23 +154,35 @@ impl Inner {
         })
         .detach();
         smol::spawn(async move {
-            while let Some(Ok(msg)) = source.next().await {
-                if let Message::Text(t) = msg
-                    && let Ok(v) = serde_json::from_str::<Value>(&t) {
-                        self.dispatch(v);
+            let why = loop {
+                match source.next().await {
+                    Some(Ok(Message::Text(t))) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                            self.dispatch(v);
+                        }
                     }
-            }
-            self.hung_up();
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => break e.to_string(),
+                    None => break String::new(),
+                }
+            };
+            self.hung_up(why);
         })
         .detach();
     }
 
+    fn disconnected(&self) -> String {
+        let why = self.why.lock().unwrap();
+        if why.is_empty() { "disconnected".into() } else { format!("disconnected ({why})") }
+    }
+
     /// Nothing more will arrive: every waiting call fails and the event streams end.
-    fn hung_up(&self) {
+    fn hung_up(&self, why: String) {
+        *self.why.lock().unwrap() = why;
         self.closed.store(true, Ordering::SeqCst);
         self.out.close();
         for (_, tx) in self.pending.lock().unwrap().drain() {
-            let _ = tx.send(Err("disconnected".into()));
+            let _ = tx.send(Err(self.disconnected()));
         }
         self.streams.lock().unwrap().clear();
         self.listeners.lock().unwrap().retain(|(name, tx)| {
@@ -195,4 +215,30 @@ fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long conversation arrives as one big message, from an older raylithd in one frame.
+    #[test]
+    fn a_big_answer_does_not_hang_up() {
+        smol::block_on(async {
+            let listener = smol::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+            let url = format!("ws://{}/ws", listener.local_addr().expect("bound"));
+            let server = smol::spawn(async move {
+                let (stream, _) = listener.accept().await.expect("a client");
+                let mut ws = async_tungstenite::accept_async(stream).await.expect("a handshake");
+                let _call = ws.next().await;
+                let answer = json!({ "id": 1, "result": "x".repeat(20 << 20) }).to_string();
+                let _ = ws.send(Message::Text(answer.into())).await; // fails when the client hangs up
+                ws
+            });
+            let rpc = Rpc::connect(&url, "t").await.expect("connected");
+            let got = rpc.call("agent.open", json!({})).await.map(|v| v.as_str().map_or(0, str::len));
+            assert_eq!(got, Ok(20 << 20));
+            drop(server.await);
+        });
+    }
 }

@@ -3,7 +3,7 @@
 
 use super::Workspace;
 use gpui::{ExternalPaths, FileDropEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext};
-use gpui_kit::{Entity, Focusable as _};
+use gpui_kit::{AppContext as _, Entity, Focusable as _};
 
 use crate::testkit::settle;
 
@@ -18,6 +18,22 @@ fn open(name: &str) -> (crate::testkit::Daemon, Entity<Workspace>, &'static mut 
     // the test context lives as long as the test process; leaking it keeps the window alive
     std::mem::forget(cx);
     (d, ws, vcx)
+}
+
+/// The same, inside the toolkit's root as the app's windows are: it does the copying.
+fn open_rooted(name: &str) -> (crate::testkit::Daemon, Entity<Workspace>, &'static mut VisualTestContext) {
+    let mut cx = crate::testkit::ui_app();
+    let d = crate::testkit::local_daemon(name);
+    let conn = d.connected();
+    let mut ws = None;
+    let handle = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+        ws = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let vcx = VisualTestContext::from_window(handle.into(), &cx).into_mut();
+    std::mem::forget(cx); // as in open
+    (d, ws.expect("made with the window"), vcx)
 }
 
 /// Clicks the middle of the element marked `selector` (debug_selector).
@@ -1210,4 +1226,34 @@ fn the_top_bars_menus_open_grey_and_act() {
     cx.simulate_click(gpui::point(super::px(900.), super::px(500.)), Modifiers::default());
     cx.run_until_parked();
     assert_eq!(menu(cx), None, "a click outside left it open");
+}
+
+/// Drags across `selector`'s text and presses the copy keys.
+fn drag_copy(cx: &mut VisualTestContext, selector: &'static str) -> String {
+    cx.run_until_parked();
+    let b = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    use gpui_kit::{point, px};
+    let (from, to) = (b.origin + point(px(1.), px(3.)), b.bottom_right() - point(px(1.), px(3.)));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(b.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+    cx.run_until_parked();
+    cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text())).unwrap_or_default()
+}
+
+#[test]
+#[ignore]
+fn warnings_and_thinking_can_be_copied() {
+    let (_d, ws, cx) = open_rooted("ui-copy");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    assert!(settle(cx, |cx| agent.read_with(cx, |a, _| a.has_attached_to_host())));
+    // you were typing when it went wrong
+    agent.update_in(cx, |a, window, cx| a.focus(window, cx));
+    agent.update(cx, |a, cx| a.pretend_error("Could not open the conversation: disconnected", cx));
+    assert_eq!(drag_copy(cx, "error-text"), "Could not open the conversation: disconnected");
+    agent.update(cx, |a, cx| a.pretend_thinking("Look at the timings first.", cx));
+    assert_eq!(drag_copy(cx, "thinking-text"), "Look at the timings first.");
 }

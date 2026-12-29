@@ -1906,7 +1906,23 @@ impl AgentPane {
         cx.notify();
     }
 
-    /// One event of the conversation on screen; true when a turn ended.
+    #[cfg(test)]
+    pub(crate) fn has_attached_to_host(&self) -> bool {
+        self.begin.is_none()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pretend_error(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.error(text);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pretend_thinking(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.items.push(Item::Thinking { text: text.to_string().into(), secs: Some(1.), start: Instant::now(), live: false, hidden: false, open: true });
+        cx.notify();
+    }
+
     /// A short conversation, for pictures of the pane (testkit::shots).
     #[cfg(test)]
     pub(crate) fn demo(&mut self, cx: &mut Context<Self>) {
@@ -1921,6 +1937,7 @@ impl AgentPane {
         cx.notify();
     }
 
+    /// One event of the conversation on screen; true when a turn ended.
     fn apply(&mut self, name: &str, data: Value) -> bool {
         match name {
             "agent" => return self.on_message(&data["m"]),
@@ -2403,7 +2420,7 @@ impl AgentPane {
         list = list.child(head("PAST CONVERSATIONS IN THIS FOLDER"));
         match &self.past {
             None => list = list.child(div().px_2().py_1().text_xs().text_color(hex(theme::SIDEBAR)).child("Loading…")),
-            Some(Err(e)) => list = list.child(div().px_2().py_1().text_xs().text_color(hex(theme::DANGER)).child(e.clone())),
+            Some(Err(e)) => list = list.child(div().px_2().py_1().text_xs().text_color(hex(theme::DANGER)).child(theme::copyable("past-error", e.clone()))),
             Some(Ok(past)) => {
                 let rows: Vec<&Past> = past.iter().filter(|p| !live_ids.contains(&p.claude_id)).collect();
                 if rows.is_empty() {
@@ -2441,8 +2458,8 @@ impl AgentPane {
         }
         let host = &self.host;
         let mut card = theme::card(alpha(theme::WARNING, 0.6)).bg(hex(theme::WARNING_SOFT)).gap_2().px_3().py(px(10.)).text_sm();
-        let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).child(t);
-        let body = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
+        let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).child(theme::copyable_text(t));
+        let body = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(theme::copyable_text(t));
         let buttons = h_flex().gap_2();
         if self.setup == Setup::Installing {
             card = card
@@ -2548,7 +2565,7 @@ impl AgentPane {
                     }
                 };
                 let turn = motion::chevron(self.row_key("think-turn", i), *open, window, cx);
-                let body = motion::reveal(self.row_key("think-open", i), *open && !text.is_empty(), window, cx, || TextView::markdown(("thinkmd", i), text.clone()).selectable(true).into_any_element());
+                let body = motion::reveal(self.row_key("think-open", i), *open && !text.is_empty(), window, cx, || div().debug_selector(|| "thinking-text".into()).child(TextView::markdown(("thinkmd", i), text.clone()).selectable(true)).into_any_element());
                 let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 theme::plain_card(if *live { hex(theme::TEAL) } else { alpha(theme::SIDEBAR, 0.25) })
                     .bg(alpha(theme::CARD, 0.35))
@@ -2566,6 +2583,7 @@ impl AgentPane {
                             .child(div().flex_none().child(turn))
                             .child(div().flex_none().child(label))
                             .when(!*open, |d| d.child(div().flex_1().min_w_0().truncate().opacity(0.7).child(preview)))
+                            .when(*open && !*live && !text.is_empty(), |d| d.child(div().flex_1()).child(copy_button(("copy-thinking", i), text.clone())))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.hold_still();
                                 if let Some(Item::Thinking { open, .. }) = this.items.get_mut(i) {
@@ -2583,12 +2601,12 @@ impl AgentPane {
                 let body = motion::reveal(self.row_key("tool-open", i), *open, window, cx, || {
                     // what went in and what came out, each under its name
                     let caption = |t: &'static str| div().mx(px(10.)).mb_0p5().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::CHROME)).child(t);
-                    let input: AnyElement = if shell { shell::styled(detail.clone()).into_any_element() } else { detail.clone().into_any_element() };
+                    let input = theme::copyable(("tool-in", i), detail.clone()).highlights(if shell { shell::highlights(detail) } else { Vec::new() });
                     let detail = pre(("tool-detail", i), input, mono.clone(), hex(theme::WHITE), hex(theme::INK)).rounded_none().mx(px(10.)).mb(px(8.));
                     let result = result.clone().map(|(text, failed)| {
                         let (bg, fg) = if failed { (hex(theme::DANGER_SOFT), hex(theme::DANGER)) } else { (alpha(theme::BLACK, 0.05), hex(theme::INK)) };
                         let text = if text.trim().is_empty() { "(nothing)".to_string() } else { text };
-                        v_flex().child(caption(if shell { "OUTPUT" } else { "RESULT" })).child(pre(("tool-result", i), text, mono.clone(), bg, fg).rounded_none().mx(px(10.)).mb(px(8.)))
+                        v_flex().child(caption(if shell { "OUTPUT" } else { "RESULT" })).child(pre(("tool-result", i), theme::copyable(("tool-out", i), text), mono.clone(), bg, fg).rounded_none().mx(px(10.)).mb(px(8.)))
                     });
                     v_flex().child(caption(if shell { "COMMAND" } else { "INPUT" })).child(detail).children(result).into_any_element()
                 });
@@ -2641,8 +2659,21 @@ impl AgentPane {
                     .into_any_element()
             }
             Item::Permission { request_id, perm, resolved, review } => self.render_permission(i, request_id, perm, resolved.as_ref(), review.as_deref(), cx),
-            Item::Note(t) => div().px_1().py_0p5().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
-            Item::Error(t) => theme::card(alpha(theme::DANGER, 0.6)).bg(hex(theme::DANGER_SOFT)).px_3().py(px(10.)).text_color(hex(theme::DANGER)).text_sm().child(t.clone()).into_any_element(),
+            Item::Note(t) => div().px_1().py_0p5().text_xs().text_color(hex(theme::CHROME)).child(theme::copyable(("note", i), t.clone())).into_any_element(),
+            Item::Error(t) => theme::card(alpha(theme::DANGER, 0.6))
+                .bg(hex(theme::DANGER_SOFT))
+                .px_3()
+                .py(px(10.))
+                .text_color(hex(theme::DANGER))
+                .text_sm()
+                .child(
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .child(div().debug_selector(|| "error-text".into()).flex_1().min_w_0().child(theme::copyable(("error", i), t.clone())))
+                        .child(copy_button(("copy-error", i), t.clone())),
+                )
+                .into_any_element(),
             Item::TurnEnd(t) => div().w_full().flex().justify_center().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
         }
     }
@@ -2655,11 +2686,11 @@ impl AgentPane {
             (None, _) => (hex(theme::CARD), hex(theme::TEAL)),
         };
         let mut card = theme::card(edge).bg(bg).gap_1p5().px_3().py(px(10.)).text_sm();
-        let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(t);
+        let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(theme::copyable(ElementId::Name(format!("perm-title-{i}-{t}").into()), t));
         let id = request_id.to_string();
         match perm {
             Perm::Tool { title: t, summary, detail } => {
-                card = card.child(title(t.clone())).child(div().text_xs().text_color(hex(theme::CHROME)).child(summary.clone()));
+                card = card.child(title(t.clone())).child(div().text_xs().text_color(hex(theme::CHROME)).child(theme::copyable(("perm-summary", i), summary.clone())));
                 match (resolved, review) {
                     (Some(_), _) => {}
                     // the edit as a diff of the file, like the VS Code extension shows it
@@ -2678,7 +2709,7 @@ impl AgentPane {
                                     .child(Diff::new(&r.diff).border_0().header_visible(false).line_number(true).syntax_highlight(true).size_full()),
                             );
                     }
-                    (None, None) => card = card.child(pre(("perm-detail", i), detail.clone(), mono, alpha(theme::WHITE, 0.55), hex(theme::INK))),
+                    (None, None) => card = card.child(pre(("perm-detail", i), theme::copyable(("perm-text", i), detail.clone()), mono, alpha(theme::WHITE, 0.55), hex(theme::INK))),
                 }
             }
             Perm::Plan { plan } => {
@@ -3141,6 +3172,15 @@ pub fn dot(state: State) -> AnyElement {
         State::Busy => motion::spinner(hex(theme::TEAL_STRONG), px(14.)).into_any_element(),
         State::Idle => dot(theme::SIDEBAR).into_any_element(),
     }
+}
+
+/// Copies all of `text`: quicker than selecting something long.
+fn copy_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    Button::new(id).xsmall().ghost().icon(gpui_kit::component::IconName::Copy).tooltip("Copy").on_click(move |_, _, cx| {
+        cx.stop_propagation(); // the row it's on opens and closes
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+    })
 }
 
 fn pre(id: impl Into<ElementId>, text: impl IntoElement, font: SharedString, bg: Hsla, fg: Hsla) -> Div {

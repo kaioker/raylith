@@ -142,8 +142,8 @@ impl AgentPane {
         let s = self.codex_status.as_ref().filter(|s| !s.installed)?;
         let host = &self.host;
         let card = theme::card(alpha(theme::WARNING, 0.6)).bg(hex(theme::WARNING_SOFT)).gap_2().px_3().py(px(10.)).text_sm();
-        let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).child(t);
-        let body = |t: &str| div().text_xs().text_color(hex(theme::CHROME)).child(t.to_string());
+        let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).child(theme::copyable_text(t));
+        let body = |t: &str| div().text_xs().text_color(hex(theme::CHROME)).child(theme::copyable_text(t.to_string()));
         let card = if !s.unsupported.is_empty() {
             card.child(title(format!("Codex can't run on {host}"))).child(body(&s.unsupported))
         } else if self.codex_installing {
@@ -173,5 +173,5 @@ pub(super) fn command_box(id: &'static str, cmd: String, cx: &App) -> impl IntoE
         .font_family(cx.theme().mono_font_family.clone())
         .text_xs()
         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("What runs in the terminal").build(window, cx))
-        .child(cmd)
+        .child(theme::copyable("cmd", cmd))
 }

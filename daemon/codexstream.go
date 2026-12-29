@@ -32,7 +32,7 @@ func (s *Session) emitMsg(m map[string]any) {
 	if err != nil {
 		return
 	}
-	s.a.emit(s, "agent", map[string]any{"sid": s.ID, "m": json.RawMessage(b)}, m["type"] != "stream_event")
+	s.a.emit(s, "agent", map[string]any{"sid": s.ID, "m": lighten(b)}, m["type"] != "stream_event")
 }
 
 func assistant(block map[string]any) map[string]any {

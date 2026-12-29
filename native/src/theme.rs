@@ -119,6 +119,17 @@ pub fn plain_card(edge: Hsla) -> Div {
     v_flex().bg(hex(CARD)).border_1().border_color(edge)
 }
 
+/// Text to read that can be selected and copied: warnings, errors, what a command said.
+pub fn copyable(id: impl Into<ElementId>, text: impl Into<SharedString>) -> gpui_kit::base::SelectableText {
+    gpui_kit::base::SelectableText::new(id, text)
+}
+
+/// [`copyable`], told apart by what it says: for a card with each text in it once.
+pub fn copyable_text(text: impl Into<SharedString>) -> gpui_kit::base::SelectableText {
+    let text = text.into();
+    copyable(ElementId::Name(text.clone()), text)
+}
+
 /// A dropdown's button, in the app's own colours rather than the toolkit's grey
 /// outline: a light chip that warms to teal under the mouse, with a caret.
 pub fn dropdown(b: gpui_kit::component::button::Button, cx: &App) -> gpui_kit::component::button::Button {

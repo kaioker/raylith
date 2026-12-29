@@ -957,7 +957,7 @@ impl GitPanel {
     }
 
     fn gh_err(&self) -> Option<Div> {
-        (!self.gh_error.is_empty()).then(|| div().text_xs().text_color(hex(theme::DANGER_LIGHT)).child(self.gh_error.clone()))
+        (!self.gh_error.is_empty()).then(|| div().text_xs().text_color(hex(theme::DANGER_LIGHT)).child(theme::copyable("gh-error", self.gh_error.clone())))
     }
 
     /// No remote: the ways to give it one.
@@ -1253,7 +1253,7 @@ impl GitPanel {
             let buttons = if s.remote { h_flex().gap(px(6.)).child(go("commit-push", true, true)).child(go("commit-only", false, false)) } else { h_flex().gap(px(6.)).child(go("commit-only", false, true)) };
             let cancel = Button::new("commit-cancel").small().ghost().text_color(hex(INK)).label("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_commit(cx)));
             let which = if k == n { format!("All {n} changed file{} below.", if n == 1 { "" } else { "s" }) } else { format!("{k} of {n} files below: untick any to leave it out.") };
-            let error = (!f.error.is_empty()).then(|| div().text_xs().text_color(hex(theme::DANGER_SOFT)).child(f.error.clone()));
+            let error = (!f.error.is_empty()).then(|| div().text_xs().text_color(hex(theme::DANGER_SOFT)).child(theme::copyable("commit-error", f.error.clone())));
             return Some(
                 gh_card()
                     .debug_selector(|| "commit-form".into())

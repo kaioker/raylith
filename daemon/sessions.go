@@ -381,7 +381,7 @@ func loadTranscript(path, sid string) (history []event, title, lastAsst string, 
 		case "assistant":
 			lastAsst = e.UUID
 			history = append(history, event{Event: "agent", Data: map[string]any{"sid": sid, "m": map[string]any{
-				"type": "assistant", "uuid": e.UUID, "message": e.Message, "parent_tool_use_id": nil,
+				"type": "assistant", "uuid": e.UUID, "message": lighten(e.Message), "parent_tool_use_id": nil,
 			}}})
 		case "user":
 			if text, images, context, ok := promptOf(e); ok {
@@ -389,10 +389,10 @@ func loadTranscript(path, sid string) (history []event, title, lastAsst string, 
 				if title == "" {
 					title = titleFrom(text)
 				}
-				history = append(history, event{Event: "agent.user", Data: &UserMsg{Sid: sid, N: n, Text: text, Images: images, Context: context, UUID: e.UUID, ForkAt: lastAsst}})
+				history = append(history, event{Event: "agent.user", Data: &UserMsg{Sid: sid, N: n, Text: text, Images: lightImages(images), Context: context, UUID: e.UUID, ForkAt: lastAsst}})
 			} else if !e.IsMeta && !e.IsSidechain {
 				history = append(history, event{Event: "agent", Data: map[string]any{"sid": sid, "m": map[string]any{
-					"type": "user", "message": e.Message, "parent_tool_use_id": nil,
+					"type": "user", "message": lighten(e.Message), "parent_tool_use_id": nil,
 				}}})
 			}
 		}

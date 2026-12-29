@@ -175,14 +175,44 @@ func (c *Conn) dispatch(req request) {
 	c.send(response{ID: req.ID, Result: result})
 }
 
+// writeStall is how long a client may take nothing before it's given up on: a
+// stalled one must not hold up the agent (events are sent in order under a lock).
+var writeStall = 15 * time.Second
+
+const writePiece = 64 << 10
+
 func (c *Conn) send(v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("could not encode a message: %v", err)
+		return
+	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	// A stalled client must not hold up the agent (events are sent in order under a lock).
-	c.ws.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	if err := c.ws.WriteJSON(v); err != nil {
+	if err := c.write(b); err != nil {
+		log.Printf("dropping a client, %d KB message: %v", len(b)>>10, err)
 		c.ws.Close()
 	}
+}
+
+// write sends one message in pieces, each with its own deadline: a long
+// conversation over a slow link takes a while, but it keeps moving.
+func (c *Conn) write(b []byte) error {
+	c.ws.SetWriteDeadline(time.Now().Add(writeStall))
+	w, err := c.ws.NextWriter(websocket.TextMessage)
+	if err != nil {
+		return err
+	}
+	for len(b) > 0 {
+		n := min(len(b), writePiece)
+		c.ws.SetWriteDeadline(time.Now().Add(writeStall))
+		if _, err := w.Write(b[:n]); err != nil {
+			return err
+		}
+		b = b[n:]
+	}
+	c.ws.SetWriteDeadline(time.Now().Add(writeStall))
+	return w.Close()
 }
 
 // Broadcast pushes an event to every connected client.

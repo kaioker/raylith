@@ -1227,7 +1227,7 @@ impl Workspace {
                 h_flex().id("sb-conn-fill").flex_none().h_full().mr_1().items_center().bg(hex(fill)).hover(move |s| s.bg(darker)).child(button)
             })
             .children(self.sb_git(cx))
-            .when(!self.message.is_empty(), |d| d.child(div().px_1p5().text_color(hex(theme::DANGER_SOFT)).truncate().child(self.message.clone())))
+            .when(!self.message.is_empty(), |d| d.child(div().px_1p5().text_color(hex(theme::DANGER_SOFT)).truncate().child(theme::copyable("message", self.message.clone()))))
             .child(div().flex_1())
             .children(pos.map(|p| sb_item("sb-pos").child(p)))
             .when_some(tab, |d, t| d.child(sb_item("sb-lang").child(pretty_language(t.language))))
@@ -1344,7 +1344,7 @@ impl Workspace {
     fn usage_popover(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let sum = self.agent.pane.read(cx).host_summary();
         let foot = if !sum.usage_error.is_empty() {
-            div().text_color(hex(theme::DANGER)).child(sum.usage_error.clone())
+            div().text_color(hex(theme::DANGER)).child(theme::copyable("usage-error", sum.usage_error.clone()))
         } else {
             div().text_color(hex(theme::CHROME)).child(match sum.usage_age {
                 None => "Checking…".to_string(),

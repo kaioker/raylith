@@ -568,7 +568,7 @@ func (s *Session) onLine(cmd *exec.Cmd, line []byte) {
 		return // echoes are never rendered: agent.user already was
 	}
 	// Partial text deltas are only for live typing; the final message replaces them.
-	s.a.emit(s, "agent", map[string]any{"sid": s.ID, "m": json.RawMessage(line)}, head.Type != "stream_event")
+	s.a.emit(s, "agent", map[string]any{"sid": s.ID, "m": lighten(line)}, head.Type != "stream_event")
 	if statusChanged {
 		s.a.broadcastStatus(s)
 	}
@@ -702,7 +702,7 @@ func (a *Agents) sendTo(s *Session, text, prelude string, context []string, imag
 	}
 	s.mu.Lock()
 	s.userCount++
-	msg := &UserMsg{Sid: s.ID, N: s.userCount, Text: p.Text, Context: p.Context, Images: p.Images}
+	msg := &UserMsg{Sid: s.ID, N: s.userCount, Text: p.Text, Context: p.Context, Images: lightImages(p.Images)}
 	if s.title == "" {
 		s.title = titleFrom(p.Text)
 	}

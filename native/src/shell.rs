@@ -118,8 +118,13 @@ pub fn parts(cmd: &str) -> Vec<(Range<usize>, Part)> {
 
 /// `cmd` coloured, for a row or a box.
 pub fn styled(cmd: String) -> StyledText {
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = parts(&cmd).into_iter().map(|(r, p)| (r, HighlightStyle { color: Some(hex(p.color())), ..Default::default() })).collect();
+    let highlights = highlights(&cmd);
     StyledText::new(cmd).with_highlights(highlights)
+}
+
+/// The colours of a command's parts.
+pub fn highlights(cmd: &str) -> Vec<(Range<usize>, HighlightStyle)> {
+    parts(cmd).into_iter().map(|(r, p)| (r, HighlightStyle { color: Some(hex(p.color())), ..Default::default() })).collect()
 }
 
 #[cfg(test)]

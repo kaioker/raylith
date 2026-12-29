@@ -851,7 +851,7 @@ impl ConnectView {
             }))
             .when(!self.status.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(self.status.clone())))
             .children(self.prompt_panel(cx))
-            .when(!self.error.is_empty(), |d| d.child(div().id("connect-error").max_h(px(180.)).overflow_y_scroll().text_sm().text_color(hex(theme::DANGER)).child(self.error.clone())))
+            .when(!self.error.is_empty(), |d| d.child(div().id("connect-error").max_h(px(180.)).overflow_y_scroll().text_sm().text_color(hex(theme::DANGER)).child(theme::copyable("connect-error-text", self.error.clone()))))
     }
 }
 

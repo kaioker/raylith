@@ -77,6 +77,18 @@ fn shots_workspace() {
     });
     shots::run(&mut cx, 800);
     shots::save(&mut cx, w.into(), "attached");
+    // something went wrong, over a thought that's open
+    cx.update(|cx| {
+        w.update(cx, |ws, _, cx| {
+            ws.agent.pane.clone().update(cx, |p, cx| {
+                p.pretend_thinking("The profile settings decide this. I should look at Cargo.toml first.", cx);
+                p.pretend_error("Could not open the conversation: disconnected (IO error: Connection reset by peer)", cx);
+            });
+        })
+        .expect("window");
+    });
+    shots::run(&mut cx, 800);
+    shots::save(&mut cx, w.into(), "error");
     // at work, then waiting for you
     let turn = |cx: &mut gpui::HeadlessAppContext, state| cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_turn(state, cx))));
     turn(&mut cx, crate::agent::State::Busy);

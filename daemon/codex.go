@@ -456,7 +456,7 @@ func (a *Agents) codexSend(s *Session, text, prelude string, context []string, i
 		return errors.New("Codex is still on the last message: wait for it, or press Stop")
 	}
 	s.userCount++
-	msg := &UserMsg{Sid: s.ID, N: s.userCount, Text: text, Context: context, Images: images}
+	msg := &UserMsg{Sid: s.ID, N: s.userCount, Text: text, Context: context, Images: lightImages(images)}
 	if s.title == "" {
 		s.title = titleFrom(text)
 	}
