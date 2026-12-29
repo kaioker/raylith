@@ -229,7 +229,7 @@ fn monaco_light() -> Option<HighlightTheme> {
     }
 }
 
-/// The flat dark top bar, as the web client had it: #272727, 48px, no gradient
+/// The flat dark top bar: only as tall as its buttons need, with no gradient
 /// and no bottom rule.
 pub fn top_bar() -> gpui_kit::component::TitleBar {
     let bar = gpui_kit::component::TitleBar::new().bg(hex(INK)).border_b_0().h(px(TOP_BAR_H));
@@ -258,7 +258,7 @@ fn code_font(installed: &[String]) -> &'static str {
 pub const WINDOW_BUTTONS_TOP: f32 = (TOP_BAR_H - 14.) / 2.;
 /// And as far in from the left, so they sit evenly in the window's corner.
 pub const WINDOW_BUTTONS_LEFT: f32 = WINDOW_BUTTONS_TOP;
-const TOP_BAR_H: f32 = 48.;
+const TOP_BAR_H: f32 = 34.;
 /// Where the top bar's content starts on macOS: gpui-kit leaves 80 px for buttons 9 px in.
 const TOP_BAR_START: f32 = 80. + WINDOW_BUTTONS_LEFT - 9.;
 

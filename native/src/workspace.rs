@@ -1080,9 +1080,9 @@ impl Workspace {
                 // no width of its own: a long path is cut short rather than pushing the buttons out
                 .child(div().w(px(0.)).flex_grow(1.).text_sm().text_color(hex(theme::PAGE)).truncate().child(self.target.root.clone()))
                 .child(bar_button("settings", crate::icons::extra(gpui_kit::assets::IconName::Settings), if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }).on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))))
-                .child(bar_button("disconnect", IconName::Undo2, "Disconnect: back to the hosts and folders").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))))
+                .child(bar_button("disconnect", crate::icons::extra(gpui_kit::assets::IconName::House), "Disconnect: back to the hosts and folders").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))))
                 .child(
-                    bar_button("new-window", IconName::Plus, if cfg!(target_os = "macos") { "New window (⌘⇧N)" } else { "New window (Ctrl+Shift+N)" })
+                    bar_button("new-window", crate::icons::extra(gpui_kit::assets::IconName::AppWindow), if cfg!(target_os = "macos") { "New window (⌘⇧N)" } else { "New window (Ctrl+Shift+N)" })
                         .on_click(|_, _, cx| crate::open_raylith_window(cx)),
                 )
                 .child(h_flex().gap(px(6.)).text_xs().text_color(hex(theme::PAGE)).child(div().size(px(8.)).rounded_full().bg(hex(theme::TEAL))).child(self.info.os.clone())),

@@ -141,6 +141,7 @@ fn folders_take_the_columns_there_is_room_for() {
     assert_eq!(fit(200.), Fit { beside: false, columns: 1 });
     assert_eq!(fit(538.), Fit { beside: false, columns: 2 }, "the smallest window");
     assert_eq!(fit(1078.), Fit { beside: true, columns: 3 }, "a new window");
+    assert_eq!(fit(738.), Fit { beside: true, columns: 2 });
     assert_eq!(fit(1900.), Fit { beside: true, columns: 6 });
 }
 
@@ -172,4 +173,41 @@ fn the_hosts_fill_the_window() {
     assert!(first.top() >= host.bottom());
     assert!(second.top() == first.top() && second.right() <= panel.right());
     assert!(connect.right() <= gpui::px(900.) && connect.bottom() <= gpui::px(560.), "Connect is out of sight");
+}
+
+#[test]
+#[ignore]
+fn the_list_shows_what_the_form_holds() {
+    let mut store = Store::default();
+    for i in 0..60 {
+        store.remember(Recent { mode: Mode::Ssh, host: "picked-host".into(), root: format!("/srv/site{i}"), at: 1 });
+    }
+    // as after connecting to one of them, near the end of the list
+    (store.last_host, store.last_folder) = ("picked-host".into(), "/srv/site3/".into());
+    store.save();
+    let (view, cx) = open();
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(560.)));
+    let picked = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.picked(cx));
+    let in_view = |cx: &mut VisualTestContext, row: &'static str| {
+        settle(cx, |cx| {
+            let list = view.read_with(cx, |v, _| v.hosts_scroll.bounds());
+            cx.debug_bounds(row).is_some_and(|b| b.top() >= list.top() && b.bottom() <= list.bottom())
+        })
+    };
+    assert!(picked(cx).root.as_deref() == Some("/srv/site3"), "the folder filled in isn't what's picked");
+    assert!(settle(cx, |cx| view.read_with(cx, |v, _| !v.local_id.is_empty())), "the hosts never loaded");
+    assert!(in_view(cx, "mount-picked-host-/srv/site3"), "the folder filled in is out of sight");
+    // scrolled away, it isn't brought back until something else is picked
+    view.update(cx, |v, cx| {
+        v.hosts_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.hosts_scroll.offset().y), gpui::px(0.));
+    // a folder that isn't in the list: its host
+    let folder = view.read_with(cx, |v, _| v.folder.clone());
+    folder.update_in(cx, |f, window, cx| f.set_value("/srv/elsewhere", window, cx));
+    view.update(cx, |_, cx| cx.notify());
+    assert!(picked(cx).is_host(&Mode::Ssh, "picked-host"));
+    assert!(in_view(cx, "host-picked-host-false"), "the host is out of sight");
 }

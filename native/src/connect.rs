@@ -17,6 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use raylith_connect::{Session, Target, askpass, ssh_config};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -67,6 +68,50 @@ pub struct Start {
     pub root: String,
 }
 
+/// What the form holds, as the list has it: a folder you've used, or else its host.
+#[derive(Clone, PartialEq)]
+struct Picked {
+    mode: Mode,
+    host: String,
+    root: Option<String>,
+}
+
+impl Picked {
+    fn is_host(&self, mode: &Mode, host: &str) -> bool {
+        self.root.is_none() && self.mode == *mode && self.host == host
+    }
+    fn is_folder(&self, r: &Recent) -> bool {
+        self.root.as_ref() == Some(&r.root) && self.mode == r.mode && self.host == r.host
+    }
+}
+
+/// Brings the row picked into view, once, when that changes.
+#[derive(Clone)]
+struct Reveal {
+    scroll: ScrollHandle,
+    due: Rc<Cell<bool>>,
+}
+
+impl Reveal {
+    /// A child of the row picked: if the row is out of sight, it goes to the middle of the list.
+    fn here(&self) -> impl IntoElement + use<> {
+        let this = self.clone();
+        let look = move |row: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let list = this.scroll.bounds();
+            if !this.due.get() || list.size.height <= px(0.) {
+                return;
+            }
+            this.due.set(false);
+            if row.top() < list.top() + seam::SHADE || row.bottom() > list.bottom() {
+                let at = this.scroll.offset();
+                this.scroll.set_offset(point(at.x, (at.y + list.center().y - row.center().y).min(px(0.))));
+                window.defer(cx, |window, _| window.refresh());
+            }
+        };
+        canvas(look, |_, (), _, _| {}).absolute().top_0().left_0().size_full()
+    }
+}
+
 type OnConnected = Box<dyn Fn(Connected, &mut Window, &mut App)>;
 
 pub struct ConnectView {
@@ -80,6 +125,9 @@ pub struct ConnectView {
     folder: Entity<InputState>,
     filter: Entity<InputState>,
     hosts_scroll: ScrollHandle,
+    /// what the list last scrolled to, and whether it still has to
+    revealed: Option<Picked>,
+    reveal_due: Rc<Cell<bool>>,
     status: SharedString,
     error: SharedString,
     busy: bool,
@@ -145,6 +193,8 @@ impl ConnectView {
             folder,
             filter,
             hosts_scroll: ScrollHandle::new(),
+            revealed: None,
+            reveal_due: Default::default(),
             status: "".into(),
             error: "".into(),
             busy: false,
@@ -231,6 +281,9 @@ impl ConnectView {
         let task = cx.spawn(async move |this, cx| {
             let (groups, id) = cx.background_spawn(async { (ssh_config::load(), raylith_connect::local_identity()) }).await;
             let _ = this.update(cx, |this, cx| {
+                if this.groups.is_empty() {
+                    this.revealed = None; // the rows are only now where they belong
+                }
                 this.groups = groups;
                 this.local_id = id;
                 cx.notify();
@@ -244,6 +297,14 @@ impl ConnectView {
     }
     fn folder_text(&self, cx: &App) -> String {
         self.folder.read(cx).value().trim().to_string()
+    }
+
+    /// What in the list the form stands for, whether you clicked it, typed it or it was filled in.
+    fn picked(&self, cx: &App) -> Picked {
+        let (mode, host, folder) = (self.mode.clone(), self.host_text(cx), self.folder_text(cx));
+        let host = if mode == Mode::Local { String::new() } else { host };
+        let root = self.store.folders_for(&mode, &host).into_iter().find(|r| store::trim_slash(&r.root) == store::trim_slash(&folder)).map(|r| r.root.clone());
+        Picked { mode, host, root }
     }
 
     /// A host, itself: its home folder, where connecting with no folder goes. A
@@ -489,6 +550,12 @@ impl ConnectView {
 
     fn host_list(&mut self, fit: Fit, cx: &mut Context<Self>) -> AnyElement {
         let q = self.filter.read(cx).value().trim().to_lowercase();
+        let picked = self.picked(cx);
+        if self.revealed.as_ref() != Some(&picked) {
+            self.reveal_due.set(true);
+            self.revealed = Some(picked.clone());
+        }
+        let reveal = Reveal { scroll: self.hosts_scroll.clone(), due: self.reveal_due.clone() };
         let mut rows: Vec<AnyElement> = Vec::new();
         let section = |this: &mut Self, name: &str, file: Option<String>, hosts: Vec<(Mode, String, String, String)>, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>| {
             let mut shown = Vec::new();
@@ -507,12 +574,13 @@ impl ConnectView {
                 shown.push((mode, alias, label, detail, mounts));
             }
             let last = shown.len().saturating_sub(1);
+            let holds = shown.iter().any(|(mode, alias, ..)| picked.mode == *mode && picked.host == *alias);
             let mut inner: Vec<AnyElement> = Vec::new();
             for (k, (mode, alias, label, detail, mounts)) in shown.into_iter().enumerate() {
                 // a host and its folders, with a line under them where another host follows
-                let host = host_row(&mode, &alias, &label, &detail, cx).into_any_element();
+                let host = host_row(&mode, &alias, &label, &detail, picked.is_host(&mode, &alias).then_some(&reveal), cx).into_any_element();
                 let folders = (!mounts.is_empty()).then(|| {
-                    let rows: Vec<_> = mounts.iter().map(|r| mount_row(r, fit.beside, cx).into_any_element()).collect();
+                    let rows: Vec<_> = mounts.iter().map(|r| mount_row(r, fit.beside, picked.is_folder(r).then_some(&reveal), cx).into_any_element()).collect();
                     div().min_w_0().grid().grid_cols(fit.columns).children(rows)
                 });
                 let block = if fit.beside {
@@ -528,7 +596,8 @@ impl ConnectView {
             }
             let id = file.clone().unwrap_or_else(|| name.to_string());
             let open = !q.is_empty() || !this.store.collapsed_groups.contains(&id);
-            rows.push(group_row(name, &id, file.clone(), inner.len(), open, cx).into_any_element());
+            // folded over what's picked, the group stands in for it
+            rows.push(group_row(name, &id, file.clone(), inner.len(), open, (holds && !open).then_some(&reveal), cx).into_any_element());
             if open {
                 rows.extend(inner);
             }
@@ -663,29 +732,33 @@ impl ConnectView {
     }
 }
 
-fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, cx: &mut Context<ConnectView>) -> impl IntoElement {
+/// The height of a host's row and a folder's, so they line up side by side.
+const ROW_H: Pixels = px(26.);
+
+/// A host: a dot in its color and its name, large. `picked` when it's what the form holds.
+fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let (m, a) = (mode.clone(), alias.to_string());
     let selector = format!("host-{alias}-{}", matches!(mode, Mode::Local));
-    v_flex()
+    let place = if detail.is_empty() { label } else { detail }.to_string();
+    // the color its windows have, once you've connected
+    let color = crate::servers::known(if matches!(mode, Mode::Local) { "" } else { alias }, cx);
+    let on = picked.is_some();
+    // its place is kept, so the names line up
+    let dot = div().flex_none().size(px(10.)).rounded_full();
+    h_flex()
         .debug_selector(|| selector.clone())
         .id(SharedString::from(selector.clone()))
         .w_full()
-        .pl(px(22.))
-        .pr_2()
-        .py_1()
+        .h(ROW_H)
+        .px_2()
+        .gap_2()
         .round()
         .cursor_pointer()
-        // only under the mouse: the form on the right says what's picked
-        .child(motion::glow(theme::alpha(theme::TEAL, 0.15), theme::RADIUS))
-        // one line: the host's name, then where ssh goes
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().flex_none().text_sm().font_weight(FontWeight::SEMIBOLD).child(label.to_string()))
-                .child(div().flex_1().min_w_0().truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(detail.to_string()))
-                // the color its windows have, once you've connected
-                .children(crate::servers::known(if matches!(mode, Mode::Local) { "" } else { alias }, cx).map(|c| div().flex_none().size(px(12.)).rounded_full().bg(hex(c)))),
-        )
+        .when(on, |d| d.bg(hex(theme::TEAL)).text_color(hex(theme::WHITE)))
+        .when(!on, |d| d.child(motion::glow(theme::alpha(theme::TEAL, 0.15), theme::RADIUS)))
+        .children(picked.map(Reveal::here))
+        .child(dot.when_some(color, |d, c| d.bg(hex(c)).border_1().border_color(hex(if on { theme::WHITE } else { c }))))
+        .child(div().flex_1().min_w_0().truncate().text_base().font_weight(FontWeight::BOLD).child(label.to_string()))
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             if ev.modifiers().secondary(cx) {
                 crate::open_window_at(Some(Start { mode: m.clone(), host: a.clone(), root: String::new() }), cx);
@@ -696,29 +769,33 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, cx: &mut Contex
                 this.connect(window, cx);
             }
         }))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("Click to pick, double-click to connect\n{}-click: in a new window", if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" })).build(window, cx))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{place}\nClick to pick, double-click to connect\n{}-click: in a new window", if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" })).build(window, cx))
 }
 
 /// A host's default folder: its home.
 const HOME: &str = "~";
 
-/// `beside` its host's name, or under it.
-fn mount_row(r: &Recent, beside: bool, cx: &mut Context<ConnectView>) -> impl IntoElement {
+/// A folder of a host's, quieter than the host: `beside` its name, or under it.
+fn mount_row(r: &Recent, beside: bool, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let name = r.root.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&r.root).to_string();
     let (open, forget) = (r.clone(), r.clone());
     let tip_root = if r.host.is_empty() { format!("this computer: {}", r.root) } else { format!("{}: {}", r.host, r.root) };
     let selector = format!("mount-{}-{}", r.host, r.root);
+    let on = picked.is_some();
+    let quiet = hex(if on { theme::WHITE } else { theme::SIDEBAR });
     h_flex()
         .debug_selector(|| selector.clone())
         .id(SharedString::from(selector.clone()))
         .w_full()
         .min_w_0()
-        .pl(px(if beside { 8. } else { 22. })) // under it, the dash is where the hosts' names start
+        .h(ROW_H)
+        .pl(px(if beside { 8. } else { 40. })) // under it, further in than the host's name
         .pr_2()
-        .py_0p5()
         .round()
         .cursor_pointer()
-        .child(motion::glow(theme::alpha(theme::TEAL, 0.20), theme::RADIUS))
+        .when(on, |d| d.bg(hex(theme::TEAL)).text_color(hex(theme::WHITE)))
+        .when(!on, |d| d.child(motion::glow(theme::alpha(theme::TEAL, 0.20), theme::RADIUS)))
+        .children(picked.map(Reveal::here))
         // one line: the folder's name, then as much of where it is as there's room for
         .child(
             h_flex()
@@ -726,16 +803,15 @@ fn mount_row(r: &Recent, beside: bool, cx: &mut Context<ConnectView>) -> impl In
                 .min_w_0()
                 .gap_2()
                 .text_sm()
-                .child(div().flex_none().text_color(hex(theme::CHROME)).child("—"))
-                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                .child(div().flex_1().min_w_0().truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(r.root.clone())),
+                .child(div().min_w_0().truncate().child(name))
+                .child(div().flex_1().min_w_0().truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(quiet).child(r.root.clone())),
         )
         .child(
             div()
                 .id("forget")
                 .px_1()
-                .text_color(hex(theme::SIDEBAR))
-                .hover(|s| s.text_color(hex(theme::INK)))
+                .text_color(quiet)
+                .hover(|s| if on { s.opacity(0.7) } else { s.text_color(hex(theme::INK)) })
                 .child("×")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -774,7 +850,7 @@ fn gear(id: &str, file: Option<String>, color: u32, cx: &mut Context<ConnectView
         }))
 }
 
-fn group_row(name: &str, id: &str, file: Option<String>, count: usize, open: bool, cx: &mut Context<ConnectView>) -> impl IntoElement {
+fn group_row(name: &str, id: &str, file: Option<String>, count: usize, open: bool, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let id = id.to_string();
     let gear_id = id.clone();
     h_flex()
@@ -784,7 +860,8 @@ fn group_row(name: &str, id: &str, file: Option<String>, count: usize, open: boo
         .px_2()
         .py_1()
         .round_sm()
-        .bg(hex(theme::CHROME))
+        .bg(hex(if picked.is_some() { theme::TEAL } else { theme::CHROME }))
+        .children(picked.map(Reveal::here))
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hex(theme::CARD))
@@ -811,8 +888,8 @@ fn field_label(text: &str) -> impl IntoElement {
 
 /// The form's width; the hosts have the rest of the window.
 const FORM_W: Pixels = px(340.);
-/// A host's name and where ssh goes, when its folders are beside it.
-const HOST_W: Pixels = px(310.);
+/// A host's name, when its folders are beside it.
+const HOST_W: Pixels = px(200.);
 /// The least a folder's name and path do with.
 const FOLDER_W: Pixels = px(250.);
 
@@ -912,7 +989,7 @@ fn connect_top_bar(menus: Option<Entity<crate::menus::Strip>>) -> impl IntoEleme
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor"))
             .children(menus)
             .child(div().flex_1())
-            .child(crate::workspace::bar_button("new-window", IconName::Plus, keys).on_click(|_, _, cx| crate::open_raylith_window(cx))),
+            .child(crate::workspace::bar_button("new-window", crate::icons::extra(gpui_kit::assets::IconName::AppWindow), keys).on_click(|_, _, cx| crate::open_raylith_window(cx))),
     )
 }
 

@@ -17,6 +17,7 @@ fn shots_connect() {
     for i in 0..30 {
         store.remember(Recent { mode: Mode::Ssh, host: "webhost".into(), root: format!("/srv/www/{}{i}.example.com", ["shop", "blog", "intranet-of-the-company"][i % 3]), at: 1 });
     }
+    (store.last_host, store.last_folder) = ("webhost".into(), "/srv/www/blog13.example.com".into());
     store.save();
     let mut cx = shots::app();
     let w = cx.open_window(gpui::size(gpui::px(1100.), gpui::px(700.)), |window, cx| gpui_kit::AppContext::new(cx, |cx| ConnectView::new(window, cx, Box::new(|_, _, _| {}), None))).expect("window");
@@ -24,8 +25,9 @@ fn shots_connect() {
     for (name, width, height) in [("connect-large", 1440., 900.), ("connect-small", 900., 560.)] {
         let w = cx.open_window(gpui::size(gpui::px(width), gpui::px(height)), |window, cx| gpui_kit::AppContext::new(cx, |cx| ConnectView::new(window, cx, Box::new(|_, _, _| {}), None))).expect("window");
         shots::save(&mut cx, w.into(), name);
-        cx.update(|cx| w.update(cx, |v, _, cx| { v.hosts_scroll.scroll_to_bottom(); cx.notify() }).ok());
-        shots::save(&mut cx, w.into(), &format!("{name}-end"));
+        // a folder that isn't in the list: its host
+        cx.update(|cx| w.update(cx, |v, window, cx| v.pick(Mode::Ssh, "CEDAR", window, cx)).ok());
+        shots::save(&mut cx, w.into(), &format!("{name}-host"));
     }
     cx.update(|cx| {
         cx.update_global::<crate::Prompts, _>(|p, _| {
