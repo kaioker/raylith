@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -343,5 +344,30 @@ func TestIdleExitWaitsForACommand(t *testing.T) {
 	}
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Error("left the state file behind")
+	}
+}
+
+// A host that can't have raylithd gets a terminal with ssh to it, whose questions are
+// asked right there.
+func TestATermCanBeSSH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in ssh is a shell script")
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho \"to=$* askpass=[$SSH_ASKPASS$SSH_ASKPASS_REQUIRE$RAYLITH_ASKPASS]\"\nread x\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SSH_ASKPASS", "/app")
+	t.Setenv("SSH_ASKPASS_REQUIRE", "force")
+	t.Setenv("RAYLITH_ASKPASS", "127.0.0.1:1 token")
+	_, window := termServer(t)
+	w := window()
+	var r struct{ ID int }
+	json.Unmarshal(w.call("term.open", map[string]any{"cols": 80, "rows": 24, "ssh": "firewall"}), &r)
+	w.until(r.ID, "to=firewall askpass=[]")
+	if _, err := w.try("term.open", map[string]any{"cols": 80, "rows": 24, "ssh": "-oProxyCommand=x"}); !strings.Contains(err, "not a host") {
+		t.Fatalf("an option was taken for a host: %q", err)
 	}
 }

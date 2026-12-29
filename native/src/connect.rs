@@ -24,7 +24,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub fn init(_cx: &mut App) {}
 
 /// A live connection, handed to the workspace.
 pub struct Connected {
@@ -37,6 +36,8 @@ pub struct Connected {
     pub open_file: Option<String>,
     /// a tab pulled out of another window: what this one starts with
     pub tab: Option<Carried>,
+    /// a host marked `# raylith-exempt`: ssh.rs, not a workspace
+    pub ssh_only: bool,
 }
 
 /// The tunnel (or local raylithd) under a connection. Windows made by pulling a
@@ -139,6 +140,12 @@ pub struct ConnectView {
     suggestions: Vec<String>,
     suggest_base: String,
     suggesting: bool,
+    /// The row the arrow keys are on: 0 is the folder itself, then what's in it.
+    suggest_at: Option<usize>,
+    suggest_scroll: ScrollHandle,
+    /// What's typed is still being looked up, and Tab was pressed meanwhile.
+    listing: bool,
+    tab_waits: bool,
     on_connected: Option<OnConnected>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
@@ -173,6 +180,14 @@ pub(crate) fn local_daemon() -> PathBuf {
     if dev.exists() { dev } else { next_to_app }
 }
 
+/// This computer's raylithd for a terminal with ssh in it, in a folder of Raylith's: it's
+/// no project, so nothing of one is read or written there.
+fn terminal_only(session: &Session) -> Result<raylith_connect::Target, String> {
+    let dir = store::path().with_file_name("ssh");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+    raylith_connect::connect_local(session, &local_daemon(), &dir.to_string_lossy())
+}
+
 impl ConnectView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, on_connected: OnConnected, start: Option<Start>) -> Self {
         let store = Store::load();
@@ -205,6 +220,10 @@ impl ConnectView {
             suggestions: Vec::new(),
             suggest_base: String::new(),
             suggesting: false,
+            suggest_at: None,
+            suggest_scroll: ScrollHandle::new(),
+            listing: false,
+            tab_waits: false,
             on_connected: Some(on_connected),
             _subs: subs,
             _tasks: Vec::new(),
@@ -250,11 +269,10 @@ impl ConnectView {
             cx.subscribe_in(folder, window, |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change | InputEvent::Focus => this.suggest(window, cx),
                 InputEvent::PressEnter { .. } => {
-                    if this.suggesting {
-                        this.suggesting = false;
-                        cx.notify();
-                    } else {
-                        this.connect(window, cx);
+                    match this.suggest_at {
+                        Some(at) if this.suggesting => this.take(at, window, cx),
+                        _ if this.suggesting => this.close_suggestions(cx),
+                        _ => this.connect(window, cx),
                     }
                 }
                 InputEvent::Blur => {}
@@ -330,6 +348,11 @@ impl ConnectView {
         self.renamed(old, new, window, cx);
     }
 
+    /// The form's host can't have raylithd: it gets a terminal, and has no folder to pick.
+    fn exempt(&self, cx: &App) -> bool {
+        self.mode == Mode::Ssh && ssh_config::exempt(&self.groups, &self.host_text(cx))
+    }
+
     fn host_text(&self, cx: &App) -> String {
         self.host.read(cx).value().trim().to_string()
     }
@@ -341,7 +364,7 @@ impl ConnectView {
     fn picked(&self, cx: &App) -> Picked {
         let (mode, host, folder) = (self.mode.clone(), self.host_text(cx), self.folder_text(cx));
         let host = if mode == Mode::Local { String::new() } else { host };
-        let root = self.store.folders_for(&mode, &host).into_iter().find(|r| store::trim_slash(&r.root) == store::trim_slash(&folder)).map(|r| r.root.clone());
+        let root = self.store.folders_for(&mode, &host).into_iter().filter(|_| !self.exempt(cx)).find(|r| store::trim_slash(&r.root) == store::trim_slash(&folder)).map(|r| r.root.clone());
         Picked { mode, host, root }
     }
 
@@ -359,13 +382,16 @@ impl ConnectView {
         self.mode = mode;
         self.host.update(cx, |s, cx| s.set_value(alias.to_string(), window, cx));
         self.folder.update(cx, |s, cx| s.set_value(HOME, window, cx));
-        self.suggesting = false;
+        self.close_suggestions(cx);
         self.error = "".into();
         cx.notify();
     }
 
     /// Folder suggestions: the folders inside what's typed so far, dot folders last.
     fn suggest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exempt(cx) {
+            return;
+        }
         let host = match self.mode {
             Mode::Local => None,
             Mode::Ssh => match self.host_text(cx) {
@@ -373,16 +399,22 @@ impl ConnectView {
                 h => Some(h),
             },
         };
-        let value = self.folder_text(cx);
+        let mut value = self.folder_text(cx);
+        if value == HOME {
+            value.push('/'); // what's in it, not names starting with ~
+        }
         let cut = value.rfind(['/', '\\']).map(|i| i + 1).unwrap_or(0);
         let (dir, partial) = (value[..cut].to_string(), value[cut..].to_lowercase());
+        (self.listing, self.tab_waits) = (true, false);
         self.suggest_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(150)).await;
             let listing = {
                 let (host, dir) = (host.clone(), dir.clone());
                 cx.background_spawn(async move { raylith_connect::list_dirs(host.as_deref(), &dir) }).await
             };
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.listing = false;
+                let tab = std::mem::take(&mut this.tab_waits);
                 let Ok(mut names) = listing else { return };
                 names.retain(|n| n.to_lowercase().starts_with(&partial));
                 names.sort_by(|a, b| a.starts_with('.').cmp(&b.starts_with('.')).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())));
@@ -390,6 +422,12 @@ impl ConnectView {
                 this.suggestions = names;
                 this.suggest_base = dir;
                 this.suggesting = true;
+                this.suggest_at = None;
+                this.suggest_scroll.scroll_to_item(0);
+                if tab && !this.suggestions.is_empty() {
+                    this.take(1, window, cx);
+                    this.suggest(window, cx);
+                }
                 cx.notify();
             });
         }));
@@ -402,10 +440,57 @@ impl ConnectView {
             None => base,
             Some(n) => format!("{}{n}/", self.suggest_base),
         };
-        self.suggest_task = None;
         self.folder.update(cx, |s, cx| s.set_value(value, window, cx));
-        self.suggesting = false;
+        self.close_suggestions(cx);
+    }
+
+    /// Fills in the row at `at` (see suggest_at).
+    fn take(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let name = at.checked_sub(1).and_then(|i| self.suggestions.get(i)).cloned();
+        self.choose(name.as_deref(), window, cx);
+    }
+
+    /// Closes the list, and forgets one that's on its way.
+    fn close_suggestions(&mut self, cx: &mut Context<Self>) {
+        self.suggest_task = None;
+        (self.suggesting, self.listing, self.tab_waits, self.suggest_at) = (false, false, false, None);
         cx.notify();
+    }
+
+    /// The arrow keys: the first press lands on the first folder, or the last.
+    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !self.suggesting {
+            return;
+        }
+        let rows = self.suggestions.len() + 1;
+        let at = match (self.suggest_at, down) {
+            (None, true) => 1 % rows,
+            (None, false) => rows - 1,
+            (Some(at), true) => (at + 1) % rows,
+            (Some(at), false) => (at + rows - 1) % rows,
+        };
+        self.suggest_at = Some(at);
+        self.suggest_scroll.scroll_to_item(at);
+        cx.notify();
+    }
+
+    /// Tab: into the folder the arrows are on, else the first one, and lists what's
+    /// in there. With none to take it goes to the next field, as Tab does.
+    fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.suggest_at {
+            Some(at) => self.take(at, window, cx),
+            // the list up there is for what was typed before: wait for this one
+            None if self.listing && !self.tab_waits => {
+                self.tab_waits = true;
+                return;
+            }
+            None if self.listing || self.suggestions.is_empty() => {
+                cx.propagate();
+                return;
+            }
+            None => self.take(1, window, cx),
+        }
+        self.suggest(window, cx);
     }
 
     /// Puts a folder you've used into the form, ready to connect.
@@ -413,7 +498,7 @@ impl ConnectView {
         self.mode = r.mode.clone();
         self.host.update(cx, |s, cx| s.set_value(r.host.clone(), window, cx));
         self.folder.update(cx, |s, cx| s.set_value(r.root.clone(), window, cx));
-        self.suggesting = false;
+        self.close_suggestions(cx);
         self.error = "".into();
         cx.notify();
     }
@@ -446,7 +531,7 @@ impl ConnectView {
             return;
         }
         self.busy = true;
-        self.suggesting = false;
+        self.close_suggestions(cx);
         self.error = "".into();
         self.status = if attempt.mode == Mode::Ssh { format!("Connecting to {}…", attempt.host).into() } else { "Starting raylithd…".into() };
         cx.notify();
@@ -457,23 +542,29 @@ impl ConnectView {
         let id = self.attempts;
         self.running = Some((id, session.clone(), attempt.host.clone()));
         let (mode, host, folder) = (attempt.mode.clone(), attempt.host.clone(), attempt.folder.clone());
+        let marked = mode == Mode::Ssh && ssh_config::exempt(&self.groups, &host);
         let task = cx.spawn_in(window, async move |this, cx| {
             let s = session.clone();
-            let target = cx
+            let (target, ssh_only) = cx
                 .background_spawn(async move {
+                    // a window that opens connecting hasn't read the ssh config yet
+                    if marked || mode == Mode::Ssh && ssh_config::exempt(&ssh_config::load(), &host) {
+                        return (terminal_only(&s), true);
+                    }
                     // the progress window may be gone: then nobody is reading these lines
                     let progress = move |m: String| drop(ptx.try_send(m));
-                    match mode {
+                    let target = match mode {
                         Mode::Ssh => raylith_connect::connect_ssh(&s, &remote_dir(), &progress, &host, &folder),
                         Mode::Local => raylith_connect::connect_local(&s, &local_daemon(), &folder),
-                    }
+                    };
+                    (target, false)
                 })
                 .await;
             let result = match target {
                 Ok(t) => Rpc::connect(&t.url, &t.token).await.map(|rpc| (t, rpc)),
                 Err(e) => Err(e),
             };
-            let failed = this.update_in(cx, |this, window, cx| this.finish_connect(id, result, attempt, session.clone(), window, cx));
+            let failed = this.update_in(cx, |this, window, cx| this.finish_connect(id, result, Attempt { remember: attempt.remember && !ssh_only, ..attempt }, ssh_only, session.clone(), window, cx));
             if failed.is_err() {
                 session.close(); // the window closed while connecting
             }
@@ -497,7 +588,7 @@ impl ConnectView {
     }
 
     /// Connected: remember the folder and hand over to the workspace. Or say why not.
-    fn finish_connect(&mut self, id: u64, result: Result<(raylith_connect::Target, Rpc), String>, attempt: Attempt, session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_connect(&mut self, id: u64, result: Result<(raylith_connect::Target, Rpc), String>, attempt: Attempt, ssh_only: bool, session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) {
         // closed: the form has moved on, whatever this attempt came back with
         if self.running.as_ref().is_none_or(|(r, ..)| *r != id) || session.stopping() {
             session.close();
@@ -526,7 +617,7 @@ impl ConnectView {
             self.store.save();
         }
         if let Some(done) = self.on_connected.take() {
-            done(Connected { rpc, target, link: Rc::new(Link(session)), server, open_file, tab: None }, window, cx);
+            done(Connected { rpc, target, link: Rc::new(Link(session)), server, open_file, tab: None, ssh_only }, window, cx);
         }
     }
 
@@ -604,14 +695,17 @@ impl ConnectView {
         let reveal = Reveal { scroll: self.hosts_scroll.clone(), due: self.reveal_due.clone() };
         let mut rows: Vec<AnyElement> = Vec::new();
         let known: Rc<Vec<String>> = Rc::new(self.groups.iter().flat_map(|g| &g.hosts).map(|h| h.alias.clone()).collect());
+        let groups = std::mem::take(&mut self.groups);
         let section = |this: &mut Self, name: &str, file: Option<String>, hosts: Vec<(Mode, String, String, String)>, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>| {
             let other = name == OTHERS && file.is_none();
             let mut shown = Vec::new();
             for (mode, alias, label, detail) in hosts {
+                let exempt = mode == Mode::Ssh && ssh_config::exempt(&groups, &alias);
                 let mounts: Vec<Recent> = this
                     .store
                     .folders_for(&mode, &alias)
                     .into_iter()
+                    .filter(|_| !exempt) // it can't open them
                     .filter(|r| q.is_empty() || r.root.to_lowercase().contains(&q))
                     .cloned()
                     .collect();
@@ -619,14 +713,14 @@ impl ConnectView {
                 if !hit {
                     continue;
                 }
-                shown.push((mode, alias, label, detail, mounts));
+                shown.push((mode, alias, label, detail, exempt, mounts));
             }
             let last = shown.len().saturating_sub(1);
             let holds = shown.iter().any(|(mode, alias, ..)| picked.mode == *mode && picked.host == *alias);
             let mut inner: Vec<AnyElement> = Vec::new();
-            for (k, (mode, alias, label, detail, mounts)) in shown.into_iter().enumerate() {
+            for (k, (mode, alias, label, detail, exempt, mounts)) in shown.into_iter().enumerate() {
                 // a host and its folders, with a line under them where another host follows
-                let host = host_row(&mode, &alias, &label, &detail, picked.is_host(&mode, &alias).then_some(&reveal), cx);
+                let host = host_row(&mode, &alias, &label, &detail, exempt, picked.is_host(&mode, &alias).then_some(&reveal), cx);
                 let host = if other { renamed_menu(host, alias.clone(), known.clone(), cx).into_any_element() } else { host.into_any_element() };
                 let folders = (!mounts.is_empty()).then(|| {
                     let rows: Vec<_> = mounts.iter().zip(mount_names(&mounts)).map(|(r, name)| mount_row(r, name, fit.beside, picked.is_folder(r).then_some(&reveal), cx).into_any_element()).collect();
@@ -652,7 +746,6 @@ impl ConnectView {
             }
         };
         section(self, "Local", None, vec![(Mode::Local, String::new(), "This computer".into(), self.local_id.clone())], &mut rows, cx);
-        let groups = std::mem::take(&mut self.groups);
         let mut listed = std::collections::HashSet::new();
         for g in &groups {
             let hosts = g
@@ -696,21 +789,31 @@ impl ConnectView {
 
     fn suggestion_list(&self, height: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let base = if self.suggest_base.is_empty() { "~/".to_string() } else { self.suggest_base.clone() };
+        let at = self.suggest_at;
+        let glow = move |row: usize| {
+            let on = at == Some(row);
+            motion::fill(alpha(theme::TEAL, if on { 0.25 } else { 0. }), alpha(theme::TEAL, if on { 0.3 } else { 0.2 }), theme::RADIUS)
+        };
         let mut list = theme::menu(v_flex().id("suggest"))
             .debug_selector(|| "suggest".into())
+            // the window would take the keys, and the list goes when the box loses them:
+            // before the click on it counts
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .mt_1()
             .max_h(height)
             .overflow_y_scroll()
+            .track_scroll(&self.suggest_scroll)
             .bg(hex(theme::WHITE))
             .child(
                 h_flex()
                     .id("use-dir")
+                    .flex_none()
                     .gap_2()
                     .px_2()
                     .py_1()
                     .round()
                     .cursor_pointer()
-                    .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
+                    .child(glow(0))
                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("USE THIS DIRECTORY"))
                     .child(div().flex_1().min_w_0().truncate().text_sm().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(base))
                     .on_click(cx.listener(|this, _, window, cx| this.choose(None, window, cx))),
@@ -729,7 +832,7 @@ impl ConnectView {
                     .truncate()
                     .font_family(cx.theme().mono_font_family.clone())
                     .cursor_pointer()
-                    .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
+                    .child(glow(i + 1))
                     .child(format!("{name}/"))
                     .on_click(cx.listener(move |this, _, window, cx| this.choose(Some(&n), window, cx))),
             );
@@ -805,8 +908,8 @@ fn renamed_menu(row: Stateful<Div>, old: String, known: Rc<Vec<String>>, cx: &mu
     })
 }
 
-/// A host: a dot in its color and its name, large. `picked` when it's what the form holds.
-fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> Stateful<Div> {
+/// A host: a dot in its color and its name, large, and "ssh only" where that's all it gets. `picked` when it's what the form holds.
+fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, exempt: bool, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> Stateful<Div> {
     let (m, a) = (mode.clone(), alias.to_string());
     let selector = format!("host-{alias}-{}", matches!(mode, Mode::Local));
     let place = if detail.is_empty() { label } else { detail }.to_string();
@@ -829,6 +932,7 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, picked: Option<
         .children(picked.map(Reveal::here))
         .child(dot.when_some(color, |d, c| d.bg(hex(c)).border_1().border_color(hex(if on { theme::WHITE } else { c }))))
         .child(div().flex_1().min_w_0().truncate().text_base().font_weight(FontWeight::BOLD).child(label.to_string()))
+        .when(exempt, |d| d.child(div().flex_none().text_xs().when(!on, |d| d.text_color(hex(theme::SIDEBAR))).child("ssh only")))
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             if ev.modifiers().secondary(cx) {
                 crate::open_window_at(Some(Start { mode: m.clone(), host: a.clone(), root: String::new() }), cx);
@@ -844,6 +948,20 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, picked: Option<
 
 /// A host's default folder: its home.
 const HOME: &str = "~";
+
+actions!(raylith_connect, [DirUp, DirDown, DirInto, DirClose]);
+
+/// The folder list's keys, over the text box's own while it's open. (Enter is the
+/// box's: see watch_inputs.)
+pub fn init(cx: &mut App) {
+    let ctx = Some("FolderMenu > Input");
+    cx.bind_keys([
+        KeyBinding::new("up", DirUp, ctx),
+        KeyBinding::new("down", DirDown, ctx),
+        KeyBinding::new("tab", DirInto, ctx),
+        KeyBinding::new("escape", DirClose, ctx),
+    ]);
+}
 
 /// What a host's folders are called in the list: by their own name, with the folder
 /// they're in where two would read the same.
@@ -1020,6 +1138,7 @@ impl ConnectView {
 
     /// The form on the right: host, folder (with suggestions), Connect, progress, prompts, errors.
     fn form(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let exempt = self.exempt(cx);
         let folder_open = self.suggesting && self.folder.focus_handle(cx).is_focused(window);
         let hint = |t: &'static str| div().text_xs().text_color(hex(theme::SIDEBAR)).mb_3().child(t);
         let connect = buttons::main("connect").with_size(gpui_kit::component::Size::Medium).debug_selector(|| "connect".into()).w_full().label("Connect").loading(self.busy).disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)));
@@ -1036,25 +1155,26 @@ impl ConnectView {
             .child(field_label("Host"))
             .child(Input::new(&self.host))
             .child(hint("Empty with This computer picked: runs here"))
-            .child(field_label("Project folder"))
-            .child(
+            .when(exempt, |d| d.child(div().debug_selector(|| "ssh-only".into()).text_sm().mb_3().child("SSH only: opens a terminal logged in to it. It's marked raylith-exempt in your ssh config, so nothing is installed there.")))
+            .when(!exempt, |d| d.child(field_label("Project folder")).child(
                 v_flex()
                     .debug_selector(|| "folder-box".into())
+                    .when(folder_open || self.listing, |d| d.key_context("FolderMenu"))
+                    .on_action(cx.listener(|this, _: &DirUp, _, cx| this.step(false, cx)))
+                    .on_action(cx.listener(|this, _: &DirDown, _, cx| this.step(true, cx)))
+                    .on_action(cx.listener(|this, _: &DirInto, window, cx| this.tab(window, cx)))
+                    .on_action(cx.listener(|this, _: &DirClose, _, cx| this.close_suggestions(cx)))
                     .child(Input::new(&self.folder).font_family(cx.theme().mono_font_family.clone()))
                     .when(folder_open, |d| {
                         // on letting go, not on the press: the list pushes Connect down, and it
                         // mustn't move out from under a click on it
                         d.child(self.suggestion_list(list_h, cx)).on_mouse_up_out(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.suggest_task = None;
-                                this.suggesting = false;
-                                cx.notify();
-                            }),
+                            cx.listener(|this, _, _, cx| this.close_suggestions(cx)),
                         )
                     }),
             )
-            .child(hint("Type to browse folders on the host"))
+            .child(hint("Type to browse; ↑ ↓ Enter or Tab picks a folder")))
             // Close sits on the prompt while one is up, beside Connect otherwise
             .child(h_flex().gap_2().child(div().flex_1().child(connect)).when(self.busy && self.prompt.is_none(), |d| {
                 d.child(buttons::other("connect-close", cx).with_size(gpui_kit::component::Size::Medium).label("Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))))

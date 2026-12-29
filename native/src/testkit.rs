@@ -66,7 +66,7 @@ impl Daemon {
 
     /// What the connect screen hands the workspace.
     pub fn connected(&self) -> crate::connect::Connected {
-        crate::connect::Connected { rpc: self.rpc.clone(), target: self.target.clone(), link: std::rc::Rc::new(crate::connect::Link(self.session.clone())), server: String::new(), open_file: None, tab: None }
+        crate::connect::Connected { rpc: self.rpc.clone(), target: self.target.clone(), link: std::rc::Rc::new(crate::connect::Link(self.session.clone())), server: String::new(), open_file: None, tab: None, ssh_only: false }
     }
 }
 
@@ -104,6 +104,7 @@ pub fn ui_app() -> gpui::TestAppContext {
         crate::files::init(cx);
         crate::terminal::init(cx);
         crate::agent::init(cx);
+        crate::connect::init(cx);
         crate::menus::init(cx);
     });
     cx
@@ -183,6 +184,7 @@ pub mod shots {
             crate::files::init(cx);
             crate::terminal::init(cx);
             crate::agent::init(cx);
+            crate::connect::init(cx);
         crate::menus::init(cx);
             cx.set_global(crate::Prompts::default());
         });

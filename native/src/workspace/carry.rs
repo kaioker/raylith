@@ -161,7 +161,7 @@ impl Workspace {
             return;
         }
         let Some(link) = self.link.clone().filter(|_| self.tabs.len() > 1 && !self.lost) else { return };
-        let conn = Connected { rpc: self.rpc.another(), target: self.target.clone(), link, server: self.server.clone(), open_file: None, tab: Some(tab) };
+        let conn = Connected { rpc: self.rpc.another(), target: self.target.clone(), link, server: self.server.clone(), open_file: None, tab: Some(tab), ssh_only: false };
         // its tab comes out under the pointer; from the menu, a step down and right
         let origin = match at {
             Some((p, grab)) => p - self.strip.borrow().origin - point(grab, px(TAB_BAR_H / 2.)),

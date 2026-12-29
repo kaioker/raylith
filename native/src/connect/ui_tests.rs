@@ -5,16 +5,28 @@
 use super::ConnectView;
 use crate::store::{Mode, Recent, Store};
 use crate::testkit::settle;
-use gpui::{Modifiers, VisualTestContext};
+use gpui::{AppContext as _, InteractiveElement as _, Modifiers, ParentElement as _, Styled as _, VisualTestContext};
 use gpui_kit::Entity;
 use std::process::Command;
+
+/// Around the screen as main's Shell is: a press on nothing in particular gives it the keys.
+struct Frame {
+    view: Entity<ConnectView>,
+    focus: gpui::FocusHandle,
+}
+
+impl gpui::Render for Frame {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        gpui::div().track_focus(&self.focus).size_full().child(self.view.clone())
+    }
+}
 
 /// The connect screen in a window, with ssh prompts wired up as main() does.
 fn open() -> (Entity<ConnectView>, &'static mut VisualTestContext) {
     let mut cx = crate::testkit::ui_app();
     cx.update(|cx| cx.set_global(crate::Prompts::default()));
-    let handle = cx.add_window(|window, cx| ConnectView::new(window, cx, Box::new(|_, _, _| {}), None));
-    let view = handle.root(&mut cx).expect("connect window");
+    let handle = cx.add_window(|window, cx| Frame { view: cx.new(|cx| ConnectView::new(window, cx, Box::new(|_, _, _| {}), None)), focus: cx.focus_handle() });
+    let view = handle.root(&mut cx).expect("connect window").read_with(&cx, |f, _| f.view.clone());
     let vcx = VisualTestContext::from_window(handle.into(), &cx).into_mut();
     std::mem::forget(cx); // keeps the window alive for the rest of the test
     (view, vcx)
@@ -241,7 +253,7 @@ fn a_right_click_takes_a_folder_off_the_list() {
 #[ignore]
 fn a_host_under_an_old_name_can_be_told_its_new_one() {
     use raylith_connect::ssh_config::{SshGroup, SshHost};
-    let host = |alias: &str, at: &str| SshHost { alias: alias.into(), hostname: Some(at.into()), user: None, port: None };
+    let host = |alias: &str, at: &str| SshHost { alias: alias.into(), hostname: Some(at.into()), user: None, port: None, exempt: false };
     let group = |hosts| vec![SshGroup { name: "Test".into(), file: "test".into(), hosts }];
     let mut store = Store { last_host: "was-a".into(), last_mode: Some(Mode::Ssh), ..Default::default() };
     for (host, root) in [("was-a", "/srv/one"), ("was-b", "/srv/two")] {
@@ -343,4 +355,124 @@ fn a_long_list_of_folders_scrolls_and_keeps_its_rows_whole() {
     };
     let few = list(cx, 3);
     assert_eq!(list(cx, 200), few, "squashed");
+}
+
+/// A folder with folders in it, typed into the form.
+fn browsing(view: &Entity<ConnectView>, cx: &mut VisualTestContext, name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("raylith-ui-{name}-{}", std::process::id()));
+    for d in ["alpha/one", "alpha/two", "beta", ".hidden"] {
+        std::fs::create_dir_all(dir.join(d)).expect("dir");
+    }
+    let base = format!("{}/", dir.to_string_lossy());
+    view.update_in(cx, |v, window, cx| {
+        v.pick(Mode::Local, "", window, cx);
+        v.folder.update(cx, |f, cx| {
+            f.set_value(base.clone(), window, cx);
+            f.focus(window, cx);
+        });
+        v.suggest(window, cx);
+    });
+    listed(view, cx);
+    base
+}
+
+/// Waits for the list of what's typed now.
+fn listed(view: &Entity<ConnectView>, cx: &mut VisualTestContext) {
+    for _ in 0..200 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        if view.read_with(cx, |v, _| v.suggesting && !v.listing) && cx.debug_bounds("suggest").is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("no suggestions");
+}
+
+#[test]
+#[ignore]
+fn a_click_on_a_suggested_folder_takes_it() {
+    let (view, cx) = open();
+    let base = browsing(&view, cx, "dir-click");
+    let row = cx.debug_bounds("dir-1").expect("beta").center();
+    cx.simulate_click(row, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, cx| v.folder_text(cx)), format!("{base}beta/"));
+    assert!(cx.debug_bounds("suggest").is_none(), "still open");
+    // the keys are still the box's: Enter connects
+    cx.simulate_keystrokes("enter");
+    assert!(view.read_with(cx, |v, _| v.busy), "Enter after a pick didn't connect");
+    view.update(cx, |v, cx| v.close(cx));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+#[ignore]
+fn keys_pick_a_suggested_folder() {
+    let (view, cx) = open();
+    let base = browsing(&view, cx, "dir-keys");
+    let text = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.folder_text(cx));
+    // arrows and Enter: picks, and doesn't connect
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert_eq!(text(cx), format!("{base}beta/"));
+    assert!(view.read_with(cx, |v, _| !v.busy && !v.suggesting), "Enter on a folder connected");
+    // Tab completes what's typed and goes in; pressed before the list is there, it waits
+    let base = browsing(&view, cx, "dir-keys");
+    cx.simulate_input("al");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(cx), format!("{base}al"));
+    for _ in 0..100 {
+        listed(&view, cx);
+        if text(cx).ends_with("alpha/") {
+            break;
+        }
+    }
+    assert_eq!(text(cx), format!("{base}alpha/"));
+    listed(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.suggestions.clone()), ["one", "two"]);
+    // the list goes round: up from the top is the last one
+    cx.simulate_keystrokes("up tab");
+    assert_eq!(text(cx), format!("{base}alpha/two/"));
+    listed(&view, cx);
+    // Escape leaves what's typed
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("suggest").is_none(), "Escape left it open");
+    assert_eq!(text(cx), format!("{base}alpha/two/"));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+#[ignore]
+fn an_exempt_host_gets_a_terminal_and_no_folder() {
+    use raylith_connect::ssh_config::{SshGroup, SshHost};
+    let mut store = Store::default();
+    store.remember(Recent { mode: Mode::Ssh, host: "test-fw".into(), root: "/srv/old".into(), at: 1 });
+    store.save();
+    let (view, cx) = open();
+    let got = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let to = got.clone();
+    cx.run_until_parked();
+    view.update_in(cx, |v, window, cx| {
+        let host = |alias: &str, exempt| SshHost { alias: alias.into(), hostname: Some("10.9.9.9".into()), user: None, port: None, exempt };
+        v.groups = vec![SshGroup { name: "Test".into(), file: "test".into(), hosts: vec![host("test-fw", true), host("test-box", false)] }];
+        v.on_connected = Some(Box::new(move |conn, _, _| *to.borrow_mut() = Some(conn)));
+        v.pick(Mode::Ssh, "test-box", window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("folder-box").is_some() && cx.debug_bounds("ssh-only").is_none(), "an ordinary host has a folder");
+    assert!(cx.debug_bounds("mount-test-fw-/srv/old").is_none(), "a folder it can't open is listed");
+    let row = cx.debug_bounds("host-test-fw-false").expect("its row").center();
+    cx.simulate_click(row, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("folder-box").is_none() && cx.debug_bounds("ssh-only").is_some(), "it asks for a folder");
+    let connect = cx.debug_bounds("connect").expect("Connect").center();
+    cx.simulate_click(connect, Modifiers::none());
+    assert!(settle(cx, |_| got.borrow().is_some()), "didn't connect: {}", view.read_with(cx, |v, _| v.error.to_string()));
+    let conn = got.borrow_mut().take().expect("connected");
+    assert!(conn.ssh_only && conn.server == "test-fw");
+    // this computer's raylithd, in a folder of Raylith's own; and it's no folder of the host's
+    assert!(conn.target.root.ends_with("/ssh"), "{}", conn.target.root);
+    assert_eq!(Store::load().recent.len(), 1, "a folder was remembered for it");
 }

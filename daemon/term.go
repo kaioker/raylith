@@ -4,9 +4,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -81,6 +84,18 @@ func defaultShell() (string, []string) {
 	return "/bin/sh", nil
 }
 
+// termEnviron is the daemon's environment without the app's own answers to ssh's
+// questions (askpass.rs), which show on the hosts screen: in a terminal, ssh asks there.
+func termEnviron() []string {
+	env := os.Environ()
+	if os.Getenv("RAYLITH_ASKPASS") == "" {
+		return env // an SSH_ASKPASS here is the user's
+	}
+	return slices.DeleteFunc(env, func(v string) bool {
+		return strings.HasPrefix(v, "SSH_ASKPASS") || strings.HasPrefix(v, "RAYLITH_ASKPASS")
+	})
+}
+
 // open starts a shell for c's window.
 func (ts *Terms) open(c *Conn, reqID int64, raw json.RawMessage) {
 	t, err := ts.start(c, raw)
@@ -116,9 +131,19 @@ func (ts *Terms) open(c *Conn, reqID int64, raw json.RawMessage) {
 }
 
 func (ts *Terms) start(c *Conn, raw json.RawMessage) (*Term, error) {
-	p, err := decode[struct{ Cols, Rows int }](raw)
+	p, err := decode[struct {
+		Cols, Rows int
+		SSH        string // an ssh host to log in to, in place of a shell here
+	}](raw)
 	if err != nil {
 		return nil, err
+	}
+	name, args := defaultShell()
+	if p.SSH != "" {
+		if strings.HasPrefix(p.SSH, "-") {
+			return nil, fmt.Errorf("%q is not a host", p.SSH) // ssh would take it for an option
+		}
+		name, args = "ssh", []string{p.SSH}
 	}
 	pt, err := pty.New()
 	if err != nil {
@@ -127,10 +152,9 @@ func (ts *Terms) start(c *Conn, raw json.RawMessage) (*Term, error) {
 	if p.Cols > 0 && p.Rows > 0 {
 		pt.Resize(p.Cols, p.Rows)
 	}
-	name, args := defaultShell()
 	cmd := pt.Command(name, args...)
 	cmd.Dir = ts.root
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	cmd.Env = append(termEnviron(), "TERM=xterm-256color", "COLORTERM=truecolor")
 	if err := cmd.Start(); err != nil {
 		pt.Close()
 		return nil, err

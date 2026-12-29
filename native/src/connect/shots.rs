@@ -51,10 +51,29 @@ fn shots_connect() {
             v.folder.update(cx, |f, cx| f.focus(window, cx));
             v.suggesting = true;
             v.suggestions = (0..60).map(|i| format!("Project {i}")).collect();
+            v.suggest_at = Some(3);
             cx.notify();
         })
         .ok();
     });
     shots::save(&mut cx, w.into(), "connect-folders");
+    // a host that only gets a terminal, picked, and then the window it opens
+    cx.update(|cx| {
+        w.update(cx, |v, window, cx| {
+            use raylith_connect::ssh_config::{SshGroup, SshHost};
+            let host = |alias: &str, exempt| SshHost { alias: alias.into(), hostname: None, user: None, port: None, exempt };
+            v.groups = vec![SshGroup { name: "Network".into(), file: "network".into(), hosts: vec![host("firewall", true), host("switch", true), host("CEDAR", false)] }];
+            v.status = "".into();
+            v.pick(Mode::Ssh, "firewall", window, cx);
+        })
+        .ok();
+    });
+    shots::save(&mut cx, w.into(), "connect-ssh-only");
+    let rpc = crate::testkit::stand_in(|_, _| Ok(serde_json::json!({ "id": 1 })));
+    let target = raylith_connect::Target { url: String::new(), token: String::new(), root: String::new() };
+    let link = std::rc::Rc::new(super::Link(std::sync::Arc::new(raylith_connect::Session::default())));
+    let conn = super::Connected { rpc, target, link, server: "firewall".into(), open_file: None, tab: None, ssh_only: true };
+    let w = cx.open_window(gpui::size(gpui::px(1100.), gpui::px(700.)), |window, cx| gpui_kit::AppContext::new(cx, |cx| crate::ssh::SshView::new(conn, window, cx, Box::new(|_, _| {})))).expect("window");
+    shots::save(&mut cx, w.into(), "ssh-only");
     let _ = std::fs::remove_dir_all(crate::store::path().parent().expect("dir")); // the test's own store
 }

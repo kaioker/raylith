@@ -73,6 +73,8 @@ pub struct TerminalView {
     events: Listener,
     cols: usize,
     rows: usize,
+    /// the ssh host it's a login to, in place of a shell on the daemon's machine
+    ssh: Option<String>,
     /// what to type once the shell is up
     pending: Vec<String>,
     /// where the grid was painted (top-left) and one cell's size, for the mouse
@@ -129,6 +131,7 @@ impl TerminalView {
             events,
             cols: 80,
             rows: 24,
+            ssh: None,
             pending: Vec::new(),
             geometry: Rc::new(StdCell::new((Point::default(), size(px(8.), px(17.))))),
             sub: 0.,
@@ -138,6 +141,11 @@ impl TerminalView {
             focus: cx.focus_handle(),
             _tasks: vec![task],
         }
+    }
+
+    /// One that logs in to `host` with ssh.
+    pub fn ssh(rpc: Rpc, host: String, cx: &mut Context<Self>) -> Self {
+        Self { ssh: Some(host), ..Self::new(rpc, false, cx) }
     }
 
     fn on_event(&mut self, name: &str, data: &Value, cx: &mut Context<Self>) {
@@ -160,8 +168,12 @@ impl TerminalView {
                 self.busy = false;
                 self.title = None;
                 let taken = data["taken"].as_bool() == Some(true);
-                let what = if taken { "another window has this terminal now" } else { "shell exited" };
-                self.feed(format!("\r\n\x1b[2m[{what}, press any key for a new one]\x1b[0m\r\n").as_bytes(), cx);
+                let what = match self.ssh {
+                    Some(_) => "disconnected, press any key to log in again",
+                    None if taken => "another window has this terminal now, press any key for a new one",
+                    None => "shell exited, press any key for a new one",
+                };
+                self.feed(format!("\r\n\x1b[2m[{what}]\x1b[0m\r\n").as_bytes(), cx);
                 if !taken {
                     cx.emit(Exited);
                 }
@@ -341,8 +353,9 @@ impl TerminalView {
         }
         let rpc = self.rpc.clone();
         let (cols, rows) = (self.cols, self.rows);
+        let ssh = self.ssh.clone().unwrap_or_default();
         let task = cx.spawn(async move |this, cx| {
-            let res = rpc.call("term.open", json!({ "cols": cols, "rows": rows })).await;
+            let res = rpc.call("term.open", json!({ "cols": cols, "rows": rows, "ssh": ssh })).await;
             let _ = this.update(cx, |this, cx| {
                 match res {
                     Ok(v) => {

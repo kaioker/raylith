@@ -245,7 +245,7 @@ fn pretty_language(lang: &str) -> &'static str {
 
 impl Workspace {
     pub fn new(conn: Connected, window: &mut Window, cx: &mut Context<Self>, on_disconnect: OnDisconnect) -> Self {
-        let Connected { rpc, target, link, server, open_file, tab } = conn;
+        let Connected { rpc, target, link, server, open_file, tab, .. } = conn;
         let tree = cx.new(|cx| {
             let mut t = FileTree::new(rpc.clone(), target.root.clone(), cx);
             t.local = server.is_empty();
@@ -1182,8 +1182,7 @@ impl Workspace {
             format!("Ln {}, Col {}", p.line + 1, p.character + 1)
         });
         let host = self.place();
-        let (server, name) = (self.server.clone(), host.clone());
-        let label = if self.lost { format!("{host} (disconnected)") } else { host };
+        let label = if self.lost { format!("{host} (disconnected)") } else { host.clone() };
         let conn_tip = if self.lost { "Connection lost. Click to change this server's color." } else { "Connected. Click to change this server's color." };
         h_flex()
             .debug_selector(|| "footer".into())
@@ -1193,26 +1192,7 @@ impl Workspace {
             .bg(hex(theme::FOOTER))
             .text_xs()
             .text_color(hex(theme::CARD))
-            .child({
-                // the server this window is on: its color fills the footer's corner, top to bottom
-                // (the menu's wrapper keeps the button its own height, so the color is on a block
-                // behind it), and clicking it picks another
-                let fill = crate::servers::color(&self.server, cx);
-                let mut darker = hex(fill);
-                darker.l *= 0.85;
-                let clear = gpui_kit::component::button::ButtonCustomVariant::new(cx).color(gpui_kit::transparent_black()).foreground(hex(theme::WHITE)).hover(gpui_kit::transparent_black()).active(gpui_kit::transparent_black());
-                let button = Button::new("sb-conn") // design: the footer's corner, filled to its edges
-                    .custom(clear)
-                    .debug_selector(|| "sb-conn".into())
-                    .rounded_none()
-                    .pl(px(12.))
-                    .pr(px(10.))
-                    .text_xs()
-                    .tooltip(conn_tip)
-                    .child(label)
-                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| crate::servers::color_menu(server.clone(), name.clone(), menu, cx));
-                h_flex().id("sb-conn-fill").flex_none().h_full().mr_1().items_center().bg(hex(fill)).hover(move |s| s.bg(darker)).child(button)
-            })
+            .child(server_corner(self.server.clone(), host, label, conn_tip, cx))
             .when(!self.info.os.is_empty(), |d| d.child(div().debug_selector(|| "sb-os".into()).flex_none().px_1p5().text_color(hex(theme::PAGE)).child(self.info.os.clone())))
             .children(self.sb_git(cx))
             .when(!self.message.is_empty(), |d| d.child(div().px_1p5().text_color(hex(theme::DANGER_SOFT)).truncate().child(theme::copyable("message", self.message.clone()))))
@@ -1441,6 +1421,27 @@ const TAB_BAR_H: f32 = 36.;
 /// The tab's name: the file's, or "Untitled-1" for a new document.
 fn tab_name(t: &Tab) -> String {
     t.untitled.clone().unwrap_or_else(|| t.path.rsplit('/').next().unwrap_or(&t.path).to_string())
+}
+
+/// The server a window is on, in the footer's corner: its color fills the corner, top to
+/// bottom (the menu's wrapper keeps the button its own height, so the color is on a block
+/// behind it), and clicking it picks another. `place` is what the menu calls it.
+pub(crate) fn server_corner(server: String, place: String, label: String, tip: &'static str, cx: &App) -> impl IntoElement + use<> {
+    let fill = crate::servers::color(&server, cx);
+    let mut darker = hex(fill);
+    darker.l *= 0.85;
+    let clear = gpui_kit::component::button::ButtonCustomVariant::new(cx).color(gpui_kit::transparent_black()).foreground(hex(theme::WHITE)).hover(gpui_kit::transparent_black()).active(gpui_kit::transparent_black());
+    let button = Button::new("sb-conn") // design: the footer's corner, filled to its edges
+        .custom(clear)
+        .debug_selector(|| "sb-conn".into())
+        .rounded_none()
+        .pl(px(12.))
+        .pr(px(10.))
+        .text_xs()
+        .tooltip(tip)
+        .child(label)
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| crate::servers::color_menu(server.clone(), place.clone(), menu, cx));
+    h_flex().id("sb-conn-fill").flex_none().h_full().mr_1().items_center().bg(hex(fill)).hover(move |s| s.bg(darker)).child(button)
 }
 
 /// An icon button for the dark top bar: light icon, faint hover, a tooltip.

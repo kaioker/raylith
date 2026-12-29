@@ -25,6 +25,7 @@ mod servers;
 mod settings;
 mod shell;
 mod signin;
+mod ssh;
 mod store;
 mod terminal;
 #[cfg(test)]
@@ -56,6 +57,7 @@ pub struct Shell {
 enum Screen {
     Connect(Entity<connect::ConnectView>),
     Workspace(Entity<workspace::Workspace>),
+    Ssh(Entity<ssh::SshView>),
 }
 
 impl Shell {
@@ -67,9 +69,10 @@ impl Shell {
 
     fn with(screen: Screen, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let lost = cx.on_focus_lost(window, |this, window, cx| {
-            // a workspace looks after its own
-            if matches!(this.screen, Screen::Connect(_)) {
-                this.focus.focus(window, cx);
+            match &this.screen {
+                Screen::Connect(_) => this.focus.focus(window, cx),
+                Screen::Ssh(v) => v.clone().update(cx, |v, cx| v.focus(window, cx)),
+                Screen::Workspace(_) => {} // it looks after its own
             }
         });
         Self { screen, wheel: wheel::Wheel::default(), focus: cx.focus_handle(), _subs: [lost, places::track(window, cx)] }
@@ -96,37 +99,42 @@ impl Shell {
     }
 
     fn open_workspace(&mut self, conn: connect::Connected, window: &mut Window, cx: &mut Context<Self>) {
-        self.screen = Screen::Workspace(Self::workspace(conn, window, cx));
+        self.screen = if conn.ssh_only {
+            let leave = Self::leaver(cx);
+            Screen::Ssh(cx.new(|cx| ssh::SshView::new(conn, window, cx, leave)))
+        } else {
+            Screen::Workspace(Self::workspace(conn, window, cx))
+        };
         cx.notify();
     }
 
-    fn workspace(conn: connect::Connected, window: &mut Window, cx: &mut Context<Self>) -> Entity<workspace::Workspace> {
+    /// Back to the hosts and folders.
+    fn leaver(cx: &mut Context<Self>) -> Box<dyn Fn(&mut Window, &mut App)> {
         let shell = cx.entity().downgrade();
-        cx.new(|cx| {
-            workspace::Workspace::new(
-                conn,
-                window,
-                cx,
-                Box::new(move |window, cx| {
-                    let _ = shell.update(cx, |shell, cx| {
-                        shell.screen = Screen::Connect(Shell::connect_view(None, window, cx));
-                        cx.notify();
-                    });
-                }),
-            )
+        Box::new(move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.screen = Screen::Connect(Shell::connect_view(None, window, cx));
+                cx.notify();
+            });
         })
+    }
+
+    fn workspace(conn: connect::Connected, window: &mut Window, cx: &mut Context<Self>) -> Entity<workspace::Workspace> {
+        let leave = Self::leaver(cx);
+        cx.new(|cx| workspace::Workspace::new(conn, window, cx, leave))
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if matches!(self.screen, Screen::Connect(_)) {
+        if !matches!(self.screen, Screen::Workspace(_)) {
             menus::show(None, window, cx);
         }
         let root = menus::window_commands(div()).track_focus(&self.focus).size_full().child(wheel::layer(&self.wheel));
         let (id, screen) = match &self.screen {
             Screen::Connect(v) => ("connect-screen", v.clone().into_any_element()),
             Screen::Workspace(v) => ("workspace-screen", v.clone().into_any_element()),
+            Screen::Ssh(v) => ("ssh-screen", v.clone().into_any_element()),
         };
         root.bg(theme::hex(theme::PAGE)).child(motion::fade(div().size_full().child(screen), id))
     }

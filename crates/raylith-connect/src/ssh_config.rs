@@ -1,7 +1,8 @@
 //! Lists the hosts in ~/.ssh/config for the Connect screen, like VS Code's
 //! Remote-SSH, except that every file pulled in with `Include` becomes its own
 //! group. A group is named after its file (`config.d/work` -> "work"), or by a
-//! `# Group: Name` comment placed before the file's first directive.
+//! `# Group: Name` comment placed before the file's first directive. A
+//! `# raylith-exempt` comment in a Host block marks a host that can't have raylithd.
 //!
 //! Follows ssh's rules where they matter for a host list: `~` expansion,
 //! relative Include paths resolve against ~/.ssh, glob patterns (sorted),
@@ -21,6 +22,8 @@ pub struct SshHost {
     pub hostname: Option<String>,
     pub user: Option<String>,
     pub port: Option<String>,
+    /// marked `# raylith-exempt`: it can't have raylithd, so it only gets a terminal
+    pub exempt: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -47,6 +50,17 @@ pub fn load() -> Vec<SshGroup> {
     p.groups
 }
 
+/// Whether `host` (an alias, maybe with `user@`) is marked `# raylith-exempt`.
+pub fn exempt(groups: &[SshGroup], host: &str) -> bool {
+    let alias = host.rsplit('@').next().unwrap_or(host);
+    groups.iter().flat_map(|g| &g.hosts).any(|h| h.exempt && h.alias == alias)
+}
+
+/// `# raylith-exempt`, whatever is said after it.
+fn is_exempt_mark(line: &str) -> bool {
+    line.strip_prefix('#').and_then(|c| c.split_whitespace().next()).is_some_and(|w| w.trim_end_matches(':').eq_ignore_ascii_case("raylith-exempt"))
+}
+
 struct Parser {
     home: PathBuf,
     ssh_dir: PathBuf,
@@ -68,8 +82,19 @@ impl Parser {
 
         let mut current: Vec<usize> = vec![]; // indexes into this group's hosts for the open Host block
         let mut seen_directive = false;
-        for raw in text.lines() {
+        let mut above = false; // a mark right above a Host line is about that one
+        let lines: Vec<&str> = text.lines().collect();
+        for (n, raw) in lines.iter().enumerate() {
             let line = raw.trim();
+            if is_exempt_mark(line) {
+                let next = lines[n + 1..].iter().map(|l| l.trim()).find(|l| !l.starts_with('#')).unwrap_or_default();
+                if !raw.starts_with(char::is_whitespace) && split_directive(next).0.eq_ignore_ascii_case("host") {
+                    above = true;
+                } else {
+                    current.iter().for_each(|&i| self.groups[gi].hosts[i].exempt = true);
+                }
+                continue;
+            }
             if line.is_empty() {
                 continue;
             }
@@ -90,12 +115,13 @@ impl Parser {
             match key.to_ascii_lowercase().as_str() {
                 "host" => {
                     current.clear();
+                    let exempt = std::mem::take(&mut above);
                     for pat in tokens(value) {
                         if pat.starts_with('!') || pat.contains('*') || pat.contains('?') || !self.aliases.insert(pat.clone()) {
                             continue;
                         }
                         current.push(self.groups[gi].hosts.len());
-                        self.groups[gi].hosts.push(SshHost { alias: pat, hostname: None, user: None, port: None });
+                        self.groups[gi].hosts.push(SshHost { alias: pat, hostname: None, user: None, port: None, exempt });
                     }
                 }
                 "match" => current.clear(),
@@ -258,6 +284,20 @@ mod tests {
         assert!(wildcard("*.conf", "work.conf"));
         assert!(wildcard("h?st*", "host1"));
         assert!(!wildcard("*.conf", "work.txt"));
+    }
+
+    #[test]
+    fn exempt_hosts() {
+        let dir = std::env::temp_dir().join(format!("raylith-ssh-exempt-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let config = "Host fw switch\n  HostName 10.0.0.1\n  # Raylith-Exempt: no shell\n  User admin\n\nHost plain\n  User me\n# raylith-exempt\nHost above\n  User me\nHost last\n  User me\n  # raylith-exempt\nHost after\n  # raylith-exempted\nHost flat\nUser me\n# raylith-exempt\n\nHost end\n";
+        fs::write(dir.join("config"), config).unwrap();
+        let mut p = Parser { home: dir.clone(), ssh_dir: dir.clone(), groups: vec![], files: HashSet::new(), aliases: HashSet::new() };
+        p.file(&dir.join("config"), 0);
+        let marked: Vec<&str> = p.groups[0].hosts.iter().filter(|h| h.exempt).map(|h| h.alias.as_str()).collect();
+        assert_eq!(marked, ["fw", "switch", "above", "last", "flat"]);
+        assert!(exempt(&p.groups, "admin@fw") && !exempt(&p.groups, "plain") && !exempt(&p.groups, "typed"));
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

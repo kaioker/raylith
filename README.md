@@ -35,8 +35,19 @@ Raylith Editor (Rust + GPUI)
 The hosts screen fills the window: hosts on the left, the form on the right. It lists your `~/.ssh/config` hosts, one group per `Include`d file (name a group with a `# Group: Name` line at the top of its file; the gear beside a group opens that file, and the caret folds the group). Each host shows as a large **NAME**, with a dot in its color once you've connected, under a dark group bar that folds away; hover it for its `user@hostname`. The filter on the top line finds hosts and folders. Folders you've opened are listed with their host in smaller type, by name (hover one for its path; two of the same name also show the folder they're in), beside its name in as many columns as the window has room for (under it in a narrow window), so a server with dozens stays short. Right-click a folder for **Connect**, **Open in New Window**, **Copy Path** and **Remove from List** (which leaves the folder itself alone). Rename a host in your ssh config and its folders, color and settings go along, as long as its address stays the same. A host you typed by hand (`root@10.0.0.5`) is under **Other hosts** until your config has one with that address and user; its folders then move there. If a rename changed the address too, they're under the old name in **Other hosts**: right-click it and pick its new name under **This Host Is Now**. What the form holds is highlighted and scrolled into view: the folder if it's one in the list, else its host, whether it was filled in from last time or you typed it.
 
 - Click a host to fill in the form with its home folder (`~`), or one of its folders for that folder; double-click to connect, Cmd-click (Ctrl-click) to open it in a new window.
-- The project folder autocompletes folders on the host as you type.
+- The project folder lists folders on the host as you type. Click one, or ↑ ↓ and Enter, to pick it; Tab takes the first (or the one the arrows are on) and lists what's inside; Escape closes the list. Enter with nothing picked closes it too, and the next Enter connects.
 - When ssh asks for something (a security-key touch or PIN, a passphrase, a password, a new host key) Raylith shows the prompt in its window. **Close** (on the prompt, or beside the spinning Connect when nothing is being asked) stops the connect: the prompt is cancelled and the attempt's ssh is killed, and if it still hasn't stopped two seconds later the form lets it go and is ready again. A key-touch notice never holds ssh up: it stays in the window until that ssh is done with the key (a minute at most), and its Close stops that ssh.
+
+**Hosts that can't have raylithd** (a firewall, a switch, a locked-down box): put a `# raylith-exempt` comment in the host's block in your ssh config. ssh ignores comments, so nothing else changes.
+
+```
+Host firewall
+    HostName 10.0.0.1
+    User admin
+    # raylith-exempt
+```
+
+Raylith lists it as **ssh only**, asks for no folder and installs nothing on it. Connecting opens a window with just a terminal, logged in with your own `ssh`, which asks for keys and passwords right there. When the login ends, any key starts it again.
 
 On connect, Raylith installs raylithd in the project (`/srv/site` → `/srv/site/.raylith/raylithd`), uploading its own build unless the one there has the same SHA-256, which is checked again right before it starts: a program somebody swapped in is replaced, never run. (`.raylith/version` is only there to read.) `.raylith` is private to your account. Hosts can be Linux, macOS or FreeBSD, amd64 or arm64; you need write access to the folder.
 
