@@ -19,6 +19,8 @@ pub(super) struct Layout {
     active: Option<usize>,
     terminal: bool,
     changes: bool,
+    /// the explorer put away
+    side_hidden: bool,
     /// the tree's open folders, from the project's top
     folders: Vec<String>,
 }
@@ -53,7 +55,7 @@ impl Workspace {
         }
         let mut folders = self.tree.read(cx).open_folders();
         folders.sort();
-        Layout { tabs, active, terminal: self.terminal_open, changes: self.show_changes, folders }
+        Layout { tabs, active, terminal: self.terminal_open, changes: self.show_changes, side_hidden: !self.side_open, folders }
     }
 
     /// Asks the daemon what this project's window had open, opens it, then keeps
@@ -152,6 +154,7 @@ async fn restore_layout(this: &WeakEntity<Workspace>, rpc: &Rpc, l: Layout, cx: 
         }
         this.terminal_open = l.terminal;
         this.show_side(l.changes, cx);
+        this.side_open = !l.side_hidden;
         let mut folders = l.folders.clone();
         folders.sort_by_key(|f| f.matches('/').count());
         this.tree.update(cx, |t, cx| {

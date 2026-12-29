@@ -73,7 +73,22 @@ struct Editing {
 }
 
 /// What showing a file in the system's file manager is called there.
-const REVEAL: &str = if cfg!(target_os = "macos") {
+/// What the menu bar asks of the explorer.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Do {
+    NewFile,
+    NewFolder,
+    Open,
+    Inspect,
+    Rename,
+    Duplicate,
+    Trash,
+    CopyPaths,
+    CopyRelativePaths,
+    Reveal,
+}
+
+pub const REVEAL: &str = if cfg!(target_os = "macos") {
     "Show in Finder"
 } else if cfg!(windows) {
     "Show in File Explorer"
@@ -265,6 +280,12 @@ impl FileTree {
         self.order().into_iter().filter(|(p, _)| self.selected.contains(p)).map(|(p, _)| p).collect()
     }
 
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selected = self.order().into_iter().map(|(p, _)| p).collect();
+        cx.emit(TreeEvent::Selection);
+        cx.notify();
+    }
+
     fn select_only(&mut self, path: &str, cx: &mut Context<Self>) {
         self.selected = HashSet::from([path.to_string()]);
         self.anchor = Some(path.to_string());
@@ -417,6 +438,42 @@ impl FileTree {
         if !paths.is_empty() {
             self.confirm_trash(paths, window, cx);
         }
+    }
+
+    // ---- the menu bar --------------------------------------------------------
+
+    /// Where something new goes: the folder selected, or the selected file's.
+    fn new_in(&self) -> String {
+        match self.order().into_iter().find(|(p, _)| self.selected.contains(p)) {
+            Some((p, true)) => p,
+            Some((p, false)) => parent_of(&p),
+            None => String::new(),
+        }
+    }
+
+    /// What the right-click menu does, for what's selected.
+    pub(crate) fn run(&mut self, what: Do, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        let root = self.root.trim_end_matches('/').to_string();
+        let full = |p: &String| format!("{root}/{p}");
+        let first = paths.first().cloned();
+        match (what, first) {
+            (Do::NewFile | Do::NewFolder, _) => self.create(self.new_in(), what == Do::NewFolder, window, cx),
+            (_, None) => {} // the rest are about a selection
+            (Do::Open, _) => self.open_selected(&OpenSelected, window, cx),
+            (Do::Inspect, Some(p)) => cx.emit(TreeEvent::Inspect(p)),
+            (Do::Rename, Some(p)) => self.rename(p, window, cx),
+            (Do::Duplicate, _) => self.duplicate(paths, cx),
+            (Do::Trash, _) => self.confirm_trash(paths, window, cx),
+            (Do::CopyPaths, _) => cx.write_to_clipboard(ClipboardItem::new_string(paths.iter().map(full).collect::<Vec<_>>().join("\n"))),
+            (Do::CopyRelativePaths, _) => cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n"))),
+            (Do::Reveal, Some(p)) => cx.reveal_path(std::path::Path::new(&full(&p))),
+        }
+    }
+
+    /// Files from this computer, as if dropped on the selected folder.
+    pub(crate) fn upload(&mut self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_files(self.new_in(), paths, window, cx);
     }
 
     // ---- the right-click menu -----------------------------------------------
@@ -820,11 +877,8 @@ impl FileTree {
                 cx.emit(TreeEvent::Selection);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
-                this.selected = this.order().into_iter().map(|(p, _)| p).collect();
-                cx.emit(TreeEvent::Selection);
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &gpui_kit::component::input::SelectAll, _, cx| this.select_all(cx))) // the Edit menu's
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.step(false, false, cx)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(true, false, cx)))
             .on_action(cx.listener(|this, _: &ExtendPrev, _, cx| this.step(false, true, cx)))

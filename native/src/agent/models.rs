@@ -13,7 +13,7 @@ use serde_json::json;
 pub(super) struct Section {
     pub(super) agent: &'static str,
     pub(super) name: &'static str,
-    models: Vec<(String, String)>,
+    pub(super) models: Vec<(String, String)>,
 }
 
 impl AgentPane {

@@ -14,7 +14,8 @@ use alacritty_terminal::term::{Config, Term, TermMode, test::TermSize};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, input};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::json;
 use std::cell::Cell as StdCell;
@@ -300,13 +301,13 @@ impl TerminalView {
         Bounds::new(point(origin.x + cell.width * p.column.0 as f32, origin.y + px(self.sub) + cell.height * line), cell)
     }
 
-    fn copy(&mut self, _: &TermCopy, _: &mut Window, cx: &mut Context<Self>) {
+    fn copy(&mut self, cx: &mut Context<Self>) {
         if let Some(s) = self.term.selection_to_string() {
             cx.write_to_clipboard(ClipboardItem::new_string(s));
         }
     }
 
-    fn paste(&mut self, _: &TermPaste, _: &mut Window, cx: &mut Context<Self>) {
+    fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         let out = if self.term.mode().contains(TermMode::BRACKETED_PASTE) { format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")) } else { text };
@@ -314,7 +315,7 @@ impl TerminalView {
         self.send(out.as_bytes());
     }
 
-    fn clear(&mut self, _: &TermClear, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn wipe(&mut self, cx: &mut Context<Self>) {
         // like Terminal.app's Cmd+K: scrollback goes, and the shell redraws its prompt
         self.term.grid_mut().clear_history();
         self.sub = 0.;
@@ -750,9 +751,12 @@ impl Render for TerminalView {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
-            .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::clear))
+            .on_action(cx.listener(|this, _: &TermCopy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &TermPaste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &TermClear, _, cx| this.wipe(cx)))
+            // the Edit menu's
+            .when(self.has_selection(), |d| d.on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx))))
+            .on_action(cx.listener(|this, _: &input::Paste, _, cx| this.paste(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))

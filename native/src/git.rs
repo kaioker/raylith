@@ -24,6 +24,16 @@ const INK: u32 = theme::CARD;
 /// On a card only: on the sidebar's own grey anything dimmer than INK is too faint to read.
 const INK_DIM: u32 = theme::PAGE;
 
+/// What can be done with the project's git now.
+#[derive(Default)]
+pub(crate) struct Can {
+    pub commit: bool,
+    pub push: bool,
+    pub publish: bool,
+    /// it has a remote to open
+    pub open: bool,
+}
+
 #[derive(Deserialize, Clone)]
 pub struct Change {
     pub path: String,
@@ -539,6 +549,42 @@ impl GitPanel {
             Some(Ok(s)) => s.changes.len(),
             _ => 0,
         }
+    }
+
+    /// What there is to do, for the menus.
+    pub(crate) fn can(&self) -> Can {
+        let Some(Ok(s)) = &self.status else { return Can::default() };
+        Can { commit: s.repo && !s.changes.is_empty(), push: s.repo && s.remote && s.ahead > 0, publish: !s.remote, open: s.repo && s.remote }
+    }
+
+    pub(crate) fn changed(&self, path: &str) -> bool {
+        self.changes().iter().any(|c| c.path == path)
+    }
+
+    /// ↺ for the file at `path`.
+    pub(crate) fn discard(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = self.changes().iter().find(|c| c.path == path).cloned() {
+            self.revert(c, window, cx);
+        }
+    }
+
+    /// The repository's page in the browser, asking the host where that is.
+    pub(crate) fn open_page(&mut self, cx: &mut Context<Self>) {
+        let rpc = self.rpc.clone();
+        self.spawn(
+            async move |this, cx| {
+                let res = rpc.get::<GhState>("git.github", json!({})).await;
+                let _ = this.update(cx, |this, cx| {
+                    match res {
+                        Ok(s) if s.url.starts_with("https://") => cx.open_url(&s.url),
+                        Ok(_) => this.commit_note = Some("This project's remote has no web page.".into()),
+                        Err(e) => this.commit_note = Some(e),
+                    }
+                    cx.notify();
+                });
+            },
+            cx,
+        );
     }
 
     /// Everything: the changed files, the graph, GitHub.
@@ -1163,7 +1209,7 @@ impl GitPanel {
     }
 
     /// Pushes the commits not on the remote yet.
-    fn push(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn push(&mut self, cx: &mut Context<Self>) {
         self.commit_note = Some("Pushing…".into());
         cx.notify();
         let rpc = self.rpc.clone();

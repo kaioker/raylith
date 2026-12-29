@@ -70,6 +70,8 @@ type OnConnected = Box<dyn Fn(Connected, &mut Window, &mut App)>;
 
 pub struct ConnectView {
     store: Store,
+    /// the menus in the top bar, where the system has no menu bar
+    menus: Option<Entity<crate::menus::Strip>>,
     groups: Vec<ssh_config::SshGroup>,
     local_id: String,
     mode: Mode,
@@ -133,6 +135,7 @@ impl ConnectView {
         let subs = Self::watch_inputs(&host, &folder, &filter, window, cx);
         let mut this = Self {
             store,
+            menus: crate::menus::Strip::new(cx),
             groups: Vec::new(),
             local_id: String::new(),
             mode,
@@ -409,6 +412,7 @@ impl ConnectView {
         let server = if mode == Mode::Ssh { host } else { String::new() };
         if remember {
             self.store.remember(Recent { mode, host: server.clone(), root: target.root.clone(), at: store::now_ms() });
+            crate::menus::show_recent(&self.store, cx);
             self.store.save();
         }
         if let Some(done) = self.on_connected.take() {
@@ -715,6 +719,7 @@ fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.store.forget(&forget.mode, &forget.host, &forget.root);
+                    crate::menus::show_recent(&this.store, cx);
                     this.store.save();
                     cx.notify();
                 })),
@@ -797,7 +802,7 @@ impl Render for ConnectView {
         v_flex()
             .size_full()
             .bg(hex(theme::PAGE))
-            .child(connect_top_bar())
+            .child(connect_top_bar(self.menus.clone()))
             .child(div().flex_1().flex().items_center().justify_center().child(card))
     }
 }
@@ -850,7 +855,7 @@ impl ConnectView {
     }
 }
 
-fn connect_top_bar() -> impl IntoElement {
+fn connect_top_bar(menus: Option<Entity<crate::menus::Strip>>) -> impl IntoElement {
     let keys = if cfg!(target_os = "macos") { "New window (⌘⇧N)" } else { "New window (Ctrl+Shift+N)" };
     theme::top_bar().child(
         h_flex()
@@ -859,6 +864,7 @@ fn connect_top_bar() -> impl IntoElement {
             .pr(px(14.))
             .text_color(hex(theme::CARD))
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor"))
+            .children(menus)
             .child(div().flex_1())
             .child(crate::workspace::bar_button("new-window", IconName::Plus, keys).on_click(|_, _, cx| crate::open_raylith_window(cx))),
     )

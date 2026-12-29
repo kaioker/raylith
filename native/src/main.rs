@@ -12,6 +12,7 @@ mod files;
 mod git;
 mod icons;
 mod inspect;
+mod menus;
 mod motion;
 mod popup;
 mod preview;
@@ -40,12 +41,13 @@ pub const VERSION: &str = match option_env!("RAYLITH_VERSION") {
     None => "dev",
 };
 
-actions!(raylith, [NewWindow, Quit]);
-
 /// One per window: the connect screen until a folder is open, then the workspace.
 pub struct Shell {
     screen: Screen,
     wheel: wheel::Wheel,
+    /// has the keyboard when nothing on the connect screen does, so the menus still work
+    focus: FocusHandle,
+    _focus_lost: Subscription,
 }
 
 enum Screen {
@@ -55,12 +57,24 @@ enum Screen {
 
 impl Shell {
     fn new(start: Option<connect::Start>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { screen: Screen::Connect(Self::connect_view(start, window, cx)), wheel: wheel::Wheel::default() }
+        let this = Self::with(Screen::Connect(Self::connect_view(start, window, cx)), window, cx);
+        this.focus.focus(window, cx);
+        this
+    }
+
+    fn with(screen: Screen, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let lost = cx.on_focus_lost(window, |this, window, cx| {
+            // a workspace looks after its own
+            if matches!(this.screen, Screen::Connect(_)) {
+                this.focus.focus(window, cx);
+            }
+        });
+        Self { screen, wheel: wheel::Wheel::default(), focus: cx.focus_handle(), _focus_lost: lost }
     }
 
     /// A window that starts connected: a tab pulled out of another.
     fn connected(conn: connect::Connected, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { screen: Screen::Workspace(Self::workspace(conn, window, cx)), wheel: wheel::Wheel::default() }
+        Self::with(Screen::Workspace(Self::workspace(conn, window, cx)), window, cx)
     }
 
     fn connect_view(start: Option<connect::Start>, window: &mut Window, cx: &mut Context<Self>) -> Entity<connect::ConnectView> {
@@ -102,8 +116,11 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let root = div().size_full().child(wheel::layer(&self.wheel));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.screen, Screen::Connect(_)) {
+            menus::show(None, window, cx);
+        }
+        let root = menus::window_commands(div()).track_focus(&self.focus).size_full().child(wheel::layer(&self.wheel));
         let (id, screen) = match &self.screen {
             Screen::Connect(v) => ("connect-screen", v.clone().into_any_element()),
             Screen::Workspace(v) => ("workspace-screen", v.clone().into_any_element()),
@@ -217,12 +234,7 @@ fn main() {
         cx.set_global(Prompts::default());
         Prompts::follow(rx, cx);
 
-        cx.bind_keys([
-            KeyBinding::new(key("cmd-shift-n", "ctrl-shift-n"), NewWindow, None),
-            KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
-        ]);
-        cx.on_action(|_: &NewWindow, cx| open_raylith_window(cx));
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        menus::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

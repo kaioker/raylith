@@ -949,3 +949,156 @@ fn a_working_agent_says_so_over_the_message_box() {
     agent.update(cx, |a, cx| a.pretend_turn(State::Idle, cx));
     assert!(bar(cx).is_none(), "it's done, and the bar still says otherwise");
 }
+
+/// Every item in `items` and its submenus: its name, its action.
+fn flat(items: Vec<gpui::MenuItem>, into: &mut Vec<(String, Box<dyn gpui::Action>)>) {
+    for it in items {
+        match it {
+            gpui::MenuItem::Action { name, action, .. } => into.push((name.to_string(), action)),
+            gpui::MenuItem::Submenu(m) => flat(m.items, into),
+            _ => {}
+        }
+    }
+}
+
+/// The names of the menu bar's items that nothing hears now.
+fn greyed(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.run_until_parked();
+    let here = ws.read_with(cx, |w, cx| w.here(cx));
+    let mut all = Vec::new();
+    for m in crate::menus::bar(Some(&here), &[]) {
+        flat(m.items, &mut all);
+    }
+    assert!(all.len() > 90, "only {} items", all.len());
+    cx.update(|window, cx| all.iter().filter(|(_, a)| !window.is_action_available(a.as_ref(), cx)).map(|(n, _)| n.clone()).collect())
+}
+
+/// What belongs to the window rather than the workspace (Shell): these tests have none.
+const WINDOWS: [&str; 3] = ["About Raylith Editor", "Minimize", "Zoom"];
+
+#[test]
+#[ignore]
+fn every_menu_item_can_be_done() {
+    use crate::agent::State;
+    let (_d, ws, cx) = open("ui-menus");
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.changes == 2)));
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, cx| w.terminal.read(cx).running())));
+    // with only a new conversation, what needs a file, a selection or a turn is greyed
+    let off = greyed(&ws, cx);
+    for name in ["Save", "Stop", "Rename…", "Copy File Path", "Compare File with Last Commit", "Close Tab", "Next Tab", "Editor"] {
+        assert!(off.iter().any(|n| n == name), "{name} is offered with nothing to do it to");
+    }
+    // a changed file in front, edited and selected in the explorer, beside a working agent
+    let i = open_file(&ws, cx, "README.md");
+    let (agent, editor) = ws.read_with(cx, |w, _| (w.agent.pane.clone(), w.tabs[i].editor.clone()));
+    agent.update(cx, |a, cx| {
+        a.pretend_agents(true, true, cx);
+        a.pretend_usage(cx);
+        a.pretend_turn(State::Waiting, cx);
+    });
+    editor.update_in(cx, |e, window, cx| e.replace_all("edited\n", window, cx));
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, cx| w.tabs[i].dirty && w.tree.read(cx).selection() == ["README.md"])), "not edited and selected");
+    // (the test repository has no remote to push to or open)
+    let mut left = greyed(&ws, cx);
+    left.retain(|n| !WINDOWS.contains(&n.as_str()));
+    assert_eq!(left, ["Push", "Open Repository in Browser"]);
+}
+
+#[test]
+#[ignore]
+fn the_menus_do_what_they_say() {
+    use crate::menus::{self, GoTab, SetColor, SetMode};
+    let (d, ws, cx) = open("ui-menu-do");
+    let i = open_file(&ws, cx, "a.txt");
+    let clip = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+    cx.dispatch_action(menus::CopyRelativeFilePath);
+    assert_eq!(clip(cx), "a.txt");
+    cx.dispatch_action(menus::CopyFilePath);
+    let full = clip(cx);
+    assert!(full.ends_with("/a.txt") && std::path::Path::new(&full).exists(), "{full}");
+    // the explorer goes and comes back, and Files or Changes brings it
+    let shown = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| (w.side_open, w.here(cx).explorer));
+    cx.dispatch_action(menus::ToggleExplorer);
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (false, false));
+    cx.dispatch_action(menus::ShowChanges);
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (true, true));
+    assert!(ws.read_with(cx, |w, _| w.show_changes));
+    // tabs by number
+    cx.simulate_keystrokes("cmd-1");
+    assert!(claude_shown(&ws, cx), "⌘1 is the first tab");
+    cx.dispatch_action(GoTab { place: i });
+    assert_eq!(ws.read_with(cx, |w, _| w.active), Some(i));
+    // ticks follow what's picked
+    cx.dispatch_action(SetColor { name: "Pink" });
+    cx.dispatch_action(SetMode { mode: "plan".into() });
+    cx.run_until_parked();
+    let here = ws.read_with(cx, |w, cx| w.here(cx));
+    assert_eq!((here.color, here.agent.mode.as_str(), here.front), ("Pink", "plan", Some(i)));
+    // Save All writes every edited file, and asks a new one's name
+    let editor = ws.read_with(cx, |w, _| w.tabs[i].editor.clone());
+    editor.update_in(cx, |e, window, cx| e.replace_all("saved by the menu\n", window, cx));
+    cx.simulate_keystrokes("cmd-n");
+    let new = ws.read_with(cx, |w, _| w.tabs.len() - 1);
+    let editor = ws.read_with(cx, |w, _| w.tabs[new].editor.clone());
+    editor.update_in(cx, |e, window, cx| e.replace_all("new\n", window, cx));
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.tabs[i].dirty && w.tabs[new].dirty)));
+    cx.dispatch_action(menus::SaveAll);
+    let file = d.repo().expect("local").join("a.txt");
+    assert!(settle(cx, |_| std::fs::read_to_string(&file).is_ok_and(|t| t == "saved by the menu\n")), "not saved");
+    assert!(ws.read_with(cx, |w, _| w.tabs[new].naming.is_some()), "the new document isn't asked for a name");
+}
+
+#[test]
+#[ignore]
+fn no_two_menu_items_share_a_shortcut() {
+    let (_d, ws, cx) = open("ui-menu-keys");
+    let here = ws.read_with(cx, |w, cx| w.here(cx));
+    let mut all = Vec::new();
+    for m in crate::menus::bar(Some(&here), &[]) {
+        flat(m.items, &mut all);
+    }
+    let mut keys: Vec<(String, Box<dyn gpui::Action>)> = Vec::new();
+    for (_, a) in all {
+        let bound = cx.update(|_, cx| cx.key_bindings().borrow().bindings_for_action(a.as_ref()).next().map(|b| b.keystrokes().iter().map(|k| format!("{k:?}")).collect::<String>()));
+        let Some(k) = bound else { continue };
+        if let Some((_, other)) = keys.iter().find(|(have, other)| *have == k && !other.partial_eq(a.as_ref())) {
+            panic!("{k} is both {} and {}", other.name(), a.name());
+        }
+        keys.push((k, a));
+    }
+    assert!(keys.len() > 30, "only {} shortcuts", keys.len());
+}
+
+/// The menus as Linux and Windows have them, in the top bar.
+#[test]
+#[ignore]
+fn the_top_bars_menus_open_grey_and_act() {
+    let (_d, ws, cx) = open("ui-strip");
+    ws.update(cx, |w, cx| {
+        w.menus = Some(crate::menus::Strip::always(cx));
+        cx.notify();
+    });
+    open_file(&ws, cx, "a.txt");
+    click(cx, "menu-View", Modifiers::default());
+    let at = cx.debug_bounds("menu-Git").expect("Git").center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+    let menu = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.menus.as_ref().and_then(|m| m.read(cx).showing(cx)));
+    assert_eq!(menu(cx).as_deref(), Some("Git"), "pointing at another menu opens it");
+    // back to View; its first item puts the explorer away
+    let at = cx.debug_bounds("menu-View").expect("View").center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(menu(cx), None, "still open after picking");
+    assert!(!ws.read_with(cx, |w, _| w.side_open), "Explorer did nothing");
+    // and a click elsewhere closes one
+    click(cx, "menu-File", Modifiers::default());
+    assert_eq!(menu(cx).as_deref(), Some("File"));
+    cx.simulate_click(gpui::point(super::px(900.), super::px(500.)), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(menu(cx), None, "a click outside left it open");
+}

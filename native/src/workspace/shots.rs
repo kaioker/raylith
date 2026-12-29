@@ -52,6 +52,19 @@ fn shots_workspace() {
     }
     cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.demo(cx))));
     shots::save(&mut cx, w.into(), "workspace");
+    // the menus in the top bar, as on Linux and Windows
+    cx.update(|cx| {
+        ws.update(cx, |w, cx| {
+            w.menus = Some(crate::menus::Strip::always(cx));
+            cx.notify();
+        })
+    });
+    shots::run(&mut cx, 200);
+    cx.update(|cx| {
+        w.update(cx, |ws, window, cx| ws.menus.clone().map(|m| m.update(cx, |m, cx| m.open(5, window, cx)))).expect("window");
+    });
+    shots::save(&mut cx, w.into(), "menus");
+    cx.update(|cx| ws.update(cx, |w, _| w.menus = None));
     // at work, then waiting for you
     let turn = |cx: &mut gpui::HeadlessAppContext, state| cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_turn(state, cx))));
     turn(&mut cx, crate::agent::State::Busy);

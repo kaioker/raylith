@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 mod codex;
+mod commands;
 mod models;
 mod working;
 use codex::{CodexOffer, CodexStatus};

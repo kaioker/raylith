@@ -81,7 +81,7 @@ impl Workspace {
         }
     }
 
-    fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+    pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.settings_page = Some(page);
         self.settings_last = page;
         cx.notify();

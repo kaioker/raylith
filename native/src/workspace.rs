@@ -126,6 +126,10 @@ pub struct Workspace {
     git: Entity<GitPanel>,
     /// the sidebar shows Changes (git) instead of Files
     show_changes: bool,
+    /// the sidebar is there at all
+    side_open: bool,
+    /// the menus in the top bar, where the system has no menu bar
+    menus: Option<Entity<crate::menus::Strip>>,
     changes: usize,
     /// the plan-usage popover over the status bar
     usage_open: crate::popup::Popup,
@@ -261,7 +265,10 @@ impl Workspace {
                 if window.is_window_active() && this.show_changes {
                     this.git.update(cx, |g, cx| g.refresh_history(cx));
                 }
+                cx.notify(); // the menus are this window's now
             }),
+            // what had the keyboard went away: the window has it, so its commands still work
+            cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
         ];
         carry::register(window, cx);
         let tasks = vec![Self::load_info(&rpc, window, cx), Self::watch_closed(&rpc, cx), Self::watch_disk(&rpc, window, cx)];
@@ -277,6 +284,8 @@ impl Workspace {
             tree,
             git,
             show_changes: false,
+            side_open: true,
+            menus: crate::menus::Strip::new(cx),
             changes: 0,
             usage_open: Default::default(),
             settings_page: None,
@@ -879,6 +888,7 @@ impl Workspace {
     /// The sidebar: Files or Changes (which refreshes as it shows).
     fn show_side(&mut self, changes: bool, cx: &mut Context<Self>) {
         self.show_changes = changes;
+        self.side_open = true;
         if changes {
             self.git.update(cx, |g, cx| g.refresh_all(cx));
         }
@@ -1064,8 +1074,9 @@ impl Workspace {
                 .pr(px(14.))
                 .text_color(hex(theme::CARD))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor"))
-                .child(div().min_w_0().text_sm().text_color(hex(theme::PAGE)).truncate().child(self.target.root.clone()))
-                .child(div().flex_1())
+                .children(self.menus.clone())
+                // no width of its own: a long path is cut short rather than pushing the buttons out
+                .child(div().w(px(0.)).flex_grow(1.).text_sm().text_color(hex(theme::PAGE)).truncate().child(self.target.root.clone()))
                 .child(bar_button("settings", crate::icons::extra(gpui_kit::assets::IconName::Settings), if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }).on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))))
                 .child(bar_button("disconnect", IconName::Undo2, "Disconnect: back to the hosts and folders").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))))
                 .child(
@@ -1468,18 +1479,18 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = crate::servers::color(&self.server, cx);
         let panels = crate::settings::get(cx).panels;
-        v_flex()
-            .id("workspace")
+        let here = self.here(cx);
+        if let Some(m) = &self.menus {
+            m.update(cx, |m, _| m.tell(here.clone()));
+        }
+        crate::menus::show(Some(here), window, cx);
+        self.commands(v_flex().id("workspace"), cx)
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::save))
-            .on_action(cx.listener(Self::close_tab_action))
             .on_action(cx.listener(Self::ask_claude))
             .on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::open_settings))
             .on_key_down(cx.listener(Self::settings_key))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
-            .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.cycle(-1, window, cx)))
             .size_full()
             .bg(hex(theme::PAGE))
             .child(self.top_bar(cx))
@@ -1491,10 +1502,12 @@ impl Render for Workspace {
                     h_resizable("workspace-split")
                         .with_handle_appearance(seam::handle(color))
                         .on_resize(|state, _, cx| {
-                            let width = state.read(cx).sizes().first().map(|w| f32::from(*w));
-                            crate::settings::update(cx, |s| s.panels.explorer = width);
+                            let width = state.read(cx).sizes().first().map(|w| f32::from(*w)).filter(|w| *w > 0.);
+                            if width.is_some() {
+                                crate::settings::update(cx, |s| s.panels.explorer = width);
+                            }
                         })
-                        .child(resizable_panel().size(px(panels.explorer())).size_range(px(160.)..px(600.)).child(self.sidebar(cx)))
+                        .child(resizable_panel().size(px(panels.explorer())).size_range(px(160.)..px(600.)).visible(self.side_open).child(self.sidebar(cx)))
                         .child(resizable_panel().child(
                             // all of it lies under the explorer
                             div()
@@ -1547,6 +1560,7 @@ impl Drop for Workspace {
 }
 
 mod carry;
+mod commands;
 mod layout;
 mod leave;
 mod naming;

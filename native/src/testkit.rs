@@ -104,6 +104,7 @@ pub fn ui_app() -> gpui::TestAppContext {
         crate::files::init(cx);
         crate::terminal::init(cx);
         crate::agent::init(cx);
+        crate::menus::init(cx);
     });
     cx
 }
@@ -146,6 +147,7 @@ pub mod shots {
             crate::files::init(cx);
             crate::terminal::init(cx);
             crate::agent::init(cx);
+        crate::menus::init(cx);
             cx.set_global(crate::Prompts::default());
         });
         cx

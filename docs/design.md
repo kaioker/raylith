@@ -99,6 +99,8 @@ What's at work turns: `motion::spinner`, never a small dot. An agent at work als
 
 A press anywhere outside a menu closes it, and so does a click on its own button. The toolkit's menus do this themselves; one Raylith draws keeps its state in a `popup::Popup`.
 
+The menu bar (`menus.rs`) has every command. A new one goes there as an action, listened for in `workspace/commands.rs` only while it can be done: that's what greys it. A test fails if an item does nothing, or if two share a shortcut.
+
 ## Exceptions
 
 Sometimes a rule is wrong for one place. Put the reason on the line, and the tests let it through:
