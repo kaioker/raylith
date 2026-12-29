@@ -2606,10 +2606,12 @@ impl AgentPane {
                 .into_any_element(),
             Item::Thinking { text, secs, live, hidden, .. } => {
                 let open = self.thoughts_open && !hidden;
-                let label = if *live {
-                    "Thinking…".to_string()
-                } else if *hidden {
+                let label = if *hidden {
                     "Thinking hidden".to_string()
+                } else if !open {
+                    "Thinking".to_string()
+                } else if *live {
+                    "Thinking…".to_string()
                 } else {
                     match secs {
                         Some(s) if *s < 10. => format!("Thought for {s:.1}s"),
@@ -2619,11 +2621,13 @@ impl AgentPane {
                 };
                 let turn = motion::chevron(self.row_key("think-turn", i), open, window, cx);
                 let body = motion::reveal(self.row_key("think-open", i), open && !text.is_empty(), window, cx, || div().debug_selector(|| "thinking-text".into()).child(TextView::markdown(("thinkmd", i), text.clone()).selectable(true)).into_any_element());
-                let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                theme::plain_card(if *live { hex(theme::TEAL) } else { alpha(theme::SIDEBAR, 0.25) })
-                    .bg(alpha(theme::CARD, 0.35))
-                    .px_3()
-                    .py(px(6.))
+                // folded, it's a word on the page and not a card
+                let card = if open {
+                    theme::plain_card(if *live { hex(theme::TEAL) } else { alpha(theme::SIDEBAR, 0.25) }).bg(alpha(theme::CARD, 0.35)).py(THOUGHT_PAD)
+                } else {
+                    v_flex().border_1().border_color(transparent_black())
+                };
+                card.px_3()
                     .text_xs()
                     .text_color(hex(theme::CHROME))
                     .child(
@@ -2633,9 +2637,8 @@ impl AgentPane {
                             .gap_2()
                             .py_0p5()
                             .min_w_0()
-                            .child(div().flex_none().child(turn))
+                            .when(!*hidden, |d| d.child(div().flex_none().child(turn)))
                             .child(div().flex_none().child(label))
-                            .when(!open, |d| d.child(div().flex_1().min_w_0().truncate().opacity(0.7).child(preview)))
                             .when(!*hidden, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.fold_thoughts(i, cx)))),
                     )
                     .children(body)
@@ -2721,7 +2724,8 @@ impl AgentPane {
     }
 
     /// A command, as in the terminal: $ and its first line, or once it's open
-    /// all of it with what it said underneath.
+    /// all of it with what it said underneath, as long as that is. A click anywhere
+    /// opens it; open, it's text to read, and only the caret folds it.
     #[allow(clippy::too_many_arguments)]
     fn render_command(&self, i: usize, summary: &str, detail: &str, result: Option<&(String, bool)>, open: bool, mono: SharedString, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let failed = result.is_some_and(|r| r.1);
@@ -2730,12 +2734,12 @@ impl AgentPane {
                 let nothing = text.trim().is_empty();
                 let color = if *failed { theme::DANGER_LIGHT } else if nothing { theme::PAGE } else { theme::CARD };
                 let text = if nothing { "(no output)".to_string() } else { text.clone() };
-                div().px(px(10.)).pb(px(8.)).text_color(hex(color)).child(ScrollBox::new(("tool-result", i), px(300.), theme::terminal_text(("tool-out", i), text)))
+                div().debug_selector(|| "command-output".into()).px(px(10.)).pb(px(8.)).text_color(hex(color)).child(theme::terminal_text(("tool-out", i), text))
             });
             div().children(said).into_any_element()
         });
         let command = if open {
-            ScrollBox::new(("tool-detail", i), px(300.), theme::terminal_text(("tool-in", i), detail.to_string()).highlights(shell::highlights(detail))).into_any_element()
+            theme::terminal_text(("tool-in", i), detail.to_string()).highlights(shell::highlights(detail)).into_any_element()
         } else {
             let line = summary.lines().next().unwrap_or_default();
             let more = if summary.lines().nth(1).is_some() { " …" } else { "" };
@@ -2752,24 +2756,27 @@ impl AgentPane {
                     .gap_2()
                     .px(px(10.))
                     .py(px(6.))
-                    .cursor_pointer()
-                    .child(motion::glow(alpha(theme::TEAL, 0.3), px(0.)))
+                    .when(!open, |d| {
+                        d.cursor_pointer()
+                            .child(motion::glow(alpha(theme::TEAL, 0.3), px(0.)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.fold_command(i, cx)))
+                    })
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(hex(if failed { theme::DANGER_LIGHT } else { theme::shell::PROMPT })).child("$"))
                     .child(div().flex_1().min_w_0().child(command))
-                    .child(div().flex_none().text_color(hex(theme::PAGE)).child(match (open, result) {
-                        (true, _) => "Hide",
-                        (false, Some(_)) => "Output",
-                        (false, None) => "…",
-                    }))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        // dragging over the command selects it
-                        if let ClickEvent::Mouse(m) = ev
-                            && (m.up.position - m.down.position).magnitude() > 3.
-                        {
-                            return;
-                        }
-                        this.fold_command(i, cx);
-                    })),
+                    .when(result.is_none(), |d| d.child(div().flex_none().text_color(hex(theme::PAGE)).child("…"))) // still at it
+                    .child(
+                        h_flex()
+                            .id(("tool-caret", i))
+                            .debug_selector(move || format!("caret-{i}"))
+                            .flex_none()
+                            .px_1()
+                            .child("\u{200b}") // as tall as the line it's on, so it sits in its middle
+                            .text_color(hex(theme::PAGE))
+                            .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).size(px(14.)))
+                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if open { "Hide what commands said" } else { "Show what commands said" }).build(window, cx))
+                            // folded, a click anywhere on the row opens it
+                            .when(open, |d| d.cursor_pointer().hover(|s| s.text_color(hex(theme::WHITE))).on_click(cx.listener(move |this, _, _, cx| this.fold_command(i, cx)))),
+                    ),
             )
             .children(body)
             .into_any_element()
@@ -3201,6 +3208,10 @@ impl AgentPane {
     fn fold_thoughts(&mut self, i: usize, cx: &mut Context<Self>) {
         self.pin(i);
         let fold = self.thoughts_open;
+        if let Some((_, top)) = &mut self.pinned {
+            // it's the words that stay, and a folded one has no card around them
+            *top += if fold { THOUGHT_PAD } else { -THOUGHT_PAD };
+        }
         crate::settings::update(cx, |s| s.thoughts_folded = fold); // every pane hears of it
     }
 
@@ -3321,6 +3332,9 @@ pub fn dot(state: State) -> AnyElement {
         State::Idle => dot(theme::SIDEBAR).into_any_element(),
     }
 }
+
+/// Above and below what's in a thought's card.
+const THOUGHT_PAD: Pixels = px(6.);
 
 /// Copies all of `text`: quicker than selecting something long.
 fn copy_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> impl IntoElement {
@@ -3671,10 +3685,11 @@ mod view {
         assert_eq!([height(cx, 0), height(cx, 2)], was);
         assert!(!cx.update(|_, cx| crate::settings::get(cx).thoughts_folded));
         assert!(other.read_with(cx, |p, _| p.thoughts_open));
-        // in the middle of a long conversation, the one clicked doesn't move
+        // in the middle of a long conversation, the one clicked doesn't move (near its end it
+        // has to: folded, what's under it no longer fills the window)
         pane.update(cx, |p, cx| (0..40).for_each(|_| p.pretend_thinking("short\n\nthought", cx)));
         settle(cx);
-        scroll(cx, 700.);
+        scroll(cx, 2000.);
         settle(cx);
         let seen: Vec<usize> = pane.read_with(cx, |p, _| (0..p.items.len()).filter(|i| p.log.bounds_for_item(i + 1).is_some_and(|b| b.top() > px(150.) && b.bottom() < px(500.))).collect());
         let i = *seen.last().expect("thoughts on screen");

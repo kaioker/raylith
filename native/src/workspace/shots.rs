@@ -105,6 +105,12 @@ fn shots_workspace() {
     });
     shots::run(&mut cx, 800);
     shots::save(&mut cx, w.into(), "waiting");
+    // all the thinking folded, and the commands
+    cx.update(|cx| crate::settings::update(cx, |s| s.thoughts_folded = true));
+    shots::run(&mut cx, 800);
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_thinking("Not in sight.", cx))));
+    shots::run(&mut cx, 800);
+    shots::save(&mut cx, w.into(), "folded");
     turn(&mut cx, crate::agent::State::Idle);
     cx.update(|cx| ws.update(cx, |w, cx| w.show_side(true, cx)));
     shots::run(&mut cx, 1500);

@@ -14,6 +14,7 @@ mod icons;
 mod inspect;
 mod menus;
 mod motion;
+mod places;
 mod popup;
 mod preview;
 mod review;
@@ -47,7 +48,7 @@ pub struct Shell {
     wheel: wheel::Wheel,
     /// has the keyboard when nothing on the connect screen does, so the menus still work
     focus: FocusHandle,
-    _focus_lost: Subscription,
+    _subs: [Subscription; 2],
 }
 
 enum Screen {
@@ -69,7 +70,7 @@ impl Shell {
                 this.focus.focus(window, cx);
             }
         });
-        Self { screen, wheel: wheel::Wheel::default(), focus: cx.focus_handle(), _focus_lost: lost }
+        Self { screen, wheel: wheel::Wheel::default(), focus: cx.focus_handle(), _subs: [lost, places::track(window, cx)] }
     }
 
     /// A window that starts connected: a tab pulled out of another.
@@ -140,7 +141,8 @@ pub fn open_raylith_window(cx: &mut App) {
 /// A new window that starts on a host (and connects, when a folder is given):
 /// the connect screen's Cmd-click.
 pub fn open_window_at(start: Option<connect::Start>, cx: &mut App) {
-    let options = window_options(WindowBounds::centered(None, size(px(1440.), px(900.)), cx));
+    let (bounds, display_id) = places::next(cx);
+    let options = WindowOptions { display_id, ..window_options(bounds) };
     gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(start, window, cx))).detach_and_log_err(cx);
 }
 
@@ -221,6 +223,7 @@ fn main() {
         theme::apply(cx);
         servers::init(cx);
         settings::init(cx);
+        places::init(cx);
         workspace::init(cx);
         files::init(cx);
         terminal::init(cx);

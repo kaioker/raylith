@@ -12,6 +12,7 @@ use crate::workspace::Carried;
 use crate::Prompts;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -305,6 +306,14 @@ impl ConnectView {
         let host = if mode == Mode::Local { String::new() } else { host };
         let root = self.store.folders_for(&mode, &host).into_iter().find(|r| store::trim_slash(&r.root) == store::trim_slash(&folder)).map(|r| r.root.clone());
         Picked { mode, host, root }
+    }
+
+    /// Takes a folder off the list. The folder itself stays as it is.
+    fn forget(&mut self, r: &Recent, cx: &mut Context<Self>) {
+        self.store.forget(&r.mode, &r.host, &r.root);
+        crate::menus::show_recent(&self.store, cx);
+        self.store.save();
+        cx.notify();
     }
 
     /// A host, itself: its home folder, where connecting with no folder goes. A
@@ -778,7 +787,7 @@ const HOME: &str = "~";
 /// A folder of a host's, quieter than the host: `beside` its name, or under it.
 fn mount_row(r: &Recent, beside: bool, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let name = r.root.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&r.root).to_string();
-    let (open, forget) = (r.clone(), r.clone());
+    let (open, menu_for, view) = (r.clone(), r.clone(), cx.entity().downgrade());
     let tip_root = if r.host.is_empty() { format!("this computer: {}", r.root) } else { format!("{}: {}", r.host, r.root) };
     let selector = format!("mount-{}-{}", r.host, r.root);
     let on = picked.is_some();
@@ -796,30 +805,21 @@ fn mount_row(r: &Recent, beside: bool, picked: Option<&Reveal>, cx: &mut Context
         .when(on, |d| d.bg(hex(theme::TEAL)).text_color(hex(theme::WHITE)))
         .when(!on, |d| d.child(motion::glow(theme::alpha(theme::TEAL, 0.20), theme::RADIUS)))
         .children(picked.map(Reveal::here))
-        // one line: the folder's name, then as much of where it is as there's room for
+        // one line: the folder's name, then as much of where it is as there's room for. With room
+        // for only a scrap of that, it wraps to a line that doesn't show
         .child(
             h_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_2()
+                .h_full()
+                .flex_wrap()
+                .content_start()
+                .overflow_hidden()
+                .gap_x_2()
+                .line_height(ROW_H)
                 .text_sm()
                 .child(div().min_w_0().truncate().child(name))
-                .child(div().flex_1().min_w_0().truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(quiet).child(r.root.clone())),
-        )
-        .child(
-            div()
-                .id("forget")
-                .px_1()
-                .text_color(quiet)
-                .hover(|s| if on { s.opacity(0.7) } else { s.text_color(hex(theme::INK)) })
-                .child("×")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.store.forget(&forget.mode, &forget.host, &forget.root);
-                    crate::menus::show_recent(&this.store, cx);
-                    this.store.save();
-                    cx.notify();
-                })),
+                .child(div().flex_1().min_w(px(48.)).truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(quiet).child(r.root.clone())),
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             if ev.modifiers().secondary(cx) {
@@ -831,7 +831,28 @@ fn mount_row(r: &Recent, beside: bool, picked: Option<&Reveal>, cx: &mut Context
                 }
             }
         }))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{}\nClick to fill in, double-click to connect\n{}-click: in a new window", tip_root, if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" })).build(window, cx))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(format!("{}\nClick to fill in, double-click to connect\n{}-click: in a new window\nRight-click for more", tip_root, if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" })).build(window, cx))
+        .context_menu(move |menu, _, _| mount_menu(&menu_for, &view, menu))
+}
+
+/// What a right-click on a folder offers.
+fn mount_menu(r: &Recent, view: &WeakEntity<ConnectView>, menu: PopupMenu) -> PopupMenu {
+    let item = |label: &'static str, act: fn(&mut ConnectView, &Recent, &mut Window, &mut Context<ConnectView>)| {
+        let (r, view) = (r.clone(), view.clone());
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| act(this, &r, window, cx));
+        })
+    };
+    menu.item(item("Connect", |this, r, window, cx| {
+        this.fill_in(r, window, cx);
+        this.connect(window, cx);
+    }))
+    .item(item("Open in New Window", |_, r, _, cx| {
+        crate::open_window_at(Some(Start { mode: r.mode.clone(), host: r.host.clone(), root: r.root.clone() }), cx);
+    }))
+    .item(item("Copy Path", |_, r, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(r.root.clone()))))
+    .separator()
+    .item(item("Remove from List", |this, r, _, cx| this.forget(r, cx)))
 }
 
 /// The gear that opens an ssh config file in Raylith.

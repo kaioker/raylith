@@ -1260,10 +1260,10 @@ fn warnings_and_thinking_can_be_copied() {
 
 #[test]
 #[ignore]
-fn a_command_opens_with_a_click_and_selects_with_a_drag() {
+fn a_command_opens_with_a_click_and_only_its_caret_folds_it() {
     let (_d, ws, cx) = open("ui-command");
     let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
-    let i = agent.update(cx, |a, cx| a.pretend_ran("echo one\necho two", "one\ntwo", false, cx));
+    let i = agent.update(cx, |a, cx| a.pretend_ran("echo one\necho two", &"a line\n".repeat(60), false, cx));
     let row: &'static str = Box::leak(format!("command-{i}").into_boxed_str());
     let is_open = |cx: &mut VisualTestContext| agent.read_with(cx, |a, _| a.is_open(i));
     assert!(settle(cx, |cx| cx.debug_bounds(row).is_some()), "the command isn't there");
@@ -1271,14 +1271,13 @@ fn a_command_opens_with_a_click_and_selects_with_a_drag() {
     click(cx, row, Modifiers::default());
     assert!(is_open(cx), "a click didn't open it");
     assert!(settle(cx, |cx| cx.debug_bounds(row).is_some_and(|b| b.size.height > folded)), "its second line doesn't show");
-    // dragging over the command selects it, and it stays open
-    let b = cx.debug_bounds(row).expect("row");
-    let from = gpui::point(b.left() + gpui::px(40.), b.top() + gpui::px(14.));
-    let to = from + gpui::point(gpui::px(60.), gpui::px(0.));
-    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
-    assert!(is_open(cx), "selecting folded it");
+    // all it said is there, with nothing to scroll inside it
+    let tall = |cx: &mut VisualTestContext| cx.debug_bounds("command-output").is_some_and(|b| b.size.height > gpui::px(60. * 12.));
+    assert!(settle(cx, tall), "the output is cut short");
+    // it's text to read now: a click on it does nothing, and its caret folds it
     click(cx, row, Modifiers::default());
-    assert!(!is_open(cx), "a click didn't fold it");
+    assert!(is_open(cx), "a click on the command folded it");
+    let caret: &'static str = Box::leak(format!("caret-{i}").into_boxed_str());
+    click(cx, caret, Modifiers::default());
+    assert!(!is_open(cx), "the caret didn't fold it");
 }

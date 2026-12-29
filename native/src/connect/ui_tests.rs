@@ -211,3 +211,28 @@ fn the_list_shows_what_the_form_holds() {
     assert!(picked(cx).is_host(&Mode::Ssh, "picked-host"));
     assert!(in_view(cx, "host-picked-host-false"), "the host is out of sight");
 }
+
+#[test]
+#[ignore]
+fn a_right_click_takes_a_folder_off_the_list() {
+    let mut store = Store::default();
+    for root in ["/srv/menu-gone", "/srv/menu-kept"] {
+        store.remember(Recent { mode: Mode::Ssh, host: "menu-host".into(), root: root.into(), at: 1 });
+    }
+    store.save();
+    let (view, cx) = open();
+    let roots = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.store.folders_for(&Mode::Ssh, "menu-host").iter().map(|r| r.root.clone()).collect::<Vec<_>>());
+    let filter = view.read_with(cx, |v, _| v.filter.clone());
+    filter.update_in(cx, |f, window, cx| f.set_value("/srv/menu-", window, cx));
+    view.update(cx, |_, cx| cx.notify());
+    assert!(settle(cx, |cx| cx.debug_bounds("mount-menu-host-/srv/menu-gone").is_some()), "the folder isn't listed");
+    let at = cx.debug_bounds("mount-menu-host-/srv/menu-gone").expect("the folder").center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(roots(cx).len(), 2, "a right-click only opens the menu");
+    cx.simulate_keystrokes("up enter"); // the last one: Remove from List
+    cx.run_until_parked();
+    assert_eq!(roots(cx), ["/srv/menu-kept"]);
+    assert_eq!(Store::load().folders_for(&Mode::Ssh, "menu-host").len(), 1, "it's back after a restart");
+}
