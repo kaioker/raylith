@@ -8,7 +8,7 @@ Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd
 
 - [How it works](#how-it-works)
 - [Using Raylith](#using-raylith): connecting · the window · Claude · Codex · files and git · settings · leaving and coming back
-- [Requirements](#requirements) · [Build, run and test](#build-run-and-test) · [Layout](#layout) · [Keys](#keys) · [Status](#status)
+- [Requirements](#requirements) · [Build, run and test](#build-run-and-test) · [Layout](#layout) · [Keys](#keys) · [Status](#status) · [Credits](#credits) · [License](#license)
 
 ## How it works
 
@@ -182,6 +182,16 @@ Terminal: `Cmd+C` / `V` / `K` (`Ctrl+Shift+C` / `V` / `K` elsewhere) copy, paste
 **Working:** connecting over ssh with every kind of prompt; Claude and Codex conversations that outlive the window; the window restored on reconnect; file tree with uploads; editor tabs with live reload and conflict marking; previews; changes, diffs, revert and history; committing and pushing; publishing to GitHub or GitLab, or adding any remote; terminals side by side that outlive the window; settings per server; the status bar with plan usage.
 
 **Not yet:** search across files, language servers, tabs side by side, Windows hosts, Linux and Windows installers, and signed, notarized releases. What's planned is in [TODO.md](TODO.md).
+
+## Credits
+
+Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI, working together in Claude Code: the app, the daemon, the build tooling and the icon.
+
+Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.
+
+## License
+
+Raylith is under the [MIT License](LICENSE). The libraries in it have their own licenses; each build carries their texts in `THIRD_PARTY_NOTICES.txt`, beside Raylith's own (on macOS in the app's `Contents/Resources`). `cargo xtask notices` writes that file to `dist/`.
 
 ---
 

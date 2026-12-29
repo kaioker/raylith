@@ -3,8 +3,10 @@ name = "xtask"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "MIT"
 description = "Build tasks for Raylith: raylithd for every host, numbered and bundled app builds"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flate2 = "1"
+serde_json = "1"

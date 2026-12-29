@@ -8,6 +8,8 @@
 //!   build [--debug]  a numbered build of the native app, bundled with its
 //!                    daemons: on macOS dist/Raylith Editor.app and a .dmg,
 //!                    elsewhere a folder and a .tar.gz (.zip on Windows)
+//!   notices          THIRD_PARTY_NOTICES.txt in dist/: the licenses of the libraries
+//!                    in a build, which `build` puts in the bundle
 //!   version          the version the next build gets
 //!
 //! Version: vYY.WW.NN, the ISO year . ISO week . build number that week. NN goes
@@ -17,6 +19,8 @@
 //!
 //! The native app's toolchain is pinned in native/rust-toolchain.toml; to build
 //! with another installed one of the same version, set RUSTUP_TOOLCHAIN.
+
+mod notices;
 
 use chrono::{Datelike, Local, NaiveDate};
 use flate2::{Compression, GzBuilder};
@@ -47,12 +51,13 @@ fn main() -> ExitCode {
     let res = match args.first().map(String::as_str) {
         Some("daemon") => daemon().map(|_| ()),
         Some("build") => build(args.iter().any(|a| a == "--debug")),
+        Some("notices") => notices().map(|p| println!("wrote {}", p.display())),
         Some("version") => {
             println!("v{}", next_version(&last_version(), Local::now().date_naive()));
             Ok(())
         }
         _ => {
-            eprintln!("usage: cargo xtask <daemon | build [--debug] | version>");
+            eprintln!("usage: cargo xtask <daemon | build [--debug] | notices | version>");
             return ExitCode::from(2);
         }
     };
@@ -162,6 +167,19 @@ fn semver(v: &str) -> String {
     v.split('.').map(|p| p.parse::<u32>().map(|n| n.to_string()).unwrap_or_else(|_| p.to_string())).collect::<Vec<_>>().join(".")
 }
 
+fn notices() -> Res<PathBuf> {
+    let to = root().join("dist").join("THIRD_PARTY_NOTICES.txt");
+    fs::create_dir_all(root().join("dist")).map_err(|e| e.to_string())?;
+    notices::write(&to)?;
+    Ok(to)
+}
+
+/// Raylith's license and its libraries', into the bundle.
+fn copy_licenses(to: &Path) -> Res {
+    copy(&root().join("LICENSE"), &to.join("LICENSE"))?;
+    copy(&notices()?, &to.join("THIRD_PARTY_NOTICES.txt"))
+}
+
 fn build(debug: bool) -> Res {
     let ver = next_version(&last_version(), Local::now().date_naive());
     println!("Building {PRODUCT} v{ver}");
@@ -222,6 +240,7 @@ fn bundle_mac(dist: &Path, ver: &str, arch: &str, app_bin: &Path, daemon: &Path,
         copy(r, &res.join("remote").join(r.file_name().unwrap()))?;
     }
     copy(&root().join("native/resources/icon.icns"), &res.join("icon.icns"))?;
+    copy_licenses(&res)?;
     let sv = semver(ver);
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -271,6 +290,7 @@ fn bundle_folder(dist: &Path, ver: &str, os: &str, arch: &str, app_bin: &Path, d
         copy(r, &dir.join("remote").join(r.file_name().unwrap()))?;
     }
     copy(&root().join("native/resources/icon.png"), &dir.join("icon.png"))?;
+    copy_licenses(&dir)?;
     let archive = dist.join(if os == "windows" { format!("{name}.zip") } else { format!("{name}.tar.gz") });
     let _ = fs::remove_file(&archive);
     // bsdtar ships with Windows 10+ and makes a .zip from -a
