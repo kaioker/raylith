@@ -9,6 +9,8 @@ use crate::motion::place_for;
 const TAB_PAD: f32 = OVERLAP - FLARE + 10.;
 /// The narrowest a tab gets to make room, with many open: its sides and its ×.
 const TAB_MIN: f32 = 2. * TAB_PAD + 24.;
+/// An agent tab's bot and the gap after it.
+const BOT_W: f32 = 22.;
 /// How long the pointer rests on a tab before it shows its whole name.
 const HOVER_WAIT: Duration = Duration::from_millis(250);
 /// How far from the bar a tab is dragged before it comes loose.
@@ -280,13 +282,34 @@ impl Workspace {
 
     // ---- rendering ---------------------------------------------------------
 
-    /// The tabs; a double-click on the rest of the bar opens a new conversation.
-    pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The + after the last tab: a new conversation. Its right-click is the bar's own.
+    fn plus_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "tab-new".into())
+            .id("tab-new")
+            .flex_none()
+            .self_center()
+            .ml_1()
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(hex(theme::CHROME))
+            .child(motion::glow(theme::alpha(theme::BLACK, 0.1), theme::RADIUS_SM))
+            .child(gpui_kit::component::Icon::new(IconName::Plus).size(px(15.)))
+            .tooltip(tip("New tab. Right-click for Claude, Codex or a document."))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_agent(window, cx)))
+    }
+
+    /// The tabs and the + after them; a double-click on the rest of the bar opens a new
+    /// conversation too.
+    pub(super) fn tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let front = self.active.unwrap_or(0);
         let held = self.drag.as_ref().filter(|d| !d.out).map(|d| (d.id, d.at.x - d.grab));
         let mut stack = Stack::new("tab-stack", front).strip(self.strip.clone()).held(held);
         for (i, t) in self.tabs.iter().enumerate() {
-            stack = stack.tab(t.id, self.tab(i, i.abs_diff(front), cx));
+            stack = stack.tab(t.id, self.tab(i, i.abs_diff(front), window, cx));
         }
         let rest = div().debug_selector(|| "tabs-rest".into()).id("tabs-rest").flex_1().h_full().min_w(px(40.)).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
             if ev.click_count() == 2 {
@@ -312,6 +335,7 @@ impl Workspace {
             .when(self.hover_tab.is_some(), |d| d.child(self.watch_leave(cx)))
             .relative()
             .child(stack)
+            .child(self.plus_button(cx))
             .child(rest)
             .child(motion::sheet_shade(self.strip.clone()))
             .context_menu(move |menu, _, _| {
@@ -372,7 +396,7 @@ impl Workspace {
     }
 
     /// Tab `i`: its name (or the box for it), the close button, its menu.
-    fn tab(&self, i: usize, depth: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tab(&self, i: usize, depth: usize, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.tabs[i];
         let id = t.id;
         let claude = t.claude.as_ref();
@@ -384,7 +408,7 @@ impl Workspace {
         let roomy = whole || width.is_none_or(|w| w >= room);
         let closes = (claude.is_none() || self.tabs.len() > 1) && roomy;
         // an agent tab too narrow for a few letters is known by its bot alone
-        let named = claude.is_none() || whole || width.is_none_or(|w| w >= room + px(24.));
+        let named = claude.is_none() || whole || width.is_none_or(|w| w >= px(2. * TAB_PAD + BOT_W) + self.name_width(i, window, cx).min(px(if closes { 50. } else { 30. })));
         // while closing from the × the tabs keep their widths, so the next × is under the pointer
         let frozen = self.frozen.as_ref().and_then(|f| f.get(i).copied());
         let loose = self.drag.as_ref().is_some_and(|d| d.id == id && d.out);
@@ -506,7 +530,18 @@ impl Workspace {
         }
     }
 
-    /// The tab's title (unless it isn't `named`), or its box while naming.
+    /// How wide an agent tab's name is, said in full.
+    fn name_width(&self, i: usize, window: &Window, cx: &App) -> Pixels {
+        let name = SharedString::from(self.title(i, cx));
+        let mut style = window.text_style();
+        style.font_family = cx.theme().font_family.clone();
+        style.font_weight = FontWeight::SEMIBOLD;
+        let run = style.to_run(name.len());
+        window.text_system().shape_line(name, window.rem_size() * 0.875, &[run], None).width
+    }
+
+    /// The tab's title, or its box while naming. One that isn't `named` has its title out of
+    /// sight but still laid out, so the tab asks for the room to show it.
     fn tab_label(&self, i: usize, named: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.tabs[i];
         let id = t.id;
@@ -516,7 +551,7 @@ impl Workspace {
         h_flex()
             .min_w_0()
             .gap_1()
-            .when(named, |d| d.child(div().when(t.claude.is_some(), |d| d.max_w(px(220.))).truncate().child(self.title(i, cx))))
+            .child(div().map(|d| if named { d.debug_selector(|| format!("tab-name-{i}")) } else { d.invisible() }).when(t.claude.is_some(), |d| d.max_w(px(220.))).truncate().child(self.title(i, cx)))
             .when(t.conflict, |d| d.child(div().flex_none().text_color(hex(theme::WARNING_STRONG)).child("⚠")))
             .into_any_element()
     }

@@ -673,16 +673,69 @@ fn every_tab_stays_in_sight() {
     let fits = |cx: &mut VisualTestContext| {
         ws.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        cx.debug_bounds(Box::leak(format!("tab-{last}").into_boxed_str())).is_some_and(|b| b.right() <= window)
+        let (tab, plus) = (cx.debug_bounds(Box::leak(format!("tab-{last}").into_boxed_str())), cx.debug_bounds("tab-new"));
+        tab.zip(plus).is_some_and(|(t, p)| t.right() <= p.left() && p.right() <= window)
     };
-    assert!(settle(cx, fits), "the front tab is off the end of the bar");
+    assert!(settle(cx, fits), "the front tab or the + is off the end of the bar");
 
     // a back tab says only part of its name until the pointer rests on it
     let (short, middle) = (width(cx, 3), cx.debug_bounds("tab-3").expect("tab 3").center());
     cx.simulate_mouse_move(middle, None, Modifiers::default());
     cx.executor().advance_clock(std::time::Duration::from_millis(400));
     assert!(settle(cx, |cx| width(cx, 3) > short), "the hovered tab never showed its whole name");
-    assert!(settle(cx, fits), "showing one name pushed the front tab off the bar");
+    assert!(settle(cx, fits), "showing one name pushed the front tab or the + off the bar");
+}
+
+#[test]
+#[ignore]
+fn an_agent_tab_says_its_name_where_theres_room() {
+    let (d, ws, cx) = open("ui-names");
+    let named = |cx: &mut VisualTestContext, want: bool| {
+        settle(cx, |cx| {
+            ws.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            cx.debug_bounds("tab-name-0").is_some() == want
+        })
+    };
+    assert!(named(cx, true), "the only tab has no name");
+    click(cx, "tab-new", Modifiers::none());
+    assert!(named(cx, true), "behind another tab, with the bar nearly empty, it's just its bot");
+    // squeezed it's just its bot, and with room again it has its name back
+    let repo = d.repo().expect("a local repository").to_path_buf();
+    for n in 0..16 {
+        let name = format!("a_rather_long_file_name_{n:02}.txt");
+        std::fs::write(repo.join(&name), "x\n").expect("write");
+        open_file(&ws, cx, &name);
+    }
+    assert!(named(cx, false), "a scrap of a name in a squeezed tab");
+    let front = ws.read_with(cx, |w, _| w.tabs.last().map(|t| t.id));
+    ws.update_in(cx, |w, window, cx| {
+        for id in w.tabs.iter().skip(1).map(|t| t.id).filter(|id| Some(*id) != front).collect::<Vec<_>>() {
+            if let Some(i) = w.at(id) {
+                w.close_tab(i, window, cx);
+            }
+        }
+    });
+    assert!(named(cx, true), "it never got its name back");
+}
+
+#[test]
+#[ignore]
+fn the_plus_opens_a_new_tab() {
+    let (_d, ws, cx) = open("ui-plus");
+    open_file(&ws, cx, "a.txt");
+    let tabs = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| (w.tabs.len(), w.active, w.tabs.last().is_some_and(|t| t.claude.is_some())));
+    let (before, ..) = tabs(cx);
+    click(cx, "tab-new", Modifiers::none());
+    assert_eq!(tabs(cx), (before + 1, Some(before), true), "one new conversation, last and in front");
+    // a right-click has the bar's menu; its first item is New Agent
+    let at = cx.debug_bounds("tab-new").expect("the +").center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+    assert_eq!(tabs(cx).0, before + 1, "a right-click only opens the menu");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(tabs(cx).0, before + 2, "New Agent, from the menu");
 }
 
 #[test]

@@ -1466,7 +1466,7 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = crate::servers::color(&self.server, cx);
         let panels = crate::settings::get(cx).panels;
         v_flex()
@@ -1511,7 +1511,7 @@ impl Render for Workspace {
                                             }
                                         })
                                         // the terminal never takes the room Claude's messages and message box need
-                                        .child(resizable_panel().size_range(px(300.)..Pixels::MAX).child(v_flex().size_full().child(self.tab_bar(cx)).child(div().flex_1().min_h_0().child(self.editor_area(cx)))))
+                                        .child(resizable_panel().size_range(px(300.)..Pixels::MAX).child(v_flex().size_full().child(self.tab_bar(window, cx)).child(div().flex_1().min_h_0().child(self.editor_area(cx)))))
                                         .child(resizable_panel().size(px(panels.terminal())).size_range(px(60.)..Pixels::MAX).visible(self.terminal_open).child(self.terminal_box(cx))),
                                 )
                                 .child(seam::shade(seam::From::Left)),
