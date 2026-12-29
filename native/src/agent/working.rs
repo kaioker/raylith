@@ -1,5 +1,5 @@
-//! The sign in the message box's title while the agent is at work: a spinner, what
-//! it's doing and for how long; amber once it waits for you. It's where you look
+//! The sign in the message box's title while the agent is at work: a spinner and for
+//! how long; amber once it waits for you. What it's doing is in the pane's top bar. It's where you look
 //! when you wonder, and it doesn't scroll away with the messages.
 
 use super::*;
@@ -86,6 +86,13 @@ impl AgentPane {
         cx.notify();
     }
 
+    /// Scrolls the conversation, as the wheel would.
+    #[cfg(test)]
+    pub fn scroll_log(&mut self, by: f32, cx: &mut Context<Self>) {
+        self.log.scroll_by(px(by));
+        cx.notify();
+    }
+
     /// On the right of the message box's title, over the server's color.
     pub(super) fn working_sign(&self) -> Option<AnyElement> {
         let state = self.state();
@@ -103,7 +110,6 @@ impl AgentPane {
             State::Busy => {
                 let time = self.current.as_ref().and_then(|sid| self.began.get(sid)).map(|t| clock(t.elapsed().as_secs()));
                 sign.child(motion::spinner(hex(theme::WHITE), px(14.)))
-                    .child(div().min_w_0().truncate().text_xs().child(self.doing()))
                     .children(time.map(|t| div().flex_none().text_xs().child(t)))
             }
         };

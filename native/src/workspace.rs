@@ -142,7 +142,10 @@ pub struct Workspace {
     /// the conversation used last: the status bar's, and where files are mentioned.
     /// Its tab may be closed (or never opened); showing Claude then opens one.
     agent: Claude,
-    terminal: Entity<TerminalView>,
+    /// the terminals, side by side (shells.rs); never none
+    terms: Vec<shells::Shell>,
+    /// the one used last, by place: commands Raylith runs go there
+    term_last: usize,
     terminal_open: bool,
     tabs: Vec<Tab>,
     /// the tab in front (None only while there are none)
@@ -256,7 +259,6 @@ impl Workspace {
             Some(_) => Begin::This(Box::default()),
         };
         let agent = Self::new_pane(&rpc, &target.root, &server, begin, window, cx);
-        let terminal = cx.new(|cx| TerminalView::new(rpc.clone(), cx));
         let subs = vec![
             crate::servers::watch(cx),
             Self::keep_idle_exit(cx),
@@ -293,7 +295,8 @@ impl Workspace {
             settings_page: None,
             settings_last: prefs::Page::Raylith,
             agent,
-            terminal,
+            terms: Vec::new(),
+            term_last: 0,
             terminal_open: tab.is_none(), // a pulled-out tab has its window to itself
             tabs: Vec::new(),
             active: None,
@@ -316,6 +319,11 @@ impl Workspace {
             _tasks: tasks,
         };
         this.send_idle_exit(cx);
+        // the shells left running here come back to a window of its own, not to a tab's
+        this.add_terminal(tab.is_none(), window, cx);
+        if tab.is_none() {
+            this.take_shells(window, cx);
+        }
         // a window of its own opens as the last one here was left, and keeps the
         // daemon told (layout.rs); a tab pulled out into a window leaves that alone
         if tab.is_none() {
@@ -381,6 +389,7 @@ impl Workspace {
                 None => pane.update(cx, |a, cx| a.open(sid.clone(), cx)),
             },
             AgentEvent::RunInTerminal(cmd) => self.run_in_terminal(cmd, cx),
+            AgentEvent::FillTerminal(cmd) => self.fill_terminal(cmd, window, cx),
             AgentEvent::Review(r) => self.open_review(pane, r, window, cx),
             AgentEvent::ReviewClosed(id) => {
                 if let Some(i) = self.tabs.iter().position(|t| t.review.as_ref().is_some_and(|(r, _)| r.read(cx).id == *id)) {
@@ -613,8 +622,8 @@ impl Workspace {
     /// selected terminal output, whichever has focus.
     fn ask_claude(&mut self, _: &AskClaude, window: &mut Window, cx: &mut Context<Self>) {
         let files = if self.tree.read(cx).has_focus(window, cx) { self.tree.read(cx).selection() } else { Vec::new() };
-        let term_focused = self.terminal.read(cx).focus_handle(cx).contains_focused(window, cx);
-        let out = if term_focused && self.terminal.read(cx).has_selection() { self.terminal.update(cx, |t, cx| t.take_selection(cx)) } else { None };
+        let term_focused = self.terminal().read(cx).focus_handle(cx).contains_focused(window, cx);
+        let out = if term_focused && self.terminal().read(cx).has_selection() { self.terminal().clone().update(cx, |t, cx| t.take_selection(cx)) } else { None };
         if files.is_empty() {
             self.show_claude(window, cx);
         } else {
@@ -628,7 +637,7 @@ impl Workspace {
     /// Shows the terminal and types `cmd` into it (installs, logins, gh).
     pub fn run_in_terminal(&mut self, cmd: &str, cx: &mut Context<Self>) {
         self.terminal_open = true;
-        self.terminal.update(cx, |t, cx| t.run(cmd, cx));
+        self.terminal().clone().update(cx, |t, cx| t.run(cmd, cx));
         cx.notify();
     }
 
@@ -636,8 +645,8 @@ impl Workspace {
     fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_open = !self.terminal_open;
         if self.terminal_open {
-            self.terminal.read(cx).focus_handle(cx).focus(window, cx);
-        } else if self.terminal.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            self.terminal().read(cx).focus_handle(cx).focus(window, cx);
+        } else if self.terminal().read(cx).focus_handle(cx).contains_focused(window, cx) {
             self.focus.focus(window, cx);
         }
         cx.notify();
@@ -1073,17 +1082,17 @@ impl Workspace {
             h_flex()
                 .w_full()
                 .gap(px(14.))
-                .pr(px(14.))
+                .pr(theme::TOP_BAR_END)
                 .text_color(hex(theme::CARD))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor"))
                 .children(self.menus.clone())
                 // no width of its own: a long path is cut short rather than pushing the buttons out
                 .child(div().w(px(0.)).flex_grow(1.).text_sm().text_color(hex(theme::PAGE)).truncate().child(self.target.root.clone()))
+                .child(bar_button("disconnect", crate::icons::extra(gpui_kit::assets::IconName::House), "Disconnect: back to the hosts and folders").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))))
                 .child(
                     bar_button("new-window", crate::icons::extra(gpui_kit::assets::IconName::AppWindow), if cfg!(target_os = "macos") { "New window (⌘⇧N)" } else { "New window (Ctrl+Shift+N)" })
                         .on_click(|_, _, cx| crate::open_raylith_window(cx)),
                 )
-                .child(bar_button("disconnect", crate::icons::extra(gpui_kit::assets::IconName::House), "Disconnect: back to the hosts and folders").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))))
                 .child(bar_button("settings", crate::icons::extra(gpui_kit::assets::IconName::Settings), if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }).on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx)))),
         )
     }
@@ -1159,28 +1168,6 @@ impl Workspace {
                     .child(motion::sheet_shade(self.side_strip.clone())),
             )
             .child(div().flex_1().min_h_0().child(motion::fade(div().size_full().child(panel), ("side-pane", u64::from(on)))))
-    }
-
-    fn terminal_box(&self, cx: &App) -> impl IntoElement {
-        v_flex()
-            .debug_selector(|| "terminal".into())
-            .relative()
-            .size_full()
-            .bg(hex(theme::TERMINAL))
-            .child(
-                h_flex()
-                    .h(px(34.))
-                    .flex_none()
-                    .px(px(12.))
-                    .gap_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hex(theme::PAGE))
-                    .child("TERMINAL")
-                    .child(div().px_2().py(px(2.)).round_sm().bg(hex(crate::servers::color(&self.server, cx))).text_color(hex(theme::WHITE)).child(self.place())),
-            )
-            .child(div().flex_1().min_h_0().child(self.terminal.clone()))
-            .child(seam::shade(seam::From::Above))
     }
 
     /// The bottom bar for a day of work: where you are (host, branch, changes),
@@ -1420,7 +1407,7 @@ fn level_color(pct: u32) -> Hsla {
     } else if pct >= 80 {
         hex(theme::WARNING_LIGHT)
     } else {
-        hex(theme::TEAL)
+        hex(theme::accent())
     }
 }
 
@@ -1455,7 +1442,7 @@ fn tab_name(t: &Tab) -> String {
 }
 
 /// An icon button for the dark top bar: light icon, faint hover, a tooltip.
-pub(crate) fn bar_button(id: &'static str, icon: impl Into<gpui_kit::component::Icon>, tip: &'static str) -> Stateful<Div> {
+pub(crate) fn bar_button(id: impl Into<ElementId>, icon: impl Into<gpui_kit::component::Icon>, tip: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(24.))
@@ -1479,6 +1466,7 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = crate::servers::color(&self.server, cx);
+        theme::use_accent(color, cx);
         let panels = crate::settings::get(cx).panels;
         let here = self.here(cx);
         if let Some(m) = &self.menus {
@@ -1531,7 +1519,13 @@ impl Render for Workspace {
                         )),
                 )
                 .when(self.usage_open.is_open(), |d| d.child(motion::rise(self.usage_popover(cx), "usage-in")))
-                .when_some(self.settings_page, |d, page| d.child(motion::fade(self.settings_sheet(page, cx), "settings-in")))
+                .when_some(self.settings_page, |d, page| {
+                    // Raylith's own, so teal
+                    theme::use_accent(theme::TEAL, cx);
+                    let sheet = theme::teal(motion::fade(self.settings_sheet(page, cx), "settings-in"));
+                    theme::use_accent(color, cx);
+                    d.child(sheet)
+                })
                 .when(self.lost, |d| {
                 let lost = div()
                         .absolute()
@@ -1567,6 +1561,7 @@ mod leave;
 mod naming;
 mod prefs;
 mod quit;
+mod shells;
 mod tabs;
 
 pub use carry::Carried;

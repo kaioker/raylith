@@ -105,6 +105,50 @@ fn shots_workspace() {
     });
     shots::run(&mut cx, 800);
     shots::save(&mut cx, w.into(), "waiting");
+    // an edit, showing what it changed
+    cx.update(|cx| {
+        ws.update(cx, |w, cx| {
+            w.agent.pane.update(cx, |p, cx| p.pretend_edit("[profile.dev]\nopt-level = 3\ndebug = true\n", "[profile.dev]\n# quicker builds\nopt-level = 1\ndebug = true\n", cx));
+        })
+    });
+    shots::run(&mut cx, 800);
+    shots::save(&mut cx, w.into(), "edit");
+    // code in an answer
+    cx.update(|cx| {
+        ws.update(cx, |w, cx| {
+            let said = "The release build is what's slow. Try this:\n\n```bash\ncd /srv/app && git pull --rebase\ncargo build --release 2>&1 | grep \"warning\" # what's left\n```\n\nThen set `opt-level` in the profile:\n\n```rust\n// quicker builds\nfn level(fast: bool) -> &'static str {\n    if fast { \"1\" } else { \"3\" }\n}\n```\n\n```\nmake all\n```";
+            w.agent.pane.update(cx, |p, cx| p.pretend_said(said, cx));
+        })
+    });
+    shots::run(&mut cx, 1500);
+    shots::save(&mut cx, w.into(), "code");
+    // signing in to Claude: the page is open, and the card waits for its code
+    let page = |url: &'static str| {
+        crate::testkit::stand_in(move |method, _| {
+            if method == "login.wait" {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+            Ok(serde_json::json!({ "url": url, "code": if url.contains("github") { "AB12-CD34" } else { "" }, "paste": !url.contains("github") }))
+        })
+    };
+    let rpc = page("https://claude.ai/oauth/authorize");
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_signin(Some(rpc), cx))));
+    shots::run(&mut cx, 800);
+    shots::save(&mut cx, w.into(), "signin");
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_signin(None, cx))));
+    // three terminals side by side, one with a command running
+    let split = |cx: &mut gpui::HeadlessAppContext, cmd: &str| {
+        cx.update(|cx| w.update(cx, |ws, window, cx| ws.split_terminal(window, cx)).expect("window"));
+        shots::run(cx, 400);
+        cx.update(|cx| ws.update(cx, |w, cx| w.run_in_terminal(cmd, cx)));
+        shots::run(cx, 800);
+    };
+    split(&mut cx, "ls");
+    split(&mut cx, "printf '\\033]2;npm run dev\\007'; sleep 60");
+    shots::save(&mut cx, w.into(), "terminals");
+    // scrolled up: the conversation fades into the message box
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.scroll_log(-190., cx))));
+    shots::save(&mut cx, w.into(), "scrolled");
     // all the thinking folded, and the commands
     cx.update(|cx| crate::settings::update(cx, |s| s.thoughts_folded = true));
     shots::run(&mut cx, 800);

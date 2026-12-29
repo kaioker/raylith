@@ -44,7 +44,7 @@ impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let loose = self.ws.read_with(cx, |w, _| w.drag.as_ref().is_some_and(|d| d.out)).unwrap_or(false);
         div().when(loose, |d| {
-            let tab = h_flex().h(px(30.)).px_3().bg(hex(theme::CARD)).border_1().border_color(hex(theme::TEAL)).lift().text_sm().text_color(hex(theme::INK));
+            let tab = h_flex().h(px(30.)).px_3().bg(hex(theme::CARD)).border_1().border_color(hex(theme::accent())).lift().text_sm().text_color(hex(theme::INK));
             d.child(tab.child(div().max_w(px(220.)).truncate().child(self.name.clone())))
         })
     }
@@ -429,8 +429,8 @@ impl Workspace {
             .cursor_pointer()
             .when(claude.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD).child(match state {
                 // at work, its bot is a spinner: seen from any tab, and squeezed too
-                State::Busy => motion::spinner(hex(theme::TEAL_STRONG), px(14.)).into_any_element(),
-                _ => gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::TEAL_STRONG)).into_any_element(),
+                State::Busy => motion::spinner(hex(theme::accent_strong()), px(14.)).into_any_element(),
+                _ => gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::accent_strong())).into_any_element(),
             }))
             .when(t.review.is_some() && depth == 0, |d| d.text_color(hex(theme::WARNING_STRONG)))
             .when(t.dirty, |d| d.italic())

@@ -3,6 +3,7 @@
 //! collapsed host groups. One JSON file in the platform's config folder.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -29,6 +30,29 @@ pub struct Store {
     pub last_host: String,
     pub last_folder: String,
     pub collapsed_groups: Vec<String>,
+    /// where each host in the ssh config is, by its name there: how one is known again
+    /// under another name. Those gone from the config stay, until they turn up
+    pub hosts: BTreeMap<String, Address>,
+}
+
+/// Where a host is, as the ssh config has it.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Address {
+    pub host: String,
+    pub port: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub user: String,
+}
+
+impl Address {
+    pub fn of(h: &raylith_connect::ssh_config::SshHost) -> Address {
+        Address {
+            host: h.hostname.as_ref().unwrap_or(&h.alias).to_lowercase(), // as ssh does without a HostName
+            port: h.port.clone().unwrap_or_else(|| "22".into()),
+            user: h.user.clone().unwrap_or_default(),
+        }
+    }
 }
 
 #[cfg(not(test))]
@@ -66,6 +90,44 @@ impl Store {
         self.recent.retain(|x| !(&x.mode == mode && x.host == host && x.root == root));
     }
 
+    /// The ssh config names these hosts now. Gives those that go by another name than
+    /// before, (old, new): one that's gone, where a single host has its address now.
+    pub fn see_hosts(&mut self, now: &BTreeMap<String, Address>) -> Vec<(String, String)> {
+        let mut renamed = Vec::new();
+        for (old, was) in self.hosts.iter().filter(|(name, _)| !now.contains_key(*name)) {
+            let there: Vec<_> = now.iter().filter(|(_, a)| (&a.host, &a.port) == (&was.host, &was.port)).collect();
+            // several names for one machine: the one with the same user
+            let new = match there[..] {
+                [one] => Some(one),
+                _ => {
+                    let mut same = there.into_iter().filter(|(_, a)| a.user == was.user);
+                    same.next().filter(|_| same.next().is_none())
+                }
+            };
+            if let Some((new, _)) = new {
+                renamed.push((old.clone(), new.clone()));
+            }
+        }
+        for (old, new) in &renamed {
+            self.rename_host(old, new);
+        }
+        self.hosts.extend(now.iter().map(|(n, a)| (n.clone(), a.clone())));
+        renamed
+    }
+
+    /// What's kept under host `old` goes to `new`, with what's already there.
+    pub fn rename_host(&mut self, old: &str, new: &str) {
+        let mut seen = std::collections::HashSet::new();
+        for r in self.recent.iter_mut().filter(|r| r.mode == Mode::Ssh && r.host == old) {
+            r.host = new.to_string();
+        }
+        self.recent.retain(|r| r.host != new || r.mode != Mode::Ssh || seen.insert(trim_slash(&r.root)));
+        if self.last_host == old {
+            self.last_host = new.to_string();
+        }
+        self.hosts.remove(old);
+    }
+
     pub fn folders_for(&self, mode: &Mode, host: &str) -> Vec<&Recent> {
         self.recent.iter().filter(|r| &r.mode == mode && r.host == host).collect()
     }
@@ -93,7 +155,43 @@ pub fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Store, path};
+    use super::{Address, Mode, Recent, Store, path};
+    use std::collections::BTreeMap;
+
+    fn hosts(list: &[(&str, &str, &str)]) -> BTreeMap<String, Address> {
+        list.iter().map(|(name, host, user)| (name.to_string(), Address { host: host.to_string(), port: "22".into(), user: user.to_string() })).collect()
+    }
+
+    #[test]
+    fn folders_follow_a_renamed_host() {
+        let mut s = Store { last_host: "old".into(), ..Default::default() };
+        for (host, root) in [("old", "/srv/a"), ("old", "/srv/b"), ("other", "/srv/a")] {
+            s.remember(Recent { mode: Mode::Ssh, host: host.into(), root: root.into(), at: 1 });
+        }
+        assert!(s.see_hosts(&hosts(&[("old", "10.0.0.1", "me"), ("other", "10.0.0.2", "me")])).is_empty());
+        // a folder opened under the new name already isn't listed twice
+        s.remember(Recent { mode: Mode::Ssh, host: "new".into(), root: "/srv/a/".into(), at: 2 });
+        let now = hosts(&[("new", "10.0.0.1", "me"), ("other", "10.0.0.2", "me")]);
+        assert_eq!(s.see_hosts(&now), [("old".to_string(), "new".to_string())]);
+        assert_eq!(s.folders_for(&Mode::Ssh, "new").len(), 2);
+        assert!(s.folders_for(&Mode::Ssh, "old").is_empty() && s.folders_for(&Mode::Ssh, "other").len() == 1);
+        assert_eq!(s.last_host, "new");
+        assert!(s.see_hosts(&now).is_empty(), "once is enough");
+    }
+
+    #[test]
+    fn a_host_is_only_renamed_when_its_clear_which_it_is() {
+        let was = hosts(&[("old", "10.0.0.1", "me")]);
+        let after = |now: &[(&str, &str, &str)]| Store { hosts: was.clone(), ..Default::default() }.see_hosts(&hosts(now));
+        assert!(after(&[]).is_empty(), "a config that can't be read renames nothing");
+        assert!(after(&[("new", "10.0.0.9", "me")]).is_empty(), "that's another machine");
+        assert!(after(&[("a", "10.0.0.1", "me"), ("b", "10.0.0.1", "me")]).is_empty(), "either could be it");
+        assert_eq!(after(&[("a", "10.0.0.1", "root"), ("b", "10.0.0.1", "me")]), [("old".to_string(), "b".to_string())]);
+        // gone for a while, then back under another name
+        let mut s = Store { hosts: was.clone(), ..Default::default() };
+        s.see_hosts(&hosts(&[]));
+        assert_eq!(s.see_hosts(&hosts(&[("new", "10.0.0.1", "me")])).len(), 1);
+    }
 
     #[test]
     fn a_test_keeps_its_files_when_another_deletes_its_own() {

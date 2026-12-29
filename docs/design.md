@@ -33,6 +33,8 @@ The top bar and the footer are the frame. They aren't in the pile, so they cast 
 - **Neighbours differ in shade**, so they read as two areas even without the shade between them. That's why the footer isn't the terminal's grey.
 - **Areas have square corners.** The shade says what's on top. Curves are for what lies in an area: tabs, cards, buttons, menus.
 - **Scrolled content goes under what's above it.** `seam::scrolled` adds the shade as it scrolls and shows nothing at the top: in the explorer, code and Claude. (Not in diffs: that component keeps its scroll position to itself.) Not under a row of tabs: the front tab is one with its page, and the page's shade along the bar's bottom is the tabs' own (see "Tabs stack").
+- **What goes on below fades out.** `seam::more_below`, where the conversation meets the message box, and nothing at its end.
+- **Two terminals side by side are one dark area**, so `seam::between` draws the one line there is between them.
 - **Tabs stack.** Each tab casts a soft shade on the lower tabs beside it, the front one most; nothing behind a tab ever shades it. The shade runs straight down a tab's sides, under its feet, and the front tab's page shades the bar's whole bottom edge the same way (`motion::sheet_shade`), so shades meet and never just stop.
 - **Every tab stays in sight.** A tab bar never scrolls: the front tab and the one the pointer rests on say their whole name, the rest share what's left and cut theirs short with "…". A tab too narrow for its × goes without it, and an agent tab too narrow for a few letters is known by its bot alone. The one under the pointer keeps its name until the pointer rests on another or leaves the bar, so the tabs making room never take it away from under the pointer. The + for a new tab follows the last one and never gives up its place.
 - **Dividers appear when they're useful.** `seam::handle`: nothing at rest, a line under the pointer and while dragging.
@@ -44,9 +46,8 @@ Paint with a name, never with a number. The names say what a colour is for:
 
 | Name | Colour | For |
 |---|---|---|
-| `TEAL` | `#008782` | the accent: fills, outlines, marks |
+| `TEAL` | `#008782` | Raylith's accent, and this computer's: fills, outlines, marks |
 | `TEAL_STRONG` | `#00706c` | the accent as text on a light ground |
-| `TEAL_DEEP` | `#005c59` | the accent as text on a tool's card |
 | `INK` | `#272727` | text; the top bar and the terminal |
 | `FOOTER` | `#333333` | the footer |
 | `CHROME` | `#414141` | cards in Changes; quiet text on a light ground |
@@ -63,17 +64,19 @@ Paint with a name, never with a number. The names say what a colour is for:
 | `WARNING_STRONG` | `#8a5500` | the same as text |
 | `WARNING_SOFT` | `#fbe7b8` | a ground for it |
 | `WARNING_LIGHT` | `#f2c94c` | on a dark ground |
+| `ADDED` | `#256018` | lines and files that came, whatever the accent |
 | `DANGER` | `#c22a1f` | failed, deleted, can't be undone |
 | `DANGER_DEEP` | `#a3190f` | the same as text on a tool's card |
 | `DANGER_SOFT` | `#fde3e0` | a ground for it |
 | `DANGER_LIGHT` | `#ff8a7a` | on a dark ground |
 | `DANGER_FILL` | `#e0533f` | a meter that's nearly full |
 
-- **What Claude says is the lightest.** Its messages are `CARD`, on the way to an answer and at the end; its tools are `TOOL`, a shade darker; its thinking is `CARD` at 35% over the page, darker still. A shell command is a piece of terminal: `theme::like_terminal`, with its parts in the ANSI colours.
+- **What Claude says is the lightest.** Its messages are `CARD`, on the way to an answer and at the end; its tools are `TOOL`, a shade darker; its thinking is `CARD` at 35% over the page, darker still. A shell command is a piece of terminal: `theme::like_terminal`, with its parts in the ANSI colours. So is code in a message (`agent/code.rs`), whatever its language: `theme::terminal_code`.
 - **Plain is for marks, `_STRONG` is for text, `_SOFT` is a ground, `_LIGHT` is for dark grounds.**
 - **Text has a contrast of at least 4.5 with what's behind it.** Quiet text and white on teal may go down to 4.3, where Azule's own greys and teal sit. `design_tests.rs` lists the pairs in use; add yours.
 - **Nothing on the explorer's grey is dimmer than `CARD`.** It's a middle grey, so there's no room. Use size instead.
-- **The server's colour is for saying which server this is**: the accent lines, dividers, its name, the message box. Not for decoration.
+- **The accent is the server's colour in its windows, and teal in what's Raylith's own**: the hosts screen and settings. Paint with `theme::accent()`, `accent_strong()` (text on a light ground) and `accent_deep()` (text on a tool's card); `TEAL` itself is only for those two. A window's outermost view calls `theme::use_accent` first, and `theme::teal` wraps what's Raylith's in a server's window.
+- **What's added is green and what's removed is red**, whatever the accent: a server can be red.
 
 Colours that aren't Raylith's to choose have tables of their own: file types in `icons.rs`, servers in `servers.rs`, the terminal's ANSI set, the history's branches and Monaco's code colours in `theme.rs`.
 

@@ -236,3 +236,50 @@ fn a_right_click_takes_a_folder_off_the_list() {
     assert_eq!(roots(cx), ["/srv/menu-kept"]);
     assert_eq!(Store::load().folders_for(&Mode::Ssh, "menu-host").len(), 1, "it's back after a restart");
 }
+
+#[test]
+#[ignore]
+fn a_host_under_an_old_name_can_be_told_its_new_one() {
+    use raylith_connect::ssh_config::{SshGroup, SshHost};
+    let host = |alias: &str, at: &str| SshHost { alias: alias.into(), hostname: Some(at.into()), user: None, port: None };
+    let group = |hosts| vec![SshGroup { name: "Test".into(), file: "test".into(), hosts }];
+    let mut store = Store { last_host: "was-a".into(), last_mode: Some(Mode::Ssh), ..Default::default() };
+    for (host, root) in [("was-a", "/srv/one"), ("was-b", "/srv/two")] {
+        store.remember(Recent { mode: Mode::Ssh, host: host.into(), root: root.into(), at: 1 });
+    }
+    store.save();
+    let (view, cx) = open();
+    cx.run_until_parked();
+    let folders = |cx: &mut VisualTestContext, host: &str| view.read_with(cx, |v, _| v.store.folders_for(&Mode::Ssh, host).len());
+    let read = |cx: &mut VisualTestContext, groups: Vec<SshGroup>| {
+        view.update_in(cx, |v, window, cx| {
+            v.see_hosts(&groups, window, cx);
+            v.groups = groups;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    // the same address under another name: its folders, color and settings go along
+    read(cx, group(vec![host("was-a", "10.9.9.1")]));
+    cx.update(|_, cx| {
+        crate::servers::set("was-a", "Pink", cx);
+        crate::settings::update(cx, |s| s.connections.entry("was-a".into()).or_default().set(crate::settings::Pick::ClaudeModel, Some("opus".into())));
+    });
+    read(cx, group(vec![host("is-a", "10.9.9.1"), host("is-b", "10.9.9.2")]));
+    assert_eq!((folders(cx, "is-a"), folders(cx, "was-a")), (1, 0));
+    assert_eq!(view.read_with(cx, |v, cx| v.host_text(cx)), "is-a", "the form has the old name");
+    cx.update(|_, cx| {
+        assert_eq!(crate::servers::known("is-a", cx), crate::servers::known("was-a", cx));
+        assert!(crate::settings::get(cx).connections.contains_key("is-a"));
+    });
+    // one nothing's known about is said by hand: right-click, This Host Is Now, the second host
+    assert_eq!(folders(cx, "was-b"), 1);
+    let at = cx.debug_bounds("host-was-b-false").expect("it's under Other hosts").center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down right down enter");
+    cx.run_until_parked();
+    assert_eq!((folders(cx, "is-a") + folders(cx, "is-b"), folders(cx, "was-b")), (2, 0), "it's still under the old name");
+    assert!(Store::load().folders_for(&Mode::Ssh, "was-b").is_empty(), "it's back after a restart");
+}

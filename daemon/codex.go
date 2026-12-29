@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -770,6 +771,8 @@ func (h *codexHandler) request(id json.RawMessage, method string, params json.Ra
 
 // elicit shows a link Codex wants opened (ChatGPT's sign-in page and its
 // code), in the conversation, and says it was shown.
+var deviceCode = regexp.MustCompile(`\b[0-9A-Z]{4}-[0-9A-Z]{4,5}\b`)
+
 func (h *codexHandler) elicit(id json.RawMessage, params json.RawMessage) {
 	var p struct {
 		Mode    string `json:"mode"`
@@ -781,6 +784,10 @@ func (h *codexHandler) elicit(id json.RawMessage, params json.RawMessage) {
 		return
 	}
 	h.s.emitMsg(assistant(map[string]any{"type": "text", "text": fmt.Sprintf("**%s**\n\n[%s](%s)", p.Message, p.URL, p.URL)}))
+	// the window showing it opens the page, with the code to paste there copied
+	h.s.a.hmu.Lock()
+	h.s.a.srv.broadcastAgent(event{Event: "agent.page", Data: map[string]any{"sid": h.s.ID, "url": p.URL, "code": deviceCode.FindString(p.Message)}}, h.s.ID)
+	h.s.a.hmu.Unlock()
 	h.conn.reply(id, map[string]any{"action": "accept"})
 }
 

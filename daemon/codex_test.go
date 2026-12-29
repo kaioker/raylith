@@ -395,6 +395,9 @@ func TestCodexDeviceCodeSignIn(t *testing.T) {
 	if !strings.Contains(text, "ABCD-1234") || !strings.Contains(text, "(https://auth.example/device)") {
 		t.Fatalf("sign-in shown as %q", text)
 	}
+	if code := deviceCode.FindString(text); code != "ABCD-1234" {
+		t.Fatalf("the code to copy is %q", code)
+	}
 }
 
 func TestCodexOptions(t *testing.T) {

@@ -30,7 +30,7 @@ actions!(
         // Agent
         NewConversation, ShowConversations, NextWaiting, StopAgent, AttachFiles, MentionItems, ShareFile, ShareItems, RefreshUsage, SignIn, CheckInstall,
         // Git and Terminal
-        Commit, Push, Publish, OpenRepository, RefreshGit, ClearTerminal,
+        Commit, Push, Publish, OpenRepository, RefreshGit, ClearTerminal, SplitTerminal, CloseTerminal,
         // Settings and Window
         ServerSettings, GitSettings, MoveTabToWindow,
     ]
@@ -412,7 +412,7 @@ fn git() -> Menu {
 }
 
 fn terminal(on: &Here) -> Menu {
-    Menu::new("Terminal").items([item("Show Terminal", ToggleTerminal).checked(on.terminal), item("Go to Terminal", FocusTerminal), sep(), item("Clear", ClearTerminal)])
+    Menu::new("Terminal").items([item("Show Terminal", ToggleTerminal).checked(on.terminal), item("Go to Terminal", FocusTerminal), sep(), item("Split Terminal", SplitTerminal), item("Close Terminal", CloseTerminal), sep(), item("Clear", ClearTerminal)])
 }
 
 fn window(on: &Here) -> Menu {

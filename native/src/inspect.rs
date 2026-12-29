@@ -242,7 +242,7 @@ fn lines_of(s: &Stat) -> Vec<Line> {
 
 fn grid(lines: Vec<Line>, mono: SharedString) -> Div {
     v_flex().gap(px(3.)).text_sm().children(lines.into_iter().map(|l| match l {
-        Line::Section(t) => div().pt_2().pb(px(2.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child(t.to_uppercase()).into_any_element(),
+        Line::Section(t) => div().pt_2().pb(px(2.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::accent_strong())).child(t.to_uppercase()).into_any_element(),
         Line::Row(k, v, m) => h_flex()
             .items_start()
             .gap_3()

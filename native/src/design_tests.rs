@@ -121,7 +121,7 @@ const QUIET: f32 = 4.3;
 
 /// Every text colour with every ground it's on.
 #[rustfmt::skip]
-const PAIRS: [(&str, u32, u32, f32); 45] = [
+const PAIRS: [(&str, u32, u32, f32); 48] = [
     ("code", INK, WHITE, TEXT),
     ("a card", INK, CARD, TEXT),
     ("the page", INK, PAGE, TEXT),
@@ -158,7 +158,10 @@ const PAIRS: [(&str, u32, u32, f32); 45] = [
     ("a message in the footer", DANGER_SOFT, FOOTER, TEXT),
     ("quiet, in the footer", PAGE, FOOTER, TEXT),
     ("quiet, on a tool's card", CHROME, TOOL, TEXT),
-    ("a tool's name", TEAL_DEEP, TOOL, TEXT),
+    ("lines added, on a card", ADDED, CARD, TEXT),
+    ("lines added, on a tool's card", ADDED, TOOL, TEXT),
+    ("lines added, in a review", ADDED, WARNING_SOFT, TEXT),
+    ("a file added", WHITE, ADDED, TEXT),
     ("a tool's name, failed", DANGER_DEEP, TOOL, TEXT),
     ("a command's program", shell::COMMAND, TERMINAL, TEXT),
     ("a command's flags", shell::FLAG, TERMINAL, TEXT),
@@ -174,7 +177,17 @@ fn text_can_be_read() {
     let faint: Vec<String> = PAIRS.iter().map(|(what, text, ground, least)| (what, contrast(*text, *ground), least)).filter(|(_, c, least)| c < least).map(|(what, c, least)| format!("{what}: {c:.2}, needs {least}")).collect();
     assert!(faint.is_empty(), "too faint: {faint:#?}");
     for (name, color) in crate::servers::COLORS {
-        assert!(contrast(WHITE, color) >= QUIET, "white on the server colour {name}: {:.2}", contrast(WHITE, color));
+        // it's the accent in that server's windows
+        for (what, text, ground, least) in [
+            ("white on it", WHITE, color, QUIET),
+            ("white on it, under the pointer", WHITE, strong(color), TEXT),
+            ("text in it on a card", strong(color), CARD, TEXT),
+            ("text in it on a warning", strong(color), WARNING_SOFT, TEXT),
+            ("a tool's name", deep(color), TOOL, TEXT),
+        ] {
+            let c = contrast(text, ground);
+            assert!(c >= least, "the server colour {name}, {what}: {c:.2}, needs {least}");
+        }
     }
 }
 

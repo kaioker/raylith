@@ -210,14 +210,14 @@ impl ConnectView {
             _tasks: Vec::new(),
             suggest_task: None,
         };
-        this.load_hosts(cx);
+        this.load_hosts(window, cx);
         // back from editing ~/.ssh/config: pick up the changes
         this._subs.push(crate::servers::watch(cx));
         this._subs.push(cx.observe_global_in::<Prompts>(window, |this, window, cx| this.sync_prompt(window, cx)));
         this.sync_prompt(window, cx);
         this._subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() && !this.busy {
-                this.load_hosts(cx);
+                this.load_hosts(window, cx);
             }
         }));
         // opened with Cmd-click on a host or folder: pick it, or connect right away
@@ -278,19 +278,56 @@ impl ConnectView {
         }
     }
 
-    fn load_hosts(&mut self, cx: &mut Context<Self>) {
-        let task = cx.spawn(async move |this, cx| {
+    fn load_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let (groups, id) = cx.background_spawn(async { (ssh_config::load(), raylith_connect::local_identity()) }).await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if this.groups.is_empty() {
                     this.revealed = None; // the rows are only now where they belong
                 }
+                this.see_hosts(&groups, window, cx);
                 this.groups = groups;
                 this.local_id = id;
                 cx.notify();
             });
         });
         self._tasks.push(task);
+    }
+
+    /// Hosts that got another name in the ssh config keep what they had under the old one.
+    fn see_hosts(&mut self, groups: &[ssh_config::SshGroup], window: &mut Window, cx: &mut Context<Self>) {
+        let now = groups.iter().flat_map(|g| &g.hosts).map(|h| (h.alias.clone(), store::Address::of(h))).collect();
+        self.store = Store::load(); // another window may have been at it
+        let before = self.store.hosts.clone();
+        let renamed = self.store.see_hosts(&now);
+        for (old, new) in &renamed {
+            self.renamed(old, new, window, cx);
+        }
+        if self.store.hosts != before {
+            self.store.save();
+        }
+    }
+
+    /// The host was renamed: its color, its settings and what the form says go along.
+    fn renamed(&mut self, old: &str, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        crate::servers::renamed(old, new, cx);
+        if let Some(own) = crate::settings::get(cx).connections.get(old).cloned() {
+            crate::settings::update(cx, |s| {
+                s.connections.entry(new.to_string()).or_insert(own);
+            });
+        }
+        if self.mode == Mode::Ssh && self.host_text(cx) == old {
+            self.host.update(cx, |s, cx| s.set_value(new.to_string(), window, cx));
+        }
+        crate::menus::show_recent(&self.store, cx);
+        cx.notify();
+    }
+
+    /// You say host `old`, which the ssh config doesn't have, is `new` there.
+    fn is_now(&mut self, old: &str, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.rename_host(old, new);
+        self.store.save();
+        self.renamed(old, new, window, cx);
     }
 
     fn host_text(&self, cx: &App) -> String {
@@ -566,7 +603,9 @@ impl ConnectView {
         }
         let reveal = Reveal { scroll: self.hosts_scroll.clone(), due: self.reveal_due.clone() };
         let mut rows: Vec<AnyElement> = Vec::new();
+        let known: Rc<Vec<String>> = Rc::new(self.groups.iter().flat_map(|g| &g.hosts).map(|h| h.alias.clone()).collect());
         let section = |this: &mut Self, name: &str, file: Option<String>, hosts: Vec<(Mode, String, String, String)>, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>| {
+            let other = name == OTHERS && file.is_none();
             let mut shown = Vec::new();
             for (mode, alias, label, detail) in hosts {
                 let mounts: Vec<Recent> = this
@@ -587,7 +626,8 @@ impl ConnectView {
             let mut inner: Vec<AnyElement> = Vec::new();
             for (k, (mode, alias, label, detail, mounts)) in shown.into_iter().enumerate() {
                 // a host and its folders, with a line under them where another host follows
-                let host = host_row(&mode, &alias, &label, &detail, picked.is_host(&mode, &alias).then_some(&reveal), cx).into_any_element();
+                let host = host_row(&mode, &alias, &label, &detail, picked.is_host(&mode, &alias).then_some(&reveal), cx);
+                let host = if other { renamed_menu(host, alias.clone(), known.clone(), cx).into_any_element() } else { host.into_any_element() };
                 let folders = (!mounts.is_empty()).then(|| {
                     let rows: Vec<_> = mounts.iter().map(|r| mount_row(r, fit.beside, picked.is_folder(r).then_some(&reveal), cx).into_any_element()).collect();
                     div().min_w_0().grid().grid_cols(fit.columns).children(rows)
@@ -637,7 +677,7 @@ impl ConnectView {
         others.sort();
         others.dedup();
         if !others.is_empty() {
-            section(self, "Other hosts", None, others.into_iter().map(|a| (Mode::Ssh, a.clone(), a, String::new())).collect(), &mut rows, cx);
+            section(self, OTHERS, None, others.into_iter().map(|a| (Mode::Ssh, a.clone(), a, String::new())).collect(), &mut rows, cx);
         }
         self.groups = groups;
         if rows.is_empty() {
@@ -742,10 +782,31 @@ impl ConnectView {
 }
 
 /// The height of a host's row and a folder's, so they line up side by side.
+/// The group of hosts the ssh config doesn't have.
+const OTHERS: &str = "Other hosts";
+
 const ROW_H: Pixels = px(26.);
 
+/// A right-click on a host the ssh config doesn't have says which one of its hosts it is
+/// now: a rename from before Raylith kept their addresses, or to another address too.
+fn renamed_menu(row: Stateful<Div>, old: String, known: Rc<Vec<String>>, cx: &mut Context<ConnectView>) -> impl IntoElement {
+    let view = cx.entity().downgrade();
+    row.context_menu(move |menu, window, cx| {
+        let (old, known, view) = (old.clone(), known.clone(), view.clone());
+        menu.submenu("This Host Is Now", window, cx, move |menu, _, _| {
+            known.iter().fold(menu.scrollable(true), |menu, new| {
+                let (old, to, view) = (old.clone(), new.clone(), view.clone());
+                menu.item(PopupMenuItem::new(new.clone()).on_click(move |_, window, cx| {
+                    // a closed window has no list to change
+                    let _ = view.update(cx, |this, cx| this.is_now(&old, &to, window, cx));
+                }))
+            })
+        })
+    })
+}
+
 /// A host: a dot in its color and its name, large. `picked` when it's what the form holds.
-fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> impl IntoElement {
+fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> Stateful<Div> {
     let (m, a) = (mode.clone(), alias.to_string());
     let selector = format!("host-{alias}-{}", matches!(mode, Mode::Local));
     let place = if detail.is_empty() { label } else { detail }.to_string();
@@ -933,6 +994,7 @@ impl Fit {
 
 impl Render for ConnectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::use_accent(theme::TEAL, cx);
         let hosts = self.hosts_panel(window, cx).into_any_element();
         v_flex()
             .size_full()
@@ -1005,7 +1067,7 @@ fn connect_top_bar(menus: Option<Entity<crate::menus::Strip>>) -> impl IntoEleme
         h_flex()
             .w_full()
             .gap_2()
-            .pr(px(14.))
+            .pr(theme::TOP_BAR_END)
             .text_color(hex(theme::CARD))
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Raylith Editor"))
             .children(menus)

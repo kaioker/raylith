@@ -237,7 +237,7 @@ pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> R
     if let Some(st) = state {
         if st.tag == i.version || st.busy {
             progress(if st.busy {
-                format!("Reattaching on {host}: Claude is still working…")
+                format!("Reattaching on {host}: something is still running there…")
             } else {
                 format!("Reattaching to raylithd on {host}…")
             });

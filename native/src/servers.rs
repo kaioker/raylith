@@ -87,6 +87,17 @@ pub fn set(server: &str, name: &str, cx: &mut App) {
     cx.set_global(c);
 }
 
+/// `old` goes by `new` now, which has its color unless it got one of its own. A window
+/// still open under the old name keeps it too.
+pub fn renamed(old: &str, new: &str, cx: &mut App) {
+    let mut c = Colors::load();
+    let Some(name) = c.0.get(old).cloned() else { return };
+    if c.assign(new, Some(&name)) {
+        c.save();
+    }
+    cx.set_global(c);
+}
+
 /// The server's color, if it has one yet.
 pub fn known(server: &str, cx: &App) -> Option<u32> {
     cx.try_global::<Colors>()?.get(server)

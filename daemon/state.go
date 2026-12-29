@@ -19,7 +19,7 @@ type stateInfo struct {
 	Token string `json:"token"`
 	Tag   string `json:"tag"`
 	Root  string `json:"root"`
-	Busy  bool   `json:"busy"` // a Claude turn is running: replacing this daemon would kill it
+	Busy  bool   `json:"busy"` // a Claude turn or a terminal's command is running: replacing this daemon would kill it
 }
 
 // ensureRaylithDir creates a project's .raylith folder with a "*" .gitignore,
@@ -43,7 +43,7 @@ func (s *Server) writeState() {
 	if s.state.path == "" {
 		return
 	}
-	s.state.Busy = s.agent.AnyBusy()
+	s.state.Busy = s.agent.AnyBusy() || s.termBusy.Load()
 	if dir := filepath.Dir(s.state.path); filepath.Base(dir) == ".raylith" {
 		ensureRaylithDir(dir)
 	}
@@ -72,9 +72,11 @@ func (s *Server) removeState() {
 		}
 	}
 	os.Remove(s.state.path)
+	s.state.path = "" // on its way out: nothing writes it again
 }
 
-// idle: no window is connected, and no conversation is working or waiting for you.
+// idle: no window is connected, no conversation is working or waiting for you,
+// and no command is running in a terminal.
 func (s *Server) idle() bool {
 	s.mu.Lock()
 	clients := len(s.conns)
@@ -87,7 +89,15 @@ func (s *Server) idle() bool {
 			return false
 		}
 	}
-	return true
+	return !s.termBusy.Load()
+}
+
+// watchTerms notes whether a command is running in a terminal, in the state
+// file too: the app doesn't replace a daemon in the middle of one.
+func (s *Server) watchTerms() {
+	if now := s.terms.working(); s.termBusy.Swap(now) != now {
+		s.writeState()
+	}
 }
 
 // never: an idle exit that's off.
@@ -99,11 +109,13 @@ func (s *Server) setIdleExit(d time.Duration) {
 	s.idleExit.Store(int64(d))
 }
 
-// watchIdle calls quit once there have been no clients, no running turn and no
-// question waiting for you for the whole of the idle exit (checked each second).
+// watchIdle calls quit once there have been no clients, no running turn or
+// command and no question waiting for you for the whole of the idle exit
+// (checked each second).
 func (s *Server) watchIdle(quit func(time.Duration)) {
 	var since time.Time
 	for range time.Tick(time.Second) {
+		s.watchTerms()
 		d := time.Duration(s.idleExit.Load())
 		if d < 0 || !s.idle() {
 			since = time.Time{}

@@ -89,7 +89,7 @@ impl Render for DiffView {
                 seam::strip(theme::CARD)
                     .child(div().font_family(theme::mono(cx)).truncate().child(self.path.clone()))
                     .child(div().text_xs().text_color(hex(theme::CHROME)).child(if working { "HEAD ↔ working copy".to_string() } else { format!("commit {} (read-only)", self.label) }))
-                    .child(div().text_xs().text_color(hex(theme::TEAL_STRONG)).child(format!("+{add}")))
+                    .child(div().text_xs().text_color(hex(theme::ADDED)).child(format!("+{add}")))
                     .child(div().text_xs().text_color(hex(theme::DANGER)).child(format!("−{del}")))
                     .child(div().flex_1())
                     .when(working, |d| d.child(Button::new("diff-edit").small().label("Edit file").on_click(cx.listener(move |_, _, _, cx| cx.emit(DiffEvent::Edit(path.clone())))))),

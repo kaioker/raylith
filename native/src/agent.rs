@@ -12,6 +12,7 @@ use crate::rpc::Rpc;
 use crate::seam;
 use crate::theme::{self, Corners as _, alpha, hex};
 use crate::shell;
+use crate::signin::{SignIn, SignInEvent, Site};
 use crate::wheel::ScrollBox;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -27,9 +28,12 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 mod attach;
+mod code;
 mod codex;
 mod commands;
 mod models;
+mod edits;
+mod follow;
 mod working;
 
 use attach::Attachment;
@@ -338,6 +342,8 @@ pub enum AgentEvent {
     ReviewClosed(String),
     /// type this into the terminal (install, login, /doctor)
     RunInTerminal(String),
+    /// put this at the terminal's prompt, for you to run
+    FillTerminal(String),
 }
 
 /// A rewind being decided, shown under the message it goes back to.
@@ -534,6 +540,8 @@ pub struct AgentPane {
     uploads_going: usize,
     feedback: Option<(String, Entity<TextareaState>)>,
     setup: Setup,
+    /// signing in to Claude, above the message box
+    signin: Option<(Entity<SignIn>, Subscription)>,
     /// dismissed the API-billing warning
     setup_not_now: bool,
     setup_watch: Option<Task<()>>,
@@ -543,11 +551,17 @@ pub struct AgentPane {
     past: Option<Result<Vec<Past>, String>>,
     /// the conversation: row 0 is the setup notice or the empty screen, then a row per item
     log: ListState,
+    /// on its way to the end as messages come in (follow.rs)
+    glide: Option<follow::Glide>,
+    /// the row of a long answer you've gone past the top of: its end is followed
+    past_answer: Option<usize>,
     arrivals: motion::Arrivals,
     /// thinking shows its text, not a line of it: one setting for all of it
     thoughts_open: bool,
     /// commands show what they said: one setting for all of them, though one that fails opens by itself
     outputs_open: bool,
+    /// edits show what they changed, everywhere
+    edits_open: bool,
     /// when all the thinking, or all the commands, were told to open or close, while they're moving
     settling: Option<Instant>,
     /// the row clicked to do that, and where it was: it stays there
@@ -578,17 +592,18 @@ impl AgentPane {
         // a conversation not started yet starts as the settings now say
         let settings = cx.observe_global::<crate::settings::Settings>(|this: &mut Self, cx| {
             let s = crate::settings::get(cx);
-            let (thoughts, outputs) = (!s.thoughts_folded, s.outputs_shown);
-            if (thoughts, outputs) != (this.thoughts_open, this.outputs_open) {
+            let (thoughts, outputs, edits) = (!s.thoughts_folded, s.outputs_shown, !s.edits_folded);
+            if (thoughts, outputs, edits) != (this.thoughts_open, this.outputs_open, this.edits_open) {
                 // only that: what's picked for a new conversation stays
                 this.thoughts_open = thoughts;
-                if outputs != this.outputs_open {
-                    this.outputs_open = outputs;
-                    for item in &mut this.items {
-                        if let Item::Tool { name, open, .. } = item
-                            && name == "Bash"
-                        {
+                let (new_outputs, new_edits) = (outputs != this.outputs_open, edits != this.edits_open);
+                (this.outputs_open, this.edits_open) = (outputs, edits);
+                for item in &mut this.items {
+                    if let Item::Tool { name, open, .. } = item {
+                        if new_outputs && name == "Bash" {
                             *open = outputs;
+                        } else if new_edits && edits::is_edit(name) {
+                            *open = edits;
                         }
                     }
                 }
@@ -682,15 +697,19 @@ impl AgentPane {
             uploads_going: 0,
             feedback: None,
             setup: Setup::Idle,
+            signin: None,
             setup_not_now: false,
             setup_watch: None,
             menu_open: Default::default(),
             thoughts_open: !crate::settings::get(cx).thoughts_folded,
             outputs_open: crate::settings::get(cx).outputs_shown,
+            edits_open: !crate::settings::get(cx).edits_folded,
             settling: None,
             pinned: None,
             past: None,
             log: log_state(),
+            glide: None,
+            past_answer: None,
             arrivals: motion::Arrivals::default(),
             _tasks: tasks,
             _subs: subs,
@@ -1085,6 +1104,44 @@ impl AgentPane {
         (working, waiting)
     }
 
+    /// Claude's sign-in, in a card above the message box: the page opens in your browser
+    /// and the card takes the code.
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if let Some((old, _)) = self.signin.take() {
+            old.update(cx, |s, _| s.stop());
+        }
+        let (rpc, host, here) = (self.rpc.clone(), self.host.clone(), self.server.is_empty());
+        let card = cx.new(|cx| SignIn::new(rpc, Site::Claude, host, here, cx));
+        let sub = cx.subscribe(&card, |this, _, ev: &SignInEvent, cx| {
+            this.signin = None;
+            this.setup = Setup::Idle;
+            match ev {
+                SignInEvent::Done => this.signed_in(cx),
+                SignInEvent::Cancelled => {}
+                SignInEvent::Unsupported => this.run_setup(Setup::Login, cx),
+            }
+            cx.notify();
+        });
+        self.setup_watch = None;
+        self.setup = Setup::Login;
+        self.signin = Some((card, sub));
+        cx.notify();
+    }
+
+    /// Claude is signed in: who as, and what there is to use.
+    fn signed_in(&mut self, cx: &mut Context<Self>) {
+        let r = self.rpc.clone();
+        self.setup_watch = Some(cx.spawn(async move |this, cx| {
+            if let Ok(s) = r.get::<ClaudeStatus>("claude.status", json!({})).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.claude = Some(s);
+                    cx.notify();
+                });
+            }
+            load_probe(r, this, true, cx).await;
+        }));
+    }
+
     /// Runs the installer (then the login) or the login in the terminal, and
     /// watches claude.status every 3 s until it's done (15 minutes at most).
     fn run_setup(&mut self, step: Setup, cx: &mut Context<Self>) {
@@ -1114,7 +1171,7 @@ impl AgentPane {
                     Setup::Installing if installed && logged_in => true,
                     Setup::Installing if installed => {
                         // installed: straight on to the login
-                        let _ = this.update(cx, |this, cx| this.run_setup(Setup::Login, cx));
+                        let _ = this.update(cx, |this, cx| this.sign_in(cx));
                         return;
                     }
                     Setup::Login => subscription,
@@ -1447,7 +1504,7 @@ impl AgentPane {
         let current = self.current.clone();
         let (agent, mode, model) = (self.agent.clone(), self.mode.clone(), self.model.clone());
         let title = if current.is_none() { self.pending_title.take() } else { None };
-        self.log.set_follow_mode(FollowMode::Tail);
+        self.follow();
         self._tasks.push(cx.spawn(async move |this, cx| {
             let sid = match current {
                 Some(sid) => sid,
@@ -1514,8 +1571,8 @@ impl AgentPane {
                 list.push_str("\n\nType / in the message box to pick one.");
                 self.items.push(Item::Assistant { text: list.into(), live: false });
             }
-            "login" => match self.claude.as_ref().map(|s| s.login_cmd.clone()).filter(|c| !c.is_empty()) {
-                Some(cmd) => cx.emit(AgentEvent::RunInTerminal(cmd)),
+            "login" => match self.claude.as_ref().filter(|s| !s.login_cmd.is_empty()) {
+                Some(_) => self.sign_in(cx),
                 None => self.note("Claude Code isn't installed on this host yet: use the Install button above."),
             },
             "doctor" => match self.claude.as_ref().and_then(|s| s.login_cmd.strip_suffix(" auth login --claudeai").map(|c| format!("{c} doctor"))) {
@@ -1691,7 +1748,7 @@ impl AgentPane {
         let busy = self.sessions.get(&r.sid).is_some_and(|s| s.busy);
         let title = |t: &str| div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(t.to_string());
         let sum = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
-        let mut card = theme::card(hex(theme::TEAL)).gap_1p5().px_3().py(px(10.)).text_sm();
+        let mut card = theme::card(hex(theme::accent())).gap_1p5().px_3().py(px(10.)).text_sm();
         let cancel = Button::new("rw-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
             this.rewind = None;
             cx.notify();
@@ -1918,6 +1975,16 @@ impl AgentPane {
                     self.open(sid, cx);
                 }
             }
+            // Codex's sign-in: the message says the same, for who comes later
+            "agent.page" => {
+                let (url, code) = (data["url"].as_str().unwrap_or_default(), data["code"].as_str().unwrap_or_default());
+                if data["sid"].as_str() == self.current.as_deref() && crate::signin::on_site(url, &["openai.com", "chatgpt.com"]) {
+                    if !code.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                    }
+                    cx.open_url(url);
+                }
+            }
             _ if self.opening => self.held.push((name, data)),
             _ => {
                 if name == "agent.permission.resolved" {
@@ -1954,6 +2021,26 @@ impl AgentPane {
         cx.notify();
     }
 
+    /// Claude's sign-in, with a stand-in for the daemon at the other end; None: not signing in.
+    #[cfg(test)]
+    pub(crate) fn pretend_signin(&mut self, rpc: Option<Rpc>, cx: &mut Context<Self>) {
+        self.signin = None;
+        if let Some(rpc) = rpc {
+            let real = std::mem::replace(&mut self.rpc, rpc);
+            let server = std::mem::replace(&mut self.server, "CEDAR".into());
+            self.sign_in(cx);
+            (self.rpc, self.server) = (real, server);
+        }
+        cx.notify();
+    }
+
+    /// A message from Claude.
+    #[cfg(test)]
+    pub(crate) fn pretend_said(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.items.push(Item::Assistant { text: text.to_string().into(), live: false });
+        cx.notify();
+    }
+
     /// A command that's run, and whether it failed; its row.
     #[cfg(test)]
     pub(crate) fn pretend_ran(&mut self, cmd: &str, out: &str, failed: bool, cx: &mut Context<Self>) -> usize {
@@ -1965,6 +2052,17 @@ impl AgentPane {
     #[cfg(test)]
     pub(crate) fn is_open(&self, i: usize) -> bool {
         matches!(self.items.get(i), Some(Item::Tool { open: true, .. }))
+    }
+
+    /// An edit it made; its place among the items.
+    #[cfg(test)]
+    pub(crate) fn pretend_edit(&mut self, old: &str, new: &str, cx: &mut Context<Self>) -> usize {
+        let input = json!({ "file_path": format!("{}/src/lib.rs", self.root), "old_string": old, "new_string": new });
+        self.tool_use(&json!({ "id": format!("edit-{}", self.items.len()), "name": "Edit", "input": input }));
+        let i = self.items.len() - 1;
+        self.tool_result(&json!({ "tool_use_id": format!("edit-{i}"), "content": "The file has been updated." }));
+        cx.notify();
+        i
     }
 
     /// Claude asks to run a command.
@@ -2255,7 +2353,7 @@ impl AgentPane {
                 self.items[i] = Item::Tool { summary, detail, name, result, open, file };
                 return;
             }
-        let open = name == "Bash" && self.outputs_open;
+        let open = self.all_open(&name) == Some(true);
         self.items.push(Item::Tool { summary, detail, name, result: None, open, file });
         self.tools.insert(id, self.items.len() - 1);
     }
@@ -2320,7 +2418,8 @@ impl AgentPane {
     fn clear(&mut self) {
         self.items.clear();
         self.log.reset(1);
-        self.log.set_follow_mode(FollowMode::Tail);
+        (self.glide, self.past_answer) = (None, None);
+        self.follow();
         self.tools.clear();
         self.perms.clear();
         self.live_text = None;
@@ -2360,7 +2459,7 @@ impl AgentPane {
                     .min_w_0()
                     .round()
                     .cursor_pointer()
-                    .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
+                    .child(motion::glow(alpha(theme::accent(), 0.2), theme::RADIUS))
                     .child(div().font_weight(FontWeight::SEMIBOLD).truncate().max_w(px(380.)).child(Some(self.conversation_title()).filter(|t| !t.is_empty()).unwrap_or_else(|| "New conversation".into())))
                     .when(!others.is_empty(), |d| {
                         d.child(div().text_xs().px_1p5().rounded_full().bg(if others_waiting { hex(theme::WARNING_STRONG) } else { hex(theme::SIDEBAR) }).text_color(hex(theme::WHITE)).child(format!("+{}", others.len())))
@@ -2375,21 +2474,24 @@ impl AgentPane {
             )
             .child(
                 div()
+                    .debug_selector(|| "doing".into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_xs()
                     .text_color(match state {
                         State::Waiting => hex(theme::WARNING),
-                        _ => hex(theme::TEAL_STRONG),
+                        _ => hex(theme::accent_strong()),
                     })
                     .child(match state {
-                        State::Waiting => "waiting for you",
-                        State::Busy => "working…",
-                        State::Idle => "",
+                        State::Waiting => "waiting for you".to_string(),
+                        State::Busy => Some(self.doing()).filter(|d| !d.is_empty()).unwrap_or_else(|| "Working…".into()),
+                        State::Idle => String::new(),
                     }),
             )
-            .child(div().flex_1())
             .when_some(s.and_then(|s| s.context.clone()), |d, c| {
                 let high = c.pct >= 70;
-                let color = if high { hex(theme::WARNING) } else { hex(theme::TEAL) };
+                let color = if high { hex(theme::WARNING) } else { hex(theme::accent()) };
                 d.child(
                     h_flex()
                         .id("ctx")
@@ -2427,8 +2529,8 @@ impl AgentPane {
             .child(
                 row("menu-new".into())
                     .debug_selector(|| "menu-new".into())
-                    .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
-                    .child(div().text_color(hex(theme::TEAL_STRONG)).font_weight(FontWeight::SEMIBOLD).child("+"))
+                    .child(motion::glow(alpha(theme::accent(), 0.2), theme::RADIUS))
+                    .child(div().text_color(hex(theme::accent_strong())).font_weight(FontWeight::SEMIBOLD).child("+"))
                     .child("New conversation")
                     .on_click(cx.listener(|this, _, window, cx| this.new_conversation(window, cx))),
             );
@@ -2441,7 +2543,7 @@ impl AgentPane {
             let state = state_of(Some(s));
             list = list.child(
                 row(ElementId::Name(format!("open-{}", s.sid).into()))
-                    .child(motion::fill(alpha(theme::TEAL, if Some(&s.sid) == self.current.as_ref() { 0.12 } else { 0. }), alpha(theme::TEAL, 0.2), theme::RADIUS))
+                    .child(motion::fill(alpha(theme::accent(), if Some(&s.sid) == self.current.as_ref() { 0.12 } else { 0. }), alpha(theme::accent(), 0.2), theme::RADIUS))
                     .child(dot(state))
                     .child(div().flex_1().min_w_0().truncate().child(if s.title.is_empty() { "New conversation".to_string() } else { s.title.clone() }))
                     .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(match state {
@@ -2482,7 +2584,7 @@ impl AgentPane {
                     let id = p.claude_id.clone();
                     list = list.child(
                         row(ElementId::Name(format!("past-{}", p.claude_id).into()))
-                            .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
+                            .child(motion::glow(alpha(theme::accent(), 0.2), theme::RADIUS))
                             .child(div().size(px(8.)).rounded_full().border_1().border_color(hex(theme::PAGE)))
                             .child(div().flex_1().min_w_0().truncate().child(p.title.clone()))
                             .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(ago(p.updated)))
@@ -2500,6 +2602,9 @@ impl AgentPane {
     /// Claude Code (official installer, in the terminal) and goes straight on to
     /// the subscription login; another just logs in.
     fn setup_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.signin.is_some() {
+            return None; // its card is above the message box
+        }
         if self.is_codex() {
             return self.codex_notice(cx); // Claude Code's install and login: nothing to do with Codex
         }
@@ -2527,9 +2632,9 @@ impl AgentPane {
                     "Log in once with your Claude subscription (Pro or Max). Raylith never uses an API key.".into()
                 }))
                 .child(buttons.child(if running {
-                    Button::new("setup-login").small().label("Run the login again").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Login, cx)))
+                    Button::new("setup-login").primary().label("Run the login again").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Login, cx)))
                 } else {
-                    Button::new("setup-login").primary().label("Log in").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Login, cx)))
+                    Button::new("setup-login").primary().label("Sign in").on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)))
                 }));
         } else if !s.installed {
             card = card
@@ -2545,7 +2650,7 @@ impl AgentPane {
                 .child(body(format!("Claude Code on {host} is logged in with {how}, so usage is charged per token. Log in with your Claude subscription instead?")))
                 .child(
                     buttons
-                        .child(Button::new("setup-sub").primary().label("Use my subscription").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Login, cx))))
+                        .child(Button::new("setup-sub").primary().label("Use my subscription").on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))))
                         .child(Button::new("setup-not-now").small().ghost().label("Not now").on_click(cx.listener(|this, _, _, cx| {
                             this.setup_not_now = true;
                             cx.notify();
@@ -2568,7 +2673,7 @@ impl AgentPane {
                         .gap_1()
                         .px_3()
                         .py(px(10.))
-                        .bg(hex(theme::TEAL))
+                        .bg(hex(crate::servers::color(&self.server, cx)))
                         .round_lg()
                         .text_color(hex(theme::WHITE))
                         .when(!context.is_empty() || *images > 0, |d| {
@@ -2592,17 +2697,17 @@ impl AgentPane {
                             .cursor_pointer()
                             .opacity(0.)
                             .group_hover("user-msg", |s| s.opacity(1.))
-                            .hover(|s| s.text_color(hex(theme::TEAL_STRONG)))
+                            .hover(|s| s.text_color(hex(theme::accent_strong())))
                             .child("Rewind")
                             .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Rewind to before this message").build(window, cx))
                             .on_click(cx.listener(move |this, _, _, cx| this.start_rewind(i, cx))),
                     )
                 })
                 .into_any_element(),
-            Item::Assistant { text, live } => theme::card(hex(if *live { theme::TEAL } else { theme::CARD }))
+            Item::Assistant { text, live } => theme::card(hex(if *live { theme::accent() } else { theme::CARD }))
                 .px_3()
                 .py(px(10.))
-                .child(TextView::markdown(("msg", i), text.clone()).selectable(true))
+                .child(code::markdown(("msg", i), text.clone(), cx))
                 .into_any_element(),
             Item::Thinking { text, secs, live, hidden, .. } => {
                 let open = self.thoughts_open && !hidden;
@@ -2623,7 +2728,7 @@ impl AgentPane {
                 let body = motion::reveal(self.row_key("think-open", i), open && !text.is_empty(), window, cx, || div().debug_selector(|| "thinking-text".into()).child(TextView::markdown(("thinkmd", i), text.clone()).selectable(true)).into_any_element());
                 // folded, it's a word on the page and not a card
                 let card = if open {
-                    theme::plain_card(if *live { hex(theme::TEAL) } else { alpha(theme::SIDEBAR, 0.25) }).bg(alpha(theme::CARD, 0.35)).py(THOUGHT_PAD)
+                    theme::plain_card(if *live { hex(theme::accent()) } else { alpha(theme::SIDEBAR, 0.25) }).bg(alpha(theme::CARD, 0.35)).py(THOUGHT_PAD)
                 } else {
                     v_flex().border_1().border_color(transparent_black())
                 };
@@ -2645,6 +2750,7 @@ impl AgentPane {
                     .into_any_element()
             }
             Item::Tool { name, summary, detail, result, open, .. } if name == "Bash" => self.render_command(i, summary, detail, result.as_ref(), *open, mono, window, cx),
+            Item::Tool { name, summary, detail, result, open, file } if edits::is_edit(name) => self.render_edit(i, name, summary, detail, result.as_ref(), *open, file.as_ref(), mono, window, cx),
             Item::Tool { name, summary, detail, result, open, file } => {
                 let failed = result.as_ref().is_some_and(|r| r.1);
                 let body = motion::reveal(self.row_key("tool-open", i), *open, window, cx, || {
@@ -2660,7 +2766,7 @@ impl AgentPane {
                 });
                 let edge = match result {
                     None => alpha(theme::SIDEBAR, 0.5),
-                    Some((_, false)) => alpha(theme::TEAL, 0.5),
+                    Some((_, false)) => alpha(theme::accent(), 0.5),
                     Some((_, true)) => hex(theme::DANGER),
                 };
                 theme::plain_card(edge)
@@ -2673,19 +2779,19 @@ impl AgentPane {
                             .px(px(10.))
                             .py(px(6.))
                             .cursor_pointer()
-                            .child(motion::glow(alpha(theme::TEAL, 0.2), px(0.)))
-                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(theme::DANGER_DEEP) } else { hex(theme::TEAL_DEEP) }).child(name.clone()))
+                            .child(motion::glow(alpha(theme::accent(), 0.2), px(0.)))
+                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(theme::DANGER_DEEP) } else { hex(theme::accent_deep()) }).child(name.clone()))
                             .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_color(hex(theme::CHROME)).child(summary.clone()))
                             .child(div().flex_none().text_color(hex(theme::CHROME)).child(if *open { "Hide" } else { "Details" }))
                             .when(result.is_none(), |d| d.child(div().text_color(hex(theme::CHROME)).child("…")))
-                            .when_some(file.clone(), |d, (path, diff)| {
+                            .when_some(file.clone(), |d, (path, _)| {
                                 d.child(
                                     div()
                                         .id(("tool-open", i))
                                         .px_1()
-                                        .text_color(hex(theme::TEAL_DEEP))
+                                        .text_color(hex(theme::accent_deep()))
                                         .hover(|s| s.underline())
-                                        .child(if diff { "diff" } else { "open" })
+                                        .child("open")
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.stop_propagation();
                                             cx.emit(AgentEvent::OpenFile(path.clone()));
@@ -2706,6 +2812,7 @@ impl AgentPane {
             Item::Permission { request_id, perm, resolved, review } => self.render_permission(i, request_id, perm, resolved.as_ref(), review.as_deref(), cx),
             Item::Note(t) => div().px_1().py_0p5().text_xs().text_color(hex(theme::CHROME)).child(theme::copyable(("note", i), t.clone())).into_any_element(),
             Item::Error(t) => theme::card(alpha(theme::DANGER, 0.6))
+                .gap_2()
                 .bg(hex(theme::DANGER_SOFT))
                 .px_3()
                 .py(px(10.))
@@ -2718,6 +2825,10 @@ impl AgentPane {
                         .child(div().debug_selector(|| "error-text".into()).flex_1().min_w_0().child(theme::copyable(("error", i), t.clone())))
                         .child(copy_button(("copy-error", i), t.clone())),
                 )
+                // Claude's sign-in ran out, which only its own terminal's /login would mend
+                .when(!self.is_codex() && t.contains("/login"), |d| {
+                    d.child(h_flex().child(Button::new(("error-login", i)).primary().small().label("Sign in").on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)))))
+                })
                 .into_any_element(),
             Item::TurnEnd(t) => div().w_full().flex().justify_center().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
         }
@@ -2758,8 +2869,8 @@ impl AgentPane {
                     .py(px(6.))
                     .when(!open, |d| {
                         d.cursor_pointer()
-                            .child(motion::glow(alpha(theme::TEAL, 0.3), px(0.)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.fold_command(i, cx)))
+                            .child(motion::glow(alpha(theme::accent(), 0.3), px(0.)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.fold_tool(i, cx)))
                     })
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(hex(if failed { theme::DANGER_LIGHT } else { theme::shell::PROMPT })).child("$"))
                     .child(div().flex_1().min_w_0().child(command))
@@ -2775,7 +2886,7 @@ impl AgentPane {
                             .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).size(px(14.)))
                             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if open { "Hide what commands said" } else { "Show what commands said" }).build(window, cx))
                             // folded, a click anywhere on the row opens it
-                            .when(open, |d| d.cursor_pointer().hover(|s| s.text_color(hex(theme::WHITE))).on_click(cx.listener(move |this, _, _, cx| this.fold_command(i, cx)))),
+                            .when(open, |d| d.cursor_pointer().hover(|s| s.text_color(hex(theme::WHITE))).on_click(cx.listener(move |this, _, _, cx| this.fold_tool(i, cx)))),
                     ),
             )
             .children(body)
@@ -2787,7 +2898,7 @@ impl AgentPane {
         let (bg, edge) = match (resolved, perm) {
             (Some(_), _) => (hex(theme::CARD), alpha(theme::SIDEBAR, 0.5)),
             (None, Perm::Tool { .. }) => (hex(theme::WARNING_SOFT), alpha(theme::WARNING, 0.6)),
-            (None, _) => (hex(theme::CARD), hex(theme::TEAL)),
+            (None, _) => (hex(theme::CARD), hex(theme::accent())),
         };
         let mut card = theme::card(edge).bg(bg).gap_1p5().px_3().py(px(10.)).text_sm();
         let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(theme::copyable(ElementId::Name(format!("perm-title-{i}-{t}").into()), t));
@@ -2801,7 +2912,7 @@ impl AgentPane {
                     (None, Some(r)) => {
                         let (add, del) = review::counts(&r.original, &r.proposed);
                         card = card
-                            .child(h_flex().gap_2().text_xs().child(div().text_color(hex(theme::TEAL_STRONG)).child(format!("+{add}"))).child(div().text_color(hex(theme::DANGER)).child(format!("−{del}"))))
+                            .child(h_flex().gap_2().text_xs().child(div().text_color(hex(theme::ADDED)).child(format!("+{add}"))).child(div().text_color(hex(theme::DANGER)).child(format!("−{del}"))))
                             .child(
                                 div()
                                     .h(px((r.rows.max(1) as f32 * 20.).min(340.) + 10.))
@@ -2822,7 +2933,7 @@ impl AgentPane {
                 }
             }
             Perm::Plan { plan } => {
-                card = card.child(title("Claude's plan".into())).child(div().round().bg(hex(theme::WHITE)).px_3().py_2().child(TextView::markdown(("plan", i), plan.clone()).selectable(true)));
+                card = card.child(title("Claude's plan".into())).child(div().round().bg(hex(theme::WHITE)).px_3().py_2().child(code::markdown(("plan", i), plan.clone(), cx)));
             }
             Perm::Ask { questions, .. } => {
                 let chosen = self.answers.get(request_id);
@@ -2840,10 +2951,10 @@ impl AgentPane {
                                 .max_w(px(260.))
                                 .round()
                                 .border_1()
-                                .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
-                                .bg(if on { alpha(theme::TEAL, 0.15) } else { hex(theme::WHITE) })
+                                .border_color(if on { hex(theme::accent()) } else { hex(theme::PAGE) })
+                                .bg(if on { alpha(theme::accent(), 0.15) } else { hex(theme::WHITE) })
                                 .cursor_pointer()
-                                .hover(|s| s.border_color(hex(theme::TEAL)))
+                                .hover(|s| s.border_color(hex(theme::accent())))
                                 .when(resolved.is_none(), |d| {
                                     d.on_click(cx.listener(move |this, _, _, cx| {
                                         let a = this.answers.entry(rid.clone()).or_default();
@@ -2958,7 +3069,7 @@ impl AgentPane {
                     .py_1()
                     .text_sm()
                     .cursor_pointer()
-                    .child(motion::fill(alpha(theme::TEAL, if i == m.index { 0.25 } else { 0. }), alpha(theme::TEAL, if i == m.index { 0.3 } else { 0.15 }), theme::RADIUS))
+                    .child(motion::fill(alpha(theme::accent(), if i == m.index { 0.25 } else { 0. }), alpha(theme::accent(), if i == m.index { 0.3 } else { 0.15 }), theme::RADIUS))
                     .child(div().flex_none().font_family(mono.clone()).child(it.label.clone()))
                     .child(div().flex_1().min_w_0().truncate().text_xs().text_color(hex(theme::CHROME)).child(it.detail.clone()))
                     .on_mouse_down(
@@ -3037,11 +3148,11 @@ impl AgentPane {
                 .text_xs()
                 .cursor_pointer()
                 .border_1()
-                .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
+                .border_color(if on { hex(theme::accent()) } else { hex(theme::PAGE) })
                 .bg(if on { hex(theme::WHITE) } else { hex(theme::CARD) })
                 .text_color(if on { hex(theme::INK) } else { hex(theme::SIDEBAR) })
                 .when(!on, |d| d.line_through())
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child(if c.selection.is_some() { "selection" } else { "file" }))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::accent_strong())).child(if c.selection.is_some() { "selection" } else { "file" }))
                 .child(c.label())
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(if on { format!("{who} sees this. Click to stop sharing it.") } else { format!("Not shared with {who}. Click to share it.") }).build(window, cx)
@@ -3069,11 +3180,11 @@ impl AgentPane {
                 .text_xs()
                 .cursor_pointer()
                 .border_1()
-                .border_color(if on { hex(theme::TEAL) } else { hex(theme::PAGE) })
+                .border_color(if on { hex(theme::accent()) } else { hex(theme::PAGE) })
                 .bg(if on { hex(theme::WHITE) } else { hex(theme::CARD) })
                 .text_color(if on { hex(theme::INK) } else { hex(theme::SIDEBAR) })
                 .when(!on, |d| d.line_through())
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("selected"))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::accent_strong())).child("selected"))
                 .child(tree_label(&sel))
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -3183,7 +3294,7 @@ impl AgentPane {
                     .items_center()
                     .gap_2()
                     .text_color(hex(theme::CHROME))
-                    .child(Icon::new(IconName::Bot).size(px(32.)).text_color(hex(theme::TEAL)))
+                    .child(Icon::new(IconName::Bot).size(px(32.)).text_color(hex(theme::accent())))
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(format!("What should {} do?", self.who())))
                     .child(div().text_sm().child(format!("{} works in this folder on the host. Conversations keep running when you disconnect.", self.who()))),
             )
@@ -3197,8 +3308,9 @@ impl AgentPane {
 
     /// Before a card opens or closes: what you clicked stays put, unless Claude is
     /// writing, when only scrolling up stops the view following.
-    fn hold_still(&self) {
+    fn hold_still(&mut self) {
         if !self.current_session().is_some_and(|s| s.busy) {
+            self.glide = None;
             self.log.pause_following_tail();
         }
     }
@@ -3215,17 +3327,23 @@ impl AgentPane {
         crate::settings::update(cx, |s| s.thoughts_folded = fold); // every pane hears of it
     }
 
-    /// The same for commands and what they said. One that opened by itself, because it
-    /// failed, folds alone.
-    fn fold_command(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(Item::Tool { open, .. }) = self.items.get_mut(i) else { return };
+    /// Whether tools like `name` show all of themselves, where that goes for all of them.
+    fn all_open(&self, name: &str) -> Option<bool> {
+        if name == "Bash" { Some(self.outputs_open) } else { edits::is_edit(name).then_some(self.edits_open) }
+    }
+
+    /// The same for commands and what they said, and for edits and what they changed. One
+    /// that opened by itself, because it failed, folds alone.
+    fn fold_tool(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(Item::Tool { open, name, .. }) = self.items.get_mut(i) else { return };
         *open = !*open;
-        let open = *open;
-        if open == self.outputs_open {
+        let (open, edit) = (*open, edits::is_edit(name));
+        let all = if edit { self.edits_open } else { self.outputs_open };
+        if open == all {
             self.hold_still();
         } else {
             self.pin(i);
-            crate::settings::update(cx, |s| s.outputs_shown = open);
+            crate::settings::update(cx, |s| if edit { s.edits_folded = !open } else { s.outputs_shown = open });
         }
         cx.notify();
     }
@@ -3233,7 +3351,7 @@ impl AgentPane {
     /// Item `i` was clicked, and others will change height with it: it stays where it is.
     fn pin(&mut self, i: usize) {
         self.hold_still();
-        self.pinned = self.log.bounds_for_item(i + 1).filter(|_| !self.log.is_following_tail()).map(|b| (i + 1, b.top()));
+        self.pinned = self.log.bounds_for_item(i + 1).filter(|_| !self.follows()).map(|b| (i + 1, b.top()));
     }
 
     /// While the thinking or the commands open or close: keeps the row clicked in its place, and
@@ -3278,6 +3396,7 @@ impl Render for AgentPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_log();
         self.settle_folds(window, cx);
+        self.glide_on(window, cx);
         self.keep_time(cx);
         if self.hint_for != self.who() {
             let (who, host) = (self.who(), self.host.clone());
@@ -3285,15 +3404,16 @@ impl Render for AgentPane {
             self.composer.update(cx, |c, cx| c.set_placeholder(hint(who, &host), window, cx));
         }
         let rows = cx.processor(|this, ix, window, cx| this.log_row(ix, window, cx));
-        let log = self.log.clone();
+        let (log, fading) = (self.log.clone(), self.log.clone());
         v_flex()
             .size_full()
             .relative()
             .bg(hex(theme::PAGE))
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(alpha(theme::TEAL, 0.25)))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(alpha(theme::accent(), 0.25)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach(paths.paths().to_vec(), window, cx)))
             .child(self.header(cx))
-            .child(div().id("agent-log").relative().flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()).child(seam::scrolled(move |_| seam::list_scroll(&log))))
+            .child(div().id("agent-log").relative().flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()).child(seam::scrolled(move |_| seam::list_scroll(&log))).child(seam::more_below(fading, theme::PAGE)).child(self.keep_gliding()).children(self.jump_button(cx)))
+            .children(self.signin.as_ref().map(|(card, _)| div().flex_none().w_full().max_w(px(900.)).mx_auto().px_3().pt_2().child(card.clone())))
             .child(self.composer_view(cx))
             .when(self.menu_open.is_open(), |d| d.child(motion::drop_in(self.sessions_menu(cx), "sessions-in")))
     }
@@ -3328,7 +3448,7 @@ pub fn dot(state: State) -> AnyElement {
     let dot = |color| div().size(px(8.)).flex_none().rounded_full().bg(hex(color));
     match state {
         State::Waiting => dot(theme::WARNING).into_any_element(),
-        State::Busy => motion::spinner(hex(theme::TEAL_STRONG), px(14.)).into_any_element(),
+        State::Busy => motion::spinner(hex(theme::accent_strong()), px(14.)).into_any_element(),
         State::Idle => dot(theme::SIDEBAR).into_any_element(),
     }
 }
@@ -3354,8 +3474,7 @@ fn tool_detail(name: &str, input: &Value) -> String {
     let s = |k: &str| input[k].as_str().unwrap_or_default().to_string();
     match name {
         "Bash" => s("command"),
-        "Edit" => format!("{}\n--- old\n{}\n+++ new\n{}", s("file_path"), s("old_string"), s("new_string")),
-        "Write" => format!("{}\n{}", s("file_path"), s("content").chars().take(3000).collect::<String>()),
+        _ if edits::is_edit(name) => edits::lines(name, input),
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     }
 }
@@ -3577,7 +3696,7 @@ mod view {
         let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx));
         let pane = handle.root(&mut cx).expect("agent window");
         let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
-        let following = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.log.is_following_tail());
+        let following = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.follows());
 
         write(&pane, cx, "thinking", 60);
         pane.update(cx, |p, _| p.finish_thinking(Some("all of it".into())));
@@ -3585,6 +3704,10 @@ mod view {
 
         write(&pane, cx, "text", 60);
         assert!(following(cx), "follows while you leave it alone");
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(16));
+            cx.run_until_parked();
+        }
         scroll(cx, 100.);
         let top = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.log.logical_scroll_top());
         let before = top(cx);
@@ -3594,6 +3717,133 @@ mod view {
         scroll(cx, -5000.);
         write(&pane, cx, "text", 5);
         assert!(following(cx), "back at the end, it follows again");
+    }
+
+    #[test]
+    #[ignore]
+    fn glides_to_the_end_as_messages_come_in() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-glide");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        let left = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| crate::seam::list_left(&p.log));
+        // frames until nothing asks for another: how much was left at each
+        let frames = |cx: &mut VisualTestContext| {
+            let mut seen = vec![left(cx)];
+            while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 && seen.len() < 200 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(16));
+                cx.run_until_parked();
+                seen.push(left(cx));
+            }
+            seen
+        };
+        for _ in 0..12 {
+            pane.update(cx, |p, cx| {
+                p.pretend_ran("ls", &"line\n".repeat(6), true, cx);
+            });
+        }
+        cx.run_until_parked();
+        frames(cx);
+        assert!(left(cx) <= px(1.), "not at the end");
+        // more comes in: nothing jumps, and then it's brought down bit by bit
+        pane.update(cx, |p, cx| {
+            p.pretend_ran("ls", &"line\n".repeat(6), true, cx);
+        });
+        cx.run_until_parked();
+        let way = frames(cx);
+        assert!(way[0] > px(60.), "it jumped: {way:?}");
+        assert!(way.windows(2).all(|w| w[1] <= w[0]) && way.len() > 8, "not smooth: {way:?}");
+        assert!(way.windows(2).all(|w| w[0] - w[1] < way[0] / 2.), "a jump in it: {way:?}");
+        assert!(way.last().is_some_and(|l| *l <= px(1.)), "never got there: {way:?}");
+        // scrolling up on the way there stops it
+        pane.update(cx, |p, cx| {
+            p.pretend_ran("ls", &"line\n".repeat(6), true, cx);
+        });
+        cx.run_until_parked();
+        scroll(cx, 100.);
+        let way = frames(cx);
+        assert!(way.last().is_some_and(|l| *l > px(100.)), "it went on by itself: {way:?}");
+        assert!(!pane.read_with(cx, |p, _| p.follows()));
+        // the button takes you back, and it follows again
+        assert!(cx.debug_bounds("jump-to-end").is_some(), "no way back down");
+        scroll(cx, 5000.);
+        let at = cx.debug_bounds("jump-to-end").expect("the button").center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+        let way = frames(cx);
+        assert!(way.last().is_some_and(|l| *l <= px(1.)) && pane.read_with(cx, |p, _| p.follows()), "not at the end: {way:?}");
+        assert!(cx.debug_bounds("jump-to-end").is_none(), "the button's still there");
+        // an answer is followed until it's at the top, and stays there while it's written
+        let top = |cx: &mut VisualTestContext| {
+            pane.read_with(cx, |p, _| {
+                let row = p.items.iter().rposition(|i| matches!(i, Item::Assistant { .. })).expect("an answer") + 1;
+                p.log.bounds_for_item(row).map(|b| f32::from(b.top() - p.log.viewport_bounds().top()))
+            })
+        };
+        write(&pane, cx, "text", 2);
+        frames(cx);
+        assert!(left(cx) <= px(1.) && top(cx).is_some_and(|t| t > 50.), "a short one is followed: {:?}", top(cx));
+        for _ in 0..3 {
+            write(&pane, cx, "text", 30);
+            let way = frames(cx);
+            assert!(way.len() < 200, "frames go on with nowhere to go");
+            assert!(top(cx).is_some_and(|t| (0. ..=9.).contains(&t)), "not at the top: {:?}", top(cx));
+        }
+        assert!(left(cx) > px(100.));
+        // more work after it is followed again
+        pane.update(cx, |p, cx| {
+            p.live_text = None;
+            p.pretend_ran("ls", "x", false, cx);
+        });
+        cx.run_until_parked();
+        frames(cx);
+        assert!(left(cx) <= px(1.), "it stayed behind");
+        // and the button goes to the end of an answer that's still being written
+        write(&pane, cx, "text", 60);
+        frames(cx);
+        let at = cx.debug_bounds("jump-to-end").expect("the button").center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+        frames(cx);
+        write(&pane, cx, "text", 5);
+        frames(cx);
+        assert!(left(cx) <= px(1.), "it didn't keep to the end");
+    }
+
+    #[test]
+    #[ignore]
+    fn edits_show_what_changed_and_remember_when_folded() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-edits");
+        let mut open = || {
+            let (rpc, root) = (d.connected().rpc, d.target.root.clone());
+            cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx))
+        };
+        let (one, two) = (open(), open());
+        let (pane, other) = (one.root(&mut cx).expect("a pane"), two.root(&mut cx).expect("another"));
+        let cx = &mut VisualTestContext::from_window(one.into(), &cx);
+        let a = pane.update(cx, |p, cx| p.pretend_edit("a\nb\n", "a\nc\n", cx));
+        let b = other.update(cx, |p, cx| p.pretend_edit("a\n", "b\n", cx));
+        let command = pane.update(cx, |p, cx| p.pretend_ran("ls", "x", false, cx));
+        let is_open = |p: &Entity<AgentPane>, cx: &mut VisualTestContext, i| p.read_with(cx, |p, _| p.is_open(i));
+        cx.run_until_parked();
+        assert!(is_open(&pane, cx, a) && is_open(&other, cx, b), "edits show at first");
+        assert!(cx.debug_bounds("edit-lines").is_some());
+        // folding one folds them all, and the next; commands go their own way
+        pane.update(cx, |p, cx| p.fold_tool(a, cx));
+        cx.run_until_parked();
+        assert!(!is_open(&pane, cx, a) && !is_open(&other, cx, b), "not all folded");
+        assert!(cx.update(|_, cx| crate::settings::get(cx).edits_folded), "not remembered");
+        let next = pane.update(cx, |p, cx| p.pretend_edit("c\n", "d\n", cx));
+        assert!(!is_open(&pane, cx, next));
+        pane.update(cx, |p, cx| p.fold_tool(command, cx));
+        cx.run_until_parked();
+        assert!(is_open(&pane, cx, command) && !is_open(&pane, cx, next), "commands and edits aren't one");
+        pane.update(cx, |p, cx| p.fold_tool(next, cx));
+        cx.run_until_parked();
+        assert!(is_open(&pane, cx, a) && is_open(&other, cx, b) && is_open(&pane, cx, next), "not all open again");
     }
 
     #[test]
@@ -3612,7 +3862,7 @@ mod view {
         let run = |p: &gpui::Entity<AgentPane>, cx: &mut VisualTestContext, failed| p.update(cx, |p, cx| p.pretend_ran("ls", "a\nb", failed, cx));
         let shown = |p: &gpui::Entity<AgentPane>, cx: &mut VisualTestContext| p.read_with(cx, |p, _| p.items.iter().filter_map(|i| if let Item::Tool { open, .. } = i { Some(*open) } else { None }).collect::<Vec<_>>());
         let fold = |cx: &mut VisualTestContext, i| {
-            pane.update(cx, |p, cx| p.fold_command(i, cx));
+            pane.update(cx, |p, cx| p.fold_tool(i, cx));
             cx.run_until_parked();
         };
         // folded at first, but for one that failed, which folds alone

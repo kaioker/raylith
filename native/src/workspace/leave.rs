@@ -1,6 +1,6 @@
 //! Leaving a server, as the settings say (settings::LEAVING): the daemon's idle
 //! exit, sent when the window connects and again whenever it changes; and the
-//! prompts still running, stopped when the last window on the project closes or
+//! prompts (and the terminals' commands) still running, stopped when the last window on the project closes or
 //! disconnects, if that's the setting.
 
 use super::*;
@@ -13,7 +13,7 @@ const STOP_WAIT: Duration = Duration::from_secs(3);
 impl Workspace {
     /// The setting is to stop them, and there's something to stop.
     pub(super) fn stops_prompts(&self, cx: &App) -> bool {
-        settings::get(cx).value(&self.server, Pick::OnClose) == settings::STOP && self.agent.pane.read(cx).wanting().is_some()
+        settings::get(cx).value(&self.server, Pick::OnClose) == settings::STOP && (self.agent.pane.read(cx).wanting().is_some() || self.terms.iter().any(|t| t.view.read(cx).busy()))
     }
 
     /// Keeps the daemon told how long to wait, idle, before it exits.
@@ -42,7 +42,7 @@ impl Workspace {
     }
 }
 
-/// Stops every turn on the daemon: questions turned down, commands ended.
+/// Stops every turn on the daemon: questions turned down, commands ended, in the terminals too.
 pub(super) async fn stop_running(rpc: Rpc) {
     let call = async {
         let _ = rpc.call("agent.stop_running", json!({})).await;

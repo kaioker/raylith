@@ -821,8 +821,9 @@ func (a *Agents) handleInterrupt(s *Session, c *Conn, _ json.RawMessage) (any, e
 // handleStopRunning stops every conversation's turn, the window having closed
 // with the setting to: questions waiting are turned down, and each turn is
 // interrupted (so Claude ends the commands it runs; killed if it won't stop).
+// Commands running in the terminals end too; their shells stay.
 func (a *Agents) handleStopRunning(c *Conn, _ json.RawMessage) (any, error) {
-	stopped := 0
+	stopped := a.srv.terms.stopRunning()
 	for _, s := range a.all() {
 		s.mu.Lock()
 		waiting := make([]string, 0, len(s.pending))

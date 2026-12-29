@@ -109,6 +109,42 @@ pub fn ui_app() -> gpui::TestAppContext {
     cx
 }
 
+/// A connection to a stand-in for raylithd, whose every answer is `answer`'s: it may
+/// take its time (each call has a thread).
+pub fn stand_in(answer: impl Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync + 'static) -> Rpc {
+    use async_tungstenite::tungstenite::Message;
+    use futures::StreamExt as _;
+    let answer = Arc::new(answer);
+    let listener = smol::block_on(smol::net::TcpListener::bind("127.0.0.1:0")).expect("a port");
+    let url = format!("ws://{}/ws", listener.local_addr().expect("bound"));
+    smol::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("a client");
+        let (mut out, mut calls) = async_tungstenite::accept_async(stream).await.expect("a handshake").split();
+        let (tx, rx) = smol::channel::unbounded::<String>();
+        let writer = smol::spawn(async move {
+            while let Ok(m) = rx.recv().await {
+                if out.send(Message::Text(m.into())).await.is_err() {
+                    return; // the test is over
+                }
+            }
+        });
+        while let Some(Ok(Message::Text(call))) = calls.next().await {
+            let call: serde_json::Value = serde_json::from_str(&call).expect("a call");
+            let (tx, answer) = (tx.clone(), answer.clone());
+            std::thread::spawn(move || {
+                let said = match answer(call["method"].as_str().unwrap_or_default(), &call["params"]) {
+                    Ok(v) => serde_json::json!({ "id": call["id"], "result": v }),
+                    Err(e) => serde_json::json!({ "id": call["id"], "error": e }),
+                };
+                let _ = tx.try_send(said.to_string()); // the test may be over
+            });
+        }
+        drop(writer);
+    })
+    .detach();
+    smol::block_on(Rpc::connect(&url, "t")).expect("connected")
+}
+
 /// Runs the app until `done` holds, letting the daemon (real time, other threads) answer; at most ~10 s.
 pub fn settle(cx: &mut gpui::VisualTestContext, mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool) -> bool {
     for _ in 0..500 {

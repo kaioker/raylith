@@ -8,6 +8,7 @@ use crate::rpc::Rpc;
 use crate::theme::{self, Corners as _, alpha, hex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use crate::signin::{SignIn, SignInEvent, Site};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
@@ -304,7 +305,10 @@ const ROW_H: f32 = 24.;
 const MAX_LANES: usize = 12;
 
 fn lane_color(i: usize) -> Hsla {
-    hex(theme::LANES[i % theme::LANES.len()])
+    hex(match i % (theme::LANES.len() + 1) {
+        0 => theme::accent(),
+        n => theme::LANES[n - 1],
+    })
 }
 
 fn lane_x(i: usize) -> f32 {
@@ -360,8 +364,8 @@ fn status_label(s: &str) -> &'static str {
 fn status_badge(s: &str) -> Div {
     let (letter, bg, fg) = match s {
         "M" => ("M", hex(theme::WARNING_SOFT), hex(theme::WARNING_STRONG)),
-        "A" | "C" => (if s == "C" { "C" } else { "A" }, hex(theme::TEAL), hex(theme::WHITE)),
-        "?" => ("U", hex(theme::TEAL), hex(theme::WHITE)),
+        "A" | "C" => (if s == "C" { "C" } else { "A" }, hex(theme::ADDED), hex(theme::WHITE)),
+        "?" => ("U", hex(theme::ADDED), hex(theme::WHITE)),
         "D" => ("D", hex(theme::DANGER_SOFT), hex(theme::DANGER)),
         _ => ("R", hex(theme::INK), hex(INK)),
     };
@@ -386,7 +390,7 @@ fn file_row(id: impl Into<ElementId>, lead: Option<AnyElement>, status: &str, pa
         .round()
         .text_sm()
         .cursor_pointer()
-        .child(motion::glow(alpha(theme::TEAL, 0.35), theme::RADIUS))
+        .child(motion::glow(alpha(theme::accent(), 0.35), theme::RADIUS))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .children(lead)
         .child(status_badge(status))
@@ -396,17 +400,17 @@ fn file_row(id: impl Into<ElementId>, lead: Option<AnyElement>, status: &str, pa
 
 fn ref_badge(r: &str) -> Div {
     let (label, bg, fg, outline) = if let Some(b) = r.strip_prefix("HEAD -> ") {
-        (b.to_string(), hex(theme::TEAL), hex(theme::WHITE), false)
+        (b.to_string(), hex(theme::accent()), hex(theme::WHITE), false)
     } else if r == "HEAD" {
-        ("HEAD".into(), hex(theme::TEAL), hex(theme::WHITE), false)
+        ("HEAD".into(), hex(theme::accent()), hex(theme::WHITE), false)
     } else if let Some(t) = r.strip_prefix("tag: ") {
         (t.to_string(), hex(theme::WARNING_SOFT), hex(theme::WARNING_STRONG), false)
     } else if r.contains('/') {
         (r.to_string(), alpha(theme::BLACK, 0.), hex(INK), true)
     } else {
-        (r.to_string(), alpha(theme::TEAL, 0.35), hex(INK), false)
+        (r.to_string(), alpha(theme::accent(), 0.35), hex(INK), false)
     };
-    div().flex_none().max_w(px(110.)).truncate().px(px(5.)).round_sm().text_size(px(theme::BADGE_SIZE)).line_height(px(16.)).bg(bg).text_color(fg).when(outline, |d| d.border_1().border_color(alpha(theme::TEAL, 0.35))).child(label)
+    div().flex_none().max_w(px(110.)).truncate().px(px(5.)).round_sm().text_size(px(theme::BADGE_SIZE)).line_height(px(16.)).bg(bg).text_color(fg).when(outline, |d| d.border_1().border_color(alpha(theme::accent(), 0.35))).child(label)
 }
 
 /// Paints one row of the graph.
@@ -477,6 +481,7 @@ pub struct GitPanel {
     desc: Entity<InputState>,
     private: bool,
     gh_watch: Option<Task<()>>,
+    signin: Option<Signing>,
     /// which publish steps are open (with gh_open)
     target: Target,
     remote_url: Entity<InputState>,
@@ -488,6 +493,13 @@ pub struct GitPanel {
     commit_note: Option<String>,
     scroll: ScrollHandle,
     _tasks: Vec<Task<()>>,
+}
+
+/// Signing in to GitHub or GitLab, and where its card shows.
+struct Signing {
+    card: Entity<SignIn>,
+    in_settings: bool,
+    _sub: Subscription,
 }
 
 impl EventEmitter<GitEvent> for GitPanel {}
@@ -517,6 +529,7 @@ impl GitPanel {
             desc,
             private: !crate::settings::get(cx).github.public,
             gh_watch: None,
+            signin: None,
             target: Target::GitHub,
             remote_url,
             remote_create: true,
@@ -839,6 +852,9 @@ impl GitPanel {
         if !s.top.is_empty() {
             return None;
         }
+        if let Some(card) = self.signing(false) {
+            return Some(div().mb_2().child(card).into_any_element());
+        }
         Some(if !s.slug.is_empty() {
             remote_link(s)
         } else if !s.remote.is_empty() {
@@ -850,7 +866,7 @@ impl GitPanel {
         } else if !s.cli(self.target).installed {
             self.needs_cli(s, cx)
         } else if !s.cli(self.target).logged_in {
-            self.needs_login(s, cx)
+            self.needs_login(cx)
         } else {
             self.publish_form(s, cx)
         })
@@ -866,7 +882,7 @@ impl GitPanel {
         let mono = |t: String| div().min_w_0().truncate().text_xs().font_family(theme::mono(cx)).child(t).into_any_element();
         let dim = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
         let Some(s) = self.gh.as_ref() else { return dim("Looking at this project's repository…".into()).into_any_element() };
-        let page = v_flex();
+        let page = v_flex().children(self.signing(true).map(|card| div().pb_2().child(card)));
         if !s.top.is_empty() {
             return page.child(dim(format!("This folder is inside the repository at {}: its settings are that repository's.", s.top))).into_any_element();
         }
@@ -940,8 +956,7 @@ impl GitPanel {
             return Button::new(id("install")).small().label(format!("Install {} CLI", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), t.installed(), cx))).into_any_element();
         }
         if !cli.logged_in {
-            let cmd = cli.login_cmd.clone();
-            return Button::new(id("login")).small().label(format!("Sign in to {}", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), t.signed_in(), cx))).into_any_element();
+            return self.login_button(id("login"), t, true, cx).into_any_element();
         }
         let who = if cli.user.is_empty() { "Signed in".to_string() } else { cli.user.clone() };
         let on = if t == Target::GitLab && s.gitlab_host != "gitlab.com" && !s.gitlab_host.is_empty() { format!("{who} on {}", s.gitlab_host) } else { who };
@@ -1006,22 +1021,51 @@ impl GitPanel {
             .into_any_element()
     }
 
-    /// gh or glab isn't signed in: sign in in the terminal.
-    fn needs_login(&self, s: &GhState, cx: &mut Context<Self>) -> AnyElement {
+    /// gh or glab isn't signed in.
+    fn needs_login(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.target;
-        let cmd = s.cli(t).login_cmd.clone();
-        let login = Button::new("gh-login").primary().small().label(format!("Sign in to {}", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), t.signed_in(), cx)));
-        let how = if t == Target::GitLab {
-            format!("Sign in once in the terminal below, to {}: glab asks how (in the browser, or with a token) and sets git up to push with the same login. Then come back here.", s.gitlab_host)
-        } else {
-            "Sign in once in the terminal below: it shows a one-time code and opens github.com/login/device, where you paste it. Then come back here.".to_string()
-        };
         gh_card()
             .child(card_title(forge_icon(t), format!("Sign in to {}", t.site())))
-            .child(gh_note(how))
-            .child(h_flex().gap(px(6.)).child(login).child(self.gh_cancel(cx)))
+            .child(gh_note(format!("Once on this host. It opens {}'s page in your browser, and git pushes with the same sign-in.", t.site())))
+            .child(h_flex().gap(px(6.)).child(self.login_button("gh-login".into(), t, false, cx).primary()).child(self.gh_cancel(cx)))
             .children(self.gh_err())
             .into_any_element()
+    }
+
+    fn login_button(&self, id: SharedString, t: Target, in_settings: bool, cx: &mut Context<Self>) -> Button {
+        let selector = id.to_string();
+        Button::new(id).debug_selector(move || selector).small().label(format!("Sign in to {}", t.site())).on_click(cx.listener(move |this, _, _, cx| this.sign_in(t, in_settings, cx)))
+    }
+
+    /// Signs in to `t`: a card in Changes, or on settings' Git page, takes you through it.
+    fn sign_in(&mut self, t: Target, in_settings: bool, cx: &mut Context<Self>) {
+        let Some(s) = &self.gh else { return };
+        let site = if t == Target::GitLab { Site::GitLab(s.gitlab_host.clone()) } else { Site::GitHub };
+        if let Some(old) = self.signin.take() {
+            old.card.update(cx, |s, _| s.stop());
+        }
+        self.gh_error.clear();
+        let rpc = self.rpc.clone();
+        let card = cx.new(|cx| SignIn::new(rpc, site, "this host".into(), false, cx));
+        let _sub = cx.subscribe(&card, move |this, _, ev: &SignInEvent, cx| {
+            this.signin = None;
+            match ev {
+                SignInEvent::Done => this.refresh_github(cx),
+                SignInEvent::Cancelled => {}
+                SignInEvent::Unsupported => {
+                    if let Some(cmd) = this.gh.as_ref().map(|s| s.cli(t).login_cmd.clone()) {
+                        this.in_terminal(cmd, t.signed_in(), cx);
+                    }
+                }
+            }
+            cx.notify();
+        });
+        self.signin = Some(Signing { card, in_settings, _sub });
+        cx.notify();
+    }
+
+    fn signing(&self, in_settings: bool) -> Option<Entity<SignIn>> {
+        self.signin.as_ref().filter(|s| s.in_settings == in_settings).map(|s| s.card.clone())
     }
 
     /// The publish form: name, description, private or public, what goes in, Create.
@@ -1419,7 +1463,7 @@ impl GitPanel {
                                 .id("hist-hash")
                                 .px(px(5.))
                                 .round_sm()
-                                .bg(alpha(theme::TEAL, 0.35))
+                                .bg(alpha(theme::accent(), 0.35))
                                 .text_color(hex(INK))
                                 .font_family(theme::mono(cx))
                                 .cursor_pointer()
@@ -1486,7 +1530,7 @@ fn gh_icon() -> gpui_kit::component::Icon {
 }
 
 fn gh_card() -> Div {
-    theme::card(alpha(theme::TEAL, 0.6)).bg(hex(SURFACE)).gap_2().mb_2().px_3().py(px(10.)).text_sm()
+    theme::card(alpha(theme::accent(), 0.6)).bg(hex(SURFACE)).gap_2().mb_2().px_3().py(px(10.)).text_sm()
 }
 
 fn extra_icon(name: gpui_kit::assets::IconName) -> gpui_kit::component::Icon {
@@ -1525,7 +1569,7 @@ fn remote_link(s: &GhState) -> AnyElement {
         .text_sm()
         .round()
         .cursor_pointer()
-        .child(motion::fill(hex(SURFACE), alpha(theme::TEAL, 0.35), theme::RADIUS))
+        .child(motion::fill(hex(SURFACE), alpha(theme::accent(), 0.35), theme::RADIUS))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .child(icon)
         .child(div().flex_1().truncate().child(s.slug.clone()))

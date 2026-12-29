@@ -202,7 +202,7 @@ impl Workspace {
     /// unless a shell is running here.
     fn moved_away(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.at(id) else { return };
-        if self.tabs.len() == 1 && !self.terminal.read(cx).running() {
+        if self.tabs.len() == 1 && !self.terms.iter().any(|t| t.view.read(cx).running()) {
             self.leaving = true;
             window.remove_window();
             return;

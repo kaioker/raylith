@@ -862,7 +862,7 @@ impl Render for FileTree {
             .text_color(hex(theme::CARD))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
             // dropped on the empty part: into the project folder
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::alpha(theme::TEAL, 0.2)))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::alpha(theme::accent(), 0.2)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_files(String::new(), paths.paths().to_vec(), window, cx)))
             .children(self.upload.clone().map(|(label, frac)| upload_box(label, frac)))
             .child(list)
@@ -944,12 +944,12 @@ impl RowLook {
         let (click, menu_entry) = (e.clone(), e.clone());
         base.when(e.dir, |d| d.font_weight(FontWeight::MEDIUM))
             .cursor_pointer()
-            .when(e.dir, |d| d.drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::alpha(theme::TEAL, 0.7))))
+            .when(e.dir, |d| d.drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::alpha(theme::accent(), 0.7))))
             .on_drop(move |paths: &ExternalPaths, window, cx| {
                 let (dir, paths) = (drop_dir.clone(), paths.paths().to_vec());
                 v3.update(cx, |t, cx| t.drop_files(dir, paths, window, cx));
             })
-            .child(motion::fill(theme::alpha(theme::TEAL, if is_sel { 0.65 } else { 0. }), theme::alpha(theme::TEAL, if is_sel { 0.75 } else { 0.35 }), theme::RADIUS))
+            .child(motion::fill(theme::alpha(theme::accent(), if is_sel { 0.65 } else { 0. }), theme::alpha(theme::accent(), if is_sel { 0.75 } else { 0.35 }), theme::RADIUS))
             .child(icon)
             .map(|d| match renaming {
                 Some(input) => d.child(name_box(&input, self.view.clone())),
@@ -969,7 +969,7 @@ const ROW_H: Pixels = px(28.);
 
 /// Upload progress, over the bottom of the tree (painted after the list, on top of it).
 fn upload_box(label: String, frac: f32) -> impl IntoElement {
-    let bar = theme::meter("upload-bar", theme::alpha(theme::WHITE, 0.15), frac, hex(theme::TEAL)).w_full().h(px(4.));
+    let bar = theme::meter("upload-bar", theme::alpha(theme::WHITE, 0.15), frac, hex(theme::accent())).w_full().h(px(4.));
     deferred(
         v_flex()
             .absolute()

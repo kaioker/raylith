@@ -120,6 +120,9 @@ pub struct Settings {
     /// commands show what they said, in every conversation: as you last left one
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub outputs_shown: bool,
+    /// edits don't show what they changed, in any conversation: as you last left one
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edits_folded: bool,
     /// what Publish to GitHub starts with
     #[serde(skip_serializing_if = "is_default")]
     pub github: GithubDefaults,

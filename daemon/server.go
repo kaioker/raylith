@@ -57,6 +57,11 @@ type Server struct {
 	smu   sync.Mutex // guards state and its file
 	state stateInfo
 
+	terms    *Terms      // the shells (term.go)
+	termBusy atomic.Bool // a command is running in one (state.go)
+
+	logins *Logins // sign-ins under way (login.go)
+
 	index fileIndex // for fs.find
 
 	layout layoutStore // what the window had open (layout.go)
@@ -72,8 +77,8 @@ type Conn struct {
 	ws  *websocket.Conn
 	wmu sync.Mutex
 
-	tmu   sync.Mutex
-	terms map[int]*Term
+	gone atomic.Bool   // hung up
+	pong chan struct{} // it answered a ping
 
 	attached bool   // receives agent status events (agent.attach/open; under srv.mu)
 	view     string // the session whose conversation it shows (agent.open)
@@ -103,6 +108,7 @@ func NewServer(root, token string, ac AgentConfig) *Server {
 	registerClaude(s)
 	registerCodex(s)
 	registerCodexLimits(s)
+	registerLogin(s)
 	return s
 }
 
@@ -120,7 +126,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(64 << 20)
-	c := &Conn{srv: s, ws: ws, terms: map[int]*Term{}}
+	c := &Conn{srv: s, ws: ws, pong: make(chan struct{}, 1)}
+	ws.SetPongHandler(func(string) error {
+		select {
+		case c.pong <- struct{}{}:
+		default:
+		}
+		return nil
+	})
 	s.mu.Lock()
 	s.conns[c] = struct{}{}
 	s.mu.Unlock()
@@ -130,7 +143,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		delete(s.conns, c)
 		s.mu.Unlock()
-		c.closeTerms()
+		c.gone.Store(true)
+		s.terms.detach(c) // its shells stay for the next window
+		s.logins.drop(c)
 		ws.Close()
 		log.Print("client disconnected")
 	}()
@@ -149,8 +164,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "agent.open":
 			s.agent.open(c, req.ID, req.Params)
 			continue
+		case "term.open":
+			go s.terms.open(c, req.ID, req.Params)
+			continue
+		case "term.attach":
+			go s.terms.attach(c, req.ID, req.Params)
+			continue
 		}
-		if req.Method == "term.input" || req.Method == "term.resize" {
+		if req.Method == "term.input" || req.Method == "term.resize" || req.Method == "term.clear" {
 			c.dispatch(req)
 		} else {
 			go c.dispatch(req)
@@ -173,6 +194,23 @@ func (c *Conn) dispatch(req request) {
 		result = true
 	}
 	c.send(response{ID: req.ID, Result: result})
+}
+
+// answers reports whether the app at the other end is still there.
+func (c *Conn) answers(within time.Duration) bool {
+	select {
+	case <-c.pong: // an old one
+	default:
+	}
+	if c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(within)) != nil {
+		return false
+	}
+	select {
+	case <-c.pong:
+		return true
+	case <-time.After(within):
+		return false
+	}
 }
 
 // writeStall is how long a client may take nothing before it's given up on: a
@@ -249,11 +287,7 @@ func (s *Server) Shutdown() {
 	s.removeState() // first, so a window connecting now starts a new daemon rather than this one
 	s.agent.saveOpen(s.openPath)
 	s.agent.StopAll()
-	s.mu.Lock()
-	for c := range s.conns {
-		c.closeTerms()
-	}
-	s.mu.Unlock()
+	s.terms.killAll()
 }
 
 func (s *Server) handleInfo(c *Conn, _ json.RawMessage) (any, error) {

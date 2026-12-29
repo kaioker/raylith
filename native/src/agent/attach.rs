@@ -189,10 +189,10 @@ impl AgentPane {
             .text_xs()
             .bg(hex(theme::WHITE))
             .border_1()
-            .border_color(hex(theme::TEAL))
+            .border_color(hex(theme::accent()))
             .text_color(hex(theme::INK))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child(what))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::accent_strong())).child(what))
             .child(name)
             .child(
                 div()

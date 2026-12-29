@@ -257,7 +257,7 @@ fn changes_open_a_live_diff() {
 #[ignore]
 fn the_terminal_runs_commands_and_takes_typing() {
     let (_d, ws, cx) = open("ui-term");
-    let term = ws.read_with(cx, |w, _| w.terminal.clone());
+    let term = ws.read_with(cx, |w, _| w.terminal().clone());
     // what the setup card and gh do: type a command into the shell
     ws.update(cx, |w, cx| w.run_in_terminal("echo raylith-$((40+2))", cx));
     assert!(settle(cx, |cx| term.read_with(cx, |t, _| t.screen_text().contains("raylith-42"))), "command didn't run:\n{}", term.read_with(cx, |t, _| t.screen_text()));
@@ -536,6 +536,24 @@ fn servers_have_their_own_colors() {
         vcx.run_until_parked();
         for part in ["composer-server", "sb-conn"] {
             assert!(vcx.debug_bounds(part).is_some(), "{part} isn't on screen");
+        }
+    }
+    // each window is painted in its own, however they take turns, and settings in teal
+    for _ in 0..2 {
+        for (w, color) in [(a, was_a), (b, was_b)] {
+            let vcx = VisualTestContext::from_window(w.into(), &cx).into_mut();
+            w.update(vcx, |ws, _, cx| {
+                ws.settings_page = ws.settings_page.is_none().then_some(super::prefs::Page::Raylith);
+                cx.notify();
+            })
+            .expect("window");
+            // as this one is drawn, before the other gets its turn
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert_eq!(crate::theme::accent(), color);
+                assert_eq!(gpui_kit::component::ActiveTheme::theme(cx).primary, crate::theme::hex(color), "the toolkit's buttons");
+            });
         }
     }
     // the name in the footer's corner opens the colors; picking one sticks, and only for that server
@@ -1048,6 +1066,12 @@ fn a_working_agent_says_so_in_the_message_boxs_title() {
     // what it's doing, until that's done
     agent.update(cx, |a, cx| a.pretend_command("cargo test", cx));
     assert_eq!(agent.read_with(cx, |a, _| a.doing()), "Running cargo test");
+    // that's in the pane's top bar; the box keeps the spinner and the clock
+    cx.run_until_parked();
+    let doing = cx.debug_bounds("doing").expect("what it's doing");
+    let chat = cx.debug_bounds("session-btn").expect("the conversation's title");
+    assert!(doing.left() >= chat.right() && doing.top() < chat.bottom() && doing.size.width > super::px(20.), "beside the title: {doing:?} {chat:?}");
+    assert!(cx.debug_bounds("working").expect("the sign").size.width < super::px(80.), "more than a spinner and a clock");
     // a long command is cut short, and the title keeps its height
     agent.update(cx, |a, cx| a.pretend_command(&"cargo test --workspace ".repeat(20), cx));
     let at = bar(cx).expect("the sign");
@@ -1107,7 +1131,7 @@ fn every_menu_item_can_be_done() {
     use crate::agent::State;
     let (_d, ws, cx) = open("ui-menus");
     assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.changes == 2)));
-    assert!(settle(cx, |cx| ws.read_with(cx, |w, cx| w.terminal.read(cx).running())));
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, cx| w.terminal().read(cx).running())));
     // with only a new conversation, what needs a file, a selection or a turn is greyed
     let off = greyed(&ws, cx);
     for name in ["Save", "Stop", "Rename…", "Copy File Path", "Compare File with Last Commit", "Close Tab", "Next Tab", "Editor"] {
@@ -1280,4 +1304,142 @@ fn a_command_opens_with_a_click_and_only_its_caret_folds_it() {
     let caret: &'static str = Box::leak(format!("caret-{i}").into_boxed_str());
     click(cx, caret, Modifiers::default());
     assert!(!is_open(cx), "the caret didn't fold it");
+}
+
+fn screen(t: &Entity<super::TerminalView>, cx: &mut VisualTestContext) -> String {
+    t.read_with(cx, |t, _| t.screen_text())
+}
+
+#[test]
+#[ignore]
+fn terminals_split_and_close() {
+    let (_d, ws, cx) = open("ui-split");
+    let views = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.terms.iter().map(|t| t.view.clone()).collect::<Vec<_>>());
+    assert!(settle(cx, |cx| cx.debug_bounds("terminal-0").is_some()));
+    assert!(cx.debug_bounds("terminal-close-0").is_none(), "the only one has a ×");
+    click(cx, "terminal-split", Modifiers::none());
+    click(cx, "terminal-split", Modifiers::none());
+    cx.run_until_parked();
+    let at: Vec<_> = ["terminal-0", "terminal-1", "terminal-2"].map(|t| cx.debug_bounds(t).expect("a terminal")).to_vec();
+    for w in at.windows(2) {
+        assert!((w[0].right() - w[1].left()).abs() <= super::px(1.), "not side by side: {at:?}");
+        assert!((w[0].size.width - w[1].size.width).abs() <= super::px(2.), "not shared out evenly: {at:?}");
+    }
+    // each has a shell of its own, and commands go to the one used last
+    let all = views(cx);
+    assert_eq!(ws.read_with(cx, |w, _| w.terminal().clone()), all[2], "the new one is the one to type in");
+    cx.update(|window, _| window.activate_window()); // focus is told to a window in front
+    cx.run_until_parked();
+    all[1].update_in(cx, |t, window, cx| t.focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
+    ws.update(cx, |w, cx| w.run_in_terminal("echo middle-$((40+2))", cx));
+    assert!(settle(cx, |cx| screen(&all[1], cx).contains("middle-42")), "{}", screen(&all[1], cx));
+    assert!(!screen(&all[0], cx).contains("middle") && !screen(&all[2], cx).contains("middle"));
+    // the × takes just that one; a shell that ends takes its own
+    click(cx, "terminal-close-0", Modifiers::none());
+    assert_eq!(views(cx), all[1..], "the wrong one closed");
+    assert_eq!(ws.read_with(cx, |w, _| w.terminal().clone()), all[1], "the one used last is another now");
+    ws.update(cx, |w, cx| w.run_in_terminal("exit", cx));
+    assert!(settle(cx, |cx| views(cx) == all[2..]), "its shell ended and it's still there");
+    // closing the last one puts the panel away, and showing it again starts a shell
+    ws.update_in(cx, |w, window, cx| w.close_terminal(0, window, cx));
+    cx.run_until_parked();
+    assert!(!ws.read_with(cx, |w, _| w.terminal_open) && cx.debug_bounds("terminal").is_none());
+    ws.update(cx, |w, cx| w.run_in_terminal("echo again-$((40+2))", cx));
+    let new = views(cx);
+    assert!(new.len() == 1 && new[0] != all[2]);
+    assert!(settle(cx, |cx| screen(&new[0], cx).contains("again-42")), "{}", screen(&new[0], cx));
+}
+
+#[test]
+#[ignore]
+fn code_goes_to_the_clipboard_or_the_prompt() {
+    let (_d, ws, cx) = open("ui-code");
+    let say = |cx: &mut VisualTestContext, text: &str| {
+        ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_said(text, cx)));
+        cx.run_until_parked();
+    };
+    let term = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.terminal().clone());
+    say(cx, "```rust\nfn main() {}\n```");
+    assert!(cx.debug_bounds("code-copy").is_some());
+    assert!(cx.debug_bounds("code-fill").is_none(), "that's no command");
+    say(cx, "```bash\necho one-$((40+2))\necho two-$((40+3))\n```");
+    click(cx, "code-copy", Modifiers::none());
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("echo one-$((40+2))\necho two-$((40+3))"));
+    // both lines are at the prompt, and neither has run
+    let first = term(cx);
+    let says = |cx: &mut VisualTestContext, t: &Entity<super::TerminalView>, text: &str| {
+        let said = settle(cx, |cx| {
+            cx.executor().advance_clock(std::time::Duration::from_millis(100)); // it waits for the shell
+            screen(t, cx).contains(text)
+        });
+        assert!(said, "no {text}: {}", screen(t, cx));
+    };
+    click(cx, "code-fill", Modifiers::none());
+    says(cx, &first, "two-$((40+3))");
+    assert!(screen(&first, cx).contains("one-$((40+2))"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(!screen(&first, cx).contains("one-42"), "it ran by itself: {}", screen(&first, cx));
+    // Enter runs them
+    ws.update(cx, |w, cx| w.run_in_terminal("", cx));
+    says(cx, &first, "two-43");
+    // with a command running there, it goes in another
+    ws.update(cx, |w, cx| w.run_in_terminal("sleep 300", cx));
+    assert!(settle(cx, |cx| first.read_with(cx, |t, _| t.busy())), "it isn't busy");
+    click(cx, "code-fill", Modifiers::none());
+    let second = term(cx);
+    assert_ne!(first, second);
+    says(cx, &second, "two-$((40+3))");
+}
+
+#[test]
+#[ignore]
+fn terminals_come_back_with_the_next_window() {
+    let mut cx = crate::testkit::ui_app();
+    let d = crate::testkit::local_daemon("ui-shells");
+    let mut open = || {
+        // each with a connection of its own, as separate windows have
+        let conn = crate::connect::Connected { rpc: d.rpc.another(), ..d.connected() };
+        let rpc = conn.rpc.clone();
+        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+        let ws = w.root(&mut cx).expect("workspace window");
+        (ws, rpc, VisualTestContext::from_window(w.into(), &cx).into_mut())
+    };
+    let views = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.terms.iter().map(|t| t.view.clone()).collect::<Vec<_>>());
+    let (ws, rpc, vcx) = open();
+    ws.update(vcx, |w, cx| w.run_in_terminal("mark=left; echo $mark-$((40+2))", cx));
+    let one = views(&ws, vcx)[0].clone();
+    assert!(settle(vcx, |cx| screen(&one, cx).contains("left-42")), "{}", screen(&one, vcx));
+    ws.update_in(vcx, |w, window, cx| w.split_terminal(window, cx));
+    // a command that goes on without a window; the daemon says it's running
+    ws.update(vcx, |w, cx| w.run_in_terminal("echo right-$((40+2)); sleep 300", cx));
+    let two = views(&ws, vcx)[1].clone();
+    assert!(settle(vcx, |cx| screen(&two, cx).contains("right-42") && two.read_with(cx, |t, _| t.busy())), "{}", screen(&two, vcx));
+    assert!(!one.read_with(vcx, |t, _| t.busy()), "a shell at its prompt counts as running");
+    rpc.close(); // the window's gone
+    let free = |n: usize| {
+        for _ in 0..200 {
+            let v = smol::block_on(d.rpc.call("term.list", serde_json::json!({}))).expect("term.list");
+            if v["terminals"].as_array().is_some_and(|t| t.len() == n) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    };
+    assert!(free(2), "the shells went with their window");
+    // the next window has both, in their order, with what they said, still going
+    let (again, _rpc, vcx2) = open();
+    assert!(settle(vcx2, |cx| views(&again, cx).len() == 2), "not both came back");
+    let back = views(&again, vcx2);
+    assert!(settle(vcx2, |cx| screen(&back[0], cx).contains("left-42") && screen(&back[1], cx).contains("right-42")), "{}\n---\n{}", screen(&back[0], vcx2), screen(&back[1], vcx2));
+    assert!(settle(vcx2, |cx| back[1].read_with(cx, |t, _| t.busy())), "the command in it isn't running any more");
+    back[0].update(vcx2, |t, cx| t.run("echo $mark-still", cx));
+    assert!(settle(vcx2, |cx| screen(&back[0], cx).contains("left-still")), "it's another shell:\n{}", screen(&back[0], vcx2));
+    // a third window finds none free, and starts its own
+    let (third, _rpc3, vcx3) = open();
+    third.update(vcx3, |w, cx| w.run_in_terminal("echo own-$((40+2))", cx));
+    let own = views(&third, vcx3);
+    assert!(own.len() == 1 && settle(vcx3, |cx| screen(&own[0], cx).contains("own-42")));
 }

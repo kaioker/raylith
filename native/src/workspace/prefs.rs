@@ -119,8 +119,8 @@ impl Workspace {
             Pick::ClaudeMode => ("set-claude-mode", "Claude's permission mode", "What Claude may do without asking."),
             Pick::CodexModel => ("set-codex-model", "Codex's model", ""),
             Pick::CodexMode => ("set-codex-mode", "Codex's mode", ""),
-            Pick::IdleExit => ("set-idle-exit", "Close the server's helper", "How long raylithd waits once no window is connected and nothing's running or waiting for you. Within it, connecting again opens the window as you left it."),
-            Pick::OnClose => ("set-on-close", "Prompts still running", "When you close or disconnect the last window on a project. Stopping turns down any question and ends the commands Claude is running."),
+            Pick::IdleExit => ("set-idle-exit", "Close the server's helper", "How long raylithd waits once no window is connected and nothing's running or waiting for you. Within it, connecting again opens the window as you left it, its terminals too. A terminal at its prompt doesn't keep it open; a command running in one does."),
+            Pick::OnClose => ("set-on-close", "Prompts and commands still running", "When you close or disconnect the last window on a project. Stopping turns down any question and ends the commands Claude is running, and those in the terminals."),
         };
         let mut choices = self.pick_choices(p, cx);
         let server = self.server.clone();
@@ -169,7 +169,7 @@ impl Workspace {
                 crate::servers::set(&server, &name, cx);
             }
         });
-        Row { id: "set-color", name: "Color", hint: "On the top bar, the message box, the terminal and the status bar.", choices: names, now, swatches: true, apply }
+        Row { id: "set-color", name: "Color", hint: "The accent in its windows: their lines, buttons, your messages and what's selected.", choices: names, now, swatches: true, apply }
     }
 
     /// One row: its name and what it's for, and its menu.

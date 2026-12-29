@@ -23,6 +23,7 @@ mod seam;
 mod servers;
 mod settings;
 mod shell;
+mod signin;
 mod store;
 mod terminal;
 #[cfg(test)]

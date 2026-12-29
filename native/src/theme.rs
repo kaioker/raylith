@@ -20,12 +20,11 @@ pub fn alpha(v: u32, a: f32) -> Hsla {
 // Every colour the app paints with has its name here (docs/design.md lists them
 // with what they're for), apart from the icons' and the servers' own.
 
-/// the accent: fills, outlines and marks
+/// Raylith's accent, and this computer's: fills, outlines and marks. In a server's window
+/// its colour takes teal's place: paint with `accent()` there.
 pub const TEAL: u32 = 0x008782;
 /// the accent as text on a light ground
 pub const TEAL_STRONG: u32 = 0x00706c;
-/// and on a tool's card
-pub const TEAL_DEEP: u32 = 0x005c59;
 /// text, and the top bar
 pub const INK: u32 = 0x272727;
 pub const TERMINAL: u32 = INK;
@@ -57,6 +56,8 @@ pub const WARNING_STRONG: u32 = 0x8a5500;
 pub const WARNING_SOFT: u32 = 0xfbe7b8;
 /// on a dark ground
 pub const WARNING_LIGHT: u32 = 0xf2c94c;
+/// lines and files that came, whatever the accent: next to DANGER for those that went
+pub const ADDED: u32 = 0x256018;
 pub const DANGER: u32 = 0xc22a1f;
 /// as text on a tool's card
 pub const DANGER_DEEP: u32 = 0xa3190f;
@@ -85,8 +86,8 @@ pub mod shell {
     /// the $ before it
     pub const PROMPT: u32 = ANSI[14];
 }
-/// The branches in the history's graph.
-pub const LANES: [u32; 8] = [TEAL, 0xd97706, 0x7c5cff, 0xe0533f, 0x2f9e44, 0x1c7ed6, 0xc2255c, 0x9c6644];
+/// The branches in the history's graph, after the first, which has the accent.
+pub const LANES: [u32; 7] = [0xd97706, 0x7c5cff, 0xe0533f, 0x2f9e44, 0x1c7ed6, 0xc2255c, 0x9c6644];
 
 /// The app's corners, in three sizes, so every pane curves the same way.
 pub trait Corners: Styled + Sized {
@@ -155,20 +156,20 @@ pub fn like_terminal(d: Div, mono: SharedString) -> Div {
 
 /// Text in a [`like_terminal`] box, selected in the terminal's colour.
 pub fn terminal_text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> gpui_kit::base::SelectableText {
-    copyable(id, text).selection_color(alpha(TEAL, 0.45))
+    copyable(id, text).selection_color(alpha(accent(), 0.45))
 }
 
 /// A dropdown's button, in the app's own colours rather than the toolkit's grey
 /// outline: a light chip that warms to teal under the mouse, with a caret.
 pub fn dropdown(b: gpui_kit::component::button::Button, cx: &App) -> gpui_kit::component::button::Button {
     use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants as _};
-    let look = ButtonCustomVariant::new(cx).color(alpha(WHITE, 0.7)).foreground(hex(INK)).hover(alpha(TEAL, 0.15)).hover_foreground(hex(TEAL_STRONG)).active(alpha(TEAL, 0.25)).shadow(false);
+    let look = ButtonCustomVariant::new(cx).color(alpha(WHITE, 0.7)).foreground(hex(INK)).hover(alpha(accent(), 0.15)).hover_foreground(hex(accent_strong())).active(alpha(accent(), 0.25)).shadow(false);
     b.custom(look).dropdown_caret(true)
 }
 
 /// A floating menu: its rows sit inside the curve.
 pub fn menu(d: Stateful<Div>) -> Stateful<Div> {
-    d.p_1().bg(hex(CARD)).border_1().border_color(alpha(TEAL, 0.6)).lift()
+    d.p_1().bg(hex(CARD)).border_1().border_color(alpha(accent(), 0.6)).lift()
 }
 
 /// A meter: `frac` (0 to 1) of a `track` filled in `color`, sliding when that
@@ -180,6 +181,9 @@ pub fn meter(id: impl Into<ElementId>, track: Hsla, frac: f32, color: Hsla) -> D
 }
 
 /// The editor's own colors: Monaco's light theme ("vs"), which sits well on Azule's cards.
+mod teal;
+pub use teal::teal;
+
 pub mod editor {
     pub const BG: u32 = super::WHITE; // line numbers and the rest are in monaco_light's JSON
 }
@@ -247,6 +251,33 @@ fn monaco_light() -> Option<HighlightTheme> {
     }
 }
 
+/// The terminal's colours for code in what Claude says, in any language.
+pub fn terminal_code() -> Arc<HighlightTheme> {
+    static THEME: std::sync::LazyLock<Arc<HighlightTheme>> = std::sync::LazyLock::new(|| {
+        let mut syntax = serde_json::Map::new();
+        let parts: [(u32, &[&str]); 7] = [
+            (CARD, &["variable", "embedded", "label", "punctuation", "punctuation.bracket", "punctuation.delimiter"]),
+            (shell::COMMENT, &["comment", "comment.doc"]),
+            (shell::COMMAND, &["function", "constructor", "tag", "title"]),
+            (shell::FLAG, &["constant", "boolean", "number", "attribute", "variant", "type", "enum"]),
+            (shell::STRING, &["string", "string.escape", "string.regex", "string.special", "string.special.symbol", "text.literal", "link_uri"]),
+            (shell::VARIABLE, &["property", "variable.special"]),
+            (shell::OPERATOR, &["keyword", "operator", "preproc", "tag.doctype", "link_text", "punctuation.special", "punctuation.list_marker"]),
+        ];
+        for (color, names) in parts {
+            for name in names {
+                syntax.insert(name.to_string(), serde_json::json!({ "color": format!("#{color:06x}") }));
+            }
+        }
+        let theme = serde_json::json!({ "name": "Terminal", "appearance": "dark", "style": { "syntax": syntax } });
+        serde_json::from_value(theme).map_or_else(|_| HighlightTheme::default_dark(), Arc::new)
+    });
+    THEME.clone()
+}
+
+/// From the last button to the window's edge: as far as it is from the bar's top and bottom.
+pub const TOP_BAR_END: Pixels = px((TOP_BAR_H - 24.) / 2.);
+
 /// The flat dark top bar: only as tall as its buttons need, with no gradient
 /// and no bottom rule.
 pub fn top_bar() -> gpui_kit::component::TitleBar {
@@ -295,39 +326,25 @@ pub fn apply(cx: &mut App) {
     t.mono_font_family = mono.into();
     t.mono_font_size = px(CODE_SIZE);
     let c = &mut t.colors;
+    accents(c, TEAL);
     c.background = hex(WHITE); // inputs and fields; the page sets its own grey
     c.foreground = hex(INK);
     c.border = hex(PAGE);
     c.input = hex(FIELD);
-    c.ring = alpha(TEAL, 0.45);
     c.caret = hex(INK);
-    c.selection = alpha(TEAL, 0.25);
-    c.accent = alpha(TEAL, 0.20);
     c.accent_foreground = hex(INK);
-    c.primary = hex(TEAL);
-    c.primary_hover = hex(TEAL_STRONG);
-    c.primary_active = hex(TEAL_STRONG);
     c.primary_foreground = hex(WHITE);
-    c.button_primary = hex(TEAL);
-    c.button_primary_hover = hex(TEAL_STRONG);
-    c.button_primary_active = hex(TEAL_STRONG);
     c.button_primary_foreground = hex(WHITE);
     c.secondary = hex(CARD);
-    c.secondary_hover = alpha(TEAL, 0.20);
-    c.secondary_active = alpha(TEAL, 0.30);
     c.secondary_foreground = hex(INK);
     c.muted = hex(CARD);
     c.muted_foreground = hex(CHROME);
     c.popover = hex(CARD);
     c.popover_foreground = hex(INK);
     c.list = hex(CARD);
-    c.list_hover = alpha(TEAL, 0.20);
-    c.list_active = alpha(TEAL, 0.10);
-    c.list_active_border = hex(TEAL);
     c.sidebar = hex(SIDEBAR);
     c.sidebar_foreground = hex(CARD);
     c.sidebar_border = hex(CHROME);
-    c.sidebar_accent = alpha(TEAL, 0.35);
     c.sidebar_accent_foreground = hex(CARD);
     c.title_bar = hex(INK);
     c.title_bar_border = hex(INK);
@@ -341,10 +358,103 @@ pub fn apply(cx: &mut App) {
     c.scrollbar = alpha(BLACK, 0.);
     c.scrollbar_thumb = alpha(SIDEBAR, 0.45);
     c.scrollbar_thumb_hover = alpha(CHROME, 0.7);
-    c.link = hex(TEAL_STRONG);
     c.danger = hex(DANGER);
     c.warning = hex(WARNING);
     });
+    // the same in every server's colour, ready for the windows on it
+    let mut looks = Vec::new();
+    for (_, v) in crate::servers::COLORS {
+        Theme::update(cx, |t| accents(&mut t.colors, v));
+        looks.push((v, Theme::global(cx).clone()));
+    }
+    Theme::update(cx, |t| accents(&mut t.colors, TEAL));
+    cx.set_global(Looks(looks));
+    ACCENT.set(TEAL);
+}
+
+/// What the toolkit paints in the accent.
+fn accents(c: &mut gpui_kit::component::ThemeColor, v: u32) {
+    c.ring = alpha(v, 0.45);
+    c.selection = alpha(v, 0.25);
+    c.accent = alpha(v, 0.20);
+    c.primary = hex(v);
+    c.primary_hover = hex(strong(v));
+    c.primary_active = hex(strong(v));
+    c.button_primary = hex(v);
+    c.button_primary_hover = hex(strong(v));
+    c.button_primary_active = hex(strong(v));
+    c.secondary_hover = alpha(v, 0.20);
+    c.secondary_active = alpha(v, 0.30);
+    c.list_hover = alpha(v, 0.20);
+    c.list_active = alpha(v, 0.10);
+    c.list_active_border = hex(v);
+    c.sidebar_accent = alpha(v, 0.35);
+    c.link = hex(strong(v));
+}
+
+/// The toolkit's theme for each accent.
+struct Looks(Vec<(u32, Theme)>);
+impl gpui_kit::Global for Looks {}
+
+thread_local! {
+    static ACCENT: std::cell::Cell<u32> = const { std::cell::Cell::new(TEAL) };
+}
+
+/// The accent where we're painting: a server's own colour in its windows, teal for what's
+/// Raylith's (the hosts screen and settings). Fills, outlines and marks.
+pub fn accent() -> u32 {
+    ACCENT.get()
+}
+
+/// The accent as text on a light ground.
+pub fn accent_strong() -> u32 {
+    strong(accent())
+}
+
+/// And on a tool's card.
+pub fn accent_deep() -> u32 {
+    deep(accent())
+}
+
+pub fn strong(v: u32) -> u32 {
+    darker(v, 0.83)
+}
+
+pub fn deep(v: u32) -> u32 {
+    darker(v, 0.684)
+}
+
+fn darker(v: u32, by: f32) -> u32 {
+    [16, 8, 0].into_iter().map(|at| (((v >> at & 0xff) as f32 * by).round() as u32) << at).sum()
+}
+
+/// What's painted from here on has `v` for its accent. Every window's outermost view
+/// says so first, as windows on other servers are painted in between.
+pub fn use_accent(v: u32, cx: &mut App) {
+    if ACCENT.replace(v) == v {
+        return;
+    }
+    let Some(look) = cx.try_global::<Looks>().and_then(|l| l.0.iter().find(|(c, _)| *c == v)) else { return };
+    let (colors, tokens) = (look.1.colors, look.1.tokens);
+    // not Theme::update: that repaints every window, and they'd take turns forever
+    let t = Theme::global_mut(cx);
+    (t.colors, t.tokens) = (colors, tokens);
+    Theme::sync_base(cx);
+}
+
+/// Does `f` with another accent.
+pub fn with_accent<R>(v: u32, cx: &mut App, f: impl FnOnce(&mut App) -> R) -> R {
+    let was = accent();
+    use_accent(v, cx);
+    let r = f(cx);
+    use_accent(was, cx);
+    r
+}
+
+/// The accent as a mark on the explorer's grey.
+pub fn accent_light() -> u32 {
+    let v = accent();
+    [16, 8, 0].into_iter().map(|at| (((v >> at & 0xff) as f32 * 0.34 + 255. * 0.66).round() as u32) << at).sum()
 }
 
 /// The monospace font the theme uses (code, paths, commit ids).

@@ -171,7 +171,7 @@ impl Workspace {
         });
         let d = on(d, true, cx, |this, _: &menus::FocusTerminal, window, cx| {
             this.terminal_open = true;
-            this.terminal.read(cx).focus_handle(cx).focus(window, cx);
+            this.terminal().read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         });
         let d = on(d, editor, cx, |this, _: &menus::FocusEditor, window, cx| {
@@ -185,7 +185,9 @@ impl Workspace {
             cx.notify();
         });
         let d = on(d, true, cx, |this, c: &menus::SetColor, _, cx| crate::servers::set(&this.server.clone(), c.name, cx));
-        let d = on(d, self.terminal.read(cx).running(), cx, |this, _: &menus::ClearTerminal, _, cx| this.terminal.update(cx, |t, cx| t.wipe(cx)));
+        let d = on(d, self.terminal().read(cx).running(), cx, |this, _: &menus::ClearTerminal, _, cx| this.terminal().clone().update(cx, |t, cx| t.wipe(cx)));
+        let d = on(d, true, cx, |this, _: &menus::SplitTerminal, window, cx| this.split_terminal(window, cx));
+        let d = on(d, self.terminal_open, cx, |this, _: &menus::CloseTerminal, window, cx| this.close_terminal(this.term_last, window, cx));
         let d = on(d, true, cx, |this, _: &menus::ServerSettings, _, cx| this.show_page(prefs::Page::Here, cx));
         on(d, true, cx, |this, _: &menus::GitSettings, _, cx| this.show_page(prefs::Page::Github, cx))
     }

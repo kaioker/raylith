@@ -5,7 +5,7 @@
 //! and whatever floats (menus, cards being dragged: `theme::Corners::lift`).
 
 use crate::motion;
-use crate::theme::{BLACK, PAGE, alpha, hex};
+use crate::theme::{BLACK, CHROME, PAGE, alpha, hex};
 use gpui_kit::base::{ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -77,6 +77,34 @@ pub fn scrolled(by: impl Fn(&App) -> Pixels + 'static) -> impl IntoElement {
     .h(SHADE)
 }
 
+/// How far up a list's end fades.
+const FADE: Pixels = px(32.);
+
+/// Fades what a list has further down into the `ground` below it, so it reads as going
+/// on and not as cut off; nothing at the list's end. The last child of a `relative` area.
+pub fn more_below(list: ListState, ground: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let strength = (list_left(&list) / FADE).clamp(0., 1.);
+            if strength > 0. {
+                let fade = linear_gradient(180., linear_color_stop(alpha(ground, 0.), 0.), linear_color_stop(alpha(ground, strength), 1.));
+                window.paint_quad(fill(bounds, fade));
+            }
+        },
+    )
+    .absolute()
+    .bottom_0()
+    .left_0()
+    .w_full()
+    .h(FADE)
+}
+
+/// How much of a list is further down.
+pub fn list_left(list: &ListState) -> Pixels {
+    (list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y).max(px(0.))
+}
+
 /// How far a list is scrolled, as far as a shade cares.
 pub fn list_scroll(list: &ListState) -> Pixels {
     let top = list.logical_scroll_top();
@@ -96,6 +124,12 @@ pub fn handle(color: u32) -> ResizeHandleRenderer {
         let room = div().flex_none().flex().map(|d| if across { d.w(px(1.)).h_full() } else { d.h(px(1.)).w_full() });
         Some(room.child(line).into_any_element())
     })
+}
+
+/// Between two terminals side by side, parts of one dark area with nothing else to
+/// tell them apart. The last child of the right one, which has to be `relative`.
+pub fn between() -> Div {
+    div().absolute().left_0().top_0().bottom_0().w(px(1.)).bg(hex(CHROME))
 }
 
 /// A line between two parts of one card. Between areas there are no lines.

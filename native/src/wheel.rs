@@ -51,7 +51,7 @@ fn join(left: Pixels, delta: Pixels) -> Pixels {
 
 /// `share` of `left`, rounded to the screen's pixels: at least one, so a glide
 /// always ends, and never more than there is.
-fn portion(left: Pixels, share: f32, scale: f32) -> Pixels {
+pub fn portion(left: Pixels, share: f32, scale: f32) -> Pixels {
     let device = f32::from(left) * scale;
     if device.abs() <= 1. {
         return left;

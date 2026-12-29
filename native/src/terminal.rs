@@ -1,7 +1,9 @@
 //! The terminal: a real shell on the host (bash/zsh, PowerShell on Windows)
 //! through raylithd's PTY (term.open / term.input / term.resize, term.data and
-//! term.exit events). alacritty_terminal keeps the screen; this view paints its
-//! grid, turns keys into what a terminal sends, and selects with the mouse.
+//! term.exit events). The shell is the daemon's and outlives the window: a new one
+//! takes it over with term.attach, which replays what it printed.
+//! alacritty_terminal keeps the screen; this view paints its grid, turns keys into
+//! what a terminal sends, and selects with the mouse.
 
 use crate::rpc::Rpc;
 use crate::theme::{self, hex};
@@ -17,7 +19,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use gpui_kit::component::{ActiveTheme as _, input};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::cell::Cell as StdCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -36,6 +38,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(key("cmd-c", "ctrl-shift-c"), TermCopy, ctx),
         KeyBinding::new(key("cmd-v", "ctrl-shift-v"), TermPaste, ctx),
         KeyBinding::new(key("cmd-k", "ctrl-shift-k"), TermClear, ctx),
+        KeyBinding::new(key("cmd-\\", "ctrl-shift-d"), crate::menus::SplitTerminal, ctx),
     ]);
 }
 
@@ -53,6 +56,16 @@ pub struct TerminalView {
     rpc: Rpc,
     id: Option<u64>,
     starting: bool,
+    /// waiting to hear which shell is its own: it starts none until then
+    held: bool,
+    /// it has been painted, so its size is the real one
+    sized: bool,
+    /// a command is running in it (the daemon says)
+    busy: bool,
+    /// what the shell or the program in it calls the window
+    title: Option<String>,
+    /// events that came before the answer saying which shell is this view's
+    early: Vec<(String, Value)>,
     /// the shell exited: the next key starts a new one
     exited: bool,
     term: Term<Listener>,
@@ -76,29 +89,24 @@ pub struct TerminalView {
     _tasks: Vec<Task<()>>,
 }
 
+/// The shell ended.
+pub struct Exited;
+impl EventEmitter<Exited> for TerminalView {}
+
 impl TerminalView {
-    pub fn new(rpc: Rpc, cx: &mut Context<Self>) -> Self {
+    /// One that starts a shell once it's painted; `held`, only after [`Self::release`]
+    /// or [`Self::attach`].
+    pub fn new(rpc: Rpc, held: bool, cx: &mut Context<Self>) -> Self {
         let events = Listener::default();
         let term = Term::new(Config { scrolling_history: 5000, ..Config::default() }, &TermSize::new(80, 24), events.clone());
         let stream = rpc.stream("term.");
         let task = cx.spawn(async move |this, cx| {
             while let Ok((name, data)) = stream.recv().await {
                 let ok = this.update(cx, |this, cx| {
-                    if data["id"].as_u64() != this.id || this.id.is_none() {
-                        return;
-                    }
-                    match name.as_str() {
-                        "term.data" => {
-                            if let Ok(bytes) = B64.decode(data["data"].as_str().unwrap_or_default()) {
-                                this.feed(&bytes, cx);
-                            }
-                        }
-                        "term.exit" => {
-                            this.id = None;
-                            this.exited = true;
-                            this.feed(b"\r\n\x1b[2m[shell exited, press any key for a new one]\x1b[0m\r\n", cx);
-                        }
-                        _ => {}
+                    if this.starting {
+                        this.early.push((name, data)); // maybe its own: the answer says
+                    } else {
+                        this.on_event(&name, &data, cx);
                     }
                 });
                 if ok.is_err() {
@@ -110,6 +118,11 @@ impl TerminalView {
             rpc,
             id: None,
             starting: false,
+            held,
+            sized: false,
+            busy: false,
+            title: None,
+            early: Vec::new(),
             exited: false,
             term,
             parser: Processor::new(),
@@ -127,6 +140,129 @@ impl TerminalView {
         }
     }
 
+    fn on_event(&mut self, name: &str, data: &Value, cx: &mut Context<Self>) {
+        if self.id.is_none() || data["id"].as_u64() != self.id {
+            return;
+        }
+        match name {
+            "term.data" => {
+                if let Ok(bytes) = B64.decode(data["data"].as_str().unwrap_or_default()) {
+                    self.feed(&bytes, cx);
+                }
+            }
+            "term.running" => {
+                self.busy = data["running"].as_bool() == Some(true);
+                cx.notify();
+            }
+            "term.exit" => {
+                self.id = None;
+                self.exited = true;
+                self.busy = false;
+                self.title = None;
+                let taken = data["taken"].as_bool() == Some(true);
+                let what = if taken { "another window has this terminal now" } else { "shell exited" };
+                self.feed(format!("\r\n\x1b[2m[{what}, press any key for a new one]\x1b[0m\r\n").as_bytes(), cx);
+                if !taken {
+                    cx.emit(Exited);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// There's a shell of its own to start, not one to take over.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        self.held = false;
+        if self.sized || !self.pending.is_empty() {
+            self.open(cx);
+        }
+    }
+
+    /// Takes over shell `id`, left running by a window that's gone: what it printed
+    /// is played back. Should it be gone too, a new one starts.
+    pub fn attach(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.held = false;
+        self.starting = true;
+        let rpc = self.rpc.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let res = rpc.call("term.attach", json!({ "id": id })).await;
+            // a closed terminal has nothing to show it in
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => {
+                    this.replay(&v["history"]);
+                    this.busy = v["running"].as_bool() == Some(true);
+                    this.id = Some(id);
+                    if this.sized {
+                        this.send_size();
+                    }
+                    this.started(cx);
+                }
+                Err(_) => {
+                    this.starting = false;
+                    this.early.clear();
+                    this.release(cx);
+                }
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// Plays back what the shell printed, each part at the size the terminal had then.
+    fn replay(&mut self, history: &Value) {
+        for part in history.as_array().into_iter().flatten() {
+            let (cols, rows) = (part["cols"].as_u64().unwrap_or(0) as usize, part["rows"].as_u64().unwrap_or(0) as usize);
+            if cols > 0 && rows > 0 {
+                self.term.resize(TermSize::new(cols, rows));
+            }
+            let Ok(bytes) = B64.decode(part["data"].as_str().unwrap_or_default()) else { continue };
+            self.parser.advance(&mut self.term, &bytes);
+            // the questions in it were answered at the time
+            let said = std::mem::take(&mut *self.events.0.lock().unwrap());
+            for ev in said {
+                self.titled(ev);
+            }
+        }
+        self.term.resize(TermSize::new(self.cols, self.rows));
+    }
+
+    fn titled(&mut self, ev: TermEvent) {
+        match ev {
+            TermEvent::Title(t) => self.title = Some(t).filter(|t| !t.trim().is_empty()),
+            TermEvent::ResetTitle => self.title = None,
+            _ => {}
+        }
+    }
+
+    /// Its shell is known: what came for it meanwhile, then what's to be typed.
+    fn started(&mut self, cx: &mut Context<Self>) {
+        self.starting = false;
+        for (name, data) in std::mem::take(&mut self.early) {
+            self.on_event(&name, &data, cx);
+        }
+        self.flush(cx);
+        cx.notify();
+    }
+
+    /// Ends the shell and what runs in it. (A window that just closes leaves it running.)
+    pub fn close(&mut self) {
+        let Some(id) = self.id.take() else { return };
+        let rpc = self.rpc.clone();
+        smol::spawn(async move {
+            let _ = rpc.call("term.close", json!({ "id": id })).await; // it may have ended by itself
+        })
+        .detach();
+    }
+
+    /// A command is running in it, not just the shell.
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    /// What it's called: as its shell says, if it does.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
     /// Types `cmd` into the shell and presses Enter, starting a shell if there is none.
     pub fn run(&mut self, cmd: &str, cx: &mut Context<Self>) {
         self.pending.push(format!("{cmd}\r"));
@@ -135,6 +271,39 @@ impl TerminalView {
         } else {
             self.open(cx);
         }
+    }
+
+    /// Puts `text` at the prompt without running it, starting a shell if there is none.
+    pub fn fill(&mut self, text: &str, cx: &mut Context<Self>) {
+        // only Enter and what you type may do more than show up there
+        let text: String = text.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect();
+        if self.id.is_none() {
+            self.open(cx);
+        }
+        let task = cx.spawn(async move |this, cx| {
+            // a shell that's starting says when it takes a paste as one; an old one never does
+            for _ in 0..60 {
+                let ready = this.read_with(cx, |t, _| t.id.is_some() && t.term.mode().contains(TermMode::BRACKETED_PASTE));
+                if ready.unwrap_or(true) {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            }
+            // a closed terminal has no prompt
+            let _ = this.update(cx, |t, cx| {
+                let out = if t.term.mode().contains(TermMode::BRACKETED_PASTE) {
+                    format!("\x1b[200~{}\x1b[201~", text.replace('\n', "\r"))
+                } else {
+                    // Ctrl+V first: the line break or tab itself, not what its key does
+                    text.replace('\n', "\x16\n").replace('\t', "\x16\t")
+                };
+                t.jump_to_end();
+                t.send(out.as_bytes());
+                cx.notify();
+            });
+        });
+        self._tasks.push(task);
+        self._tasks.retain(|t| !t.is_ready());
     }
 
     /// A shell is running, or about to.
@@ -161,7 +330,7 @@ impl TerminalView {
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
-        if self.id.is_some() || self.starting {
+        if self.id.is_some() || self.starting || self.held {
             return;
         }
         self.starting = true;
@@ -175,7 +344,6 @@ impl TerminalView {
         let task = cx.spawn(async move |this, cx| {
             let res = rpc.call("term.open", json!({ "cols": cols, "rows": rows })).await;
             let _ = this.update(cx, |this, cx| {
-                this.starting = false;
                 match res {
                     Ok(v) => {
                         this.id = v["id"].as_u64();
@@ -183,9 +351,11 @@ impl TerminalView {
                         if (this.cols, this.rows) != (cols, rows) {
                             this.send_size();
                         }
-                        this.flush(cx);
+                        this.started(cx);
                     }
                     Err(e) => {
+                        this.starting = false;
+                        this.early.clear();
                         this.exited = true;
                         this.feed(format!("\x1b[31mterminal: {e}\x1b[0m\r\n").as_bytes(), cx);
                     }
@@ -202,11 +372,17 @@ impl TerminalView {
         }
     }
 
+    /// What you type.
     fn send(&self, bytes: &[u8]) {
+        self.input(bytes, false);
+    }
+
+    /// `auto`: the terminal's answer to the shell, which doesn't make it one you've used.
+    fn input(&self, bytes: &[u8], auto: bool) {
         let Some(id) = self.id else { return };
         let (rpc, data) = (self.rpc.clone(), B64.encode(bytes));
         smol::spawn(async move {
-            let _ = rpc.call("term.input", json!({ "id": id, "data": data })).await;
+            let _ = rpc.call("term.input", json!({ "id": id, "data": data, "auto": auto })).await;
         })
         .detach();
     }
@@ -226,7 +402,7 @@ impl TerminalView {
         let events = std::mem::take(&mut *self.events.0.lock().unwrap());
         for ev in events {
             match ev {
-                TermEvent::PtyWrite(s) => self.send(s.as_bytes()),
+                TermEvent::PtyWrite(s) => self.input(s.as_bytes(), true),
                 TermEvent::ClipboardStore(_, s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
                 TermEvent::TextAreaSizeRequest(f) => {
                     let (o, c) = self.geometry.get();
@@ -237,16 +413,17 @@ impl TerminalView {
                         cell_width: f32::from(c.width) as u16,
                         cell_height: f32::from(c.height) as u16,
                     };
-                    self.send(f(ws).as_bytes());
+                    self.input(f(ws).as_bytes(), true);
                 }
-                _ => {}
+                ev => self.titled(ev),
             }
         }
         cx.notify();
     }
 
     fn resize(&mut self, cols: usize, rows: usize, cx: &mut Context<Self>) {
-        if (cols, rows) == (self.cols, self.rows) && (self.id.is_some() || self.starting || self.exited) {
+        let first = !std::mem::replace(&mut self.sized, true); // a shell taken over has another size
+        if !first && (cols, rows) == (self.cols, self.rows) && (self.id.is_some() || self.starting || self.held || self.exited) {
             return;
         }
         self.cols = cols;
@@ -319,6 +496,14 @@ impl TerminalView {
         // like Terminal.app's Cmd+K: scrollback goes, and the shell redraws its prompt
         self.term.grid_mut().clear_history();
         self.sub = 0.;
+        if let Some(id) = self.id {
+            // nor does it come back with the next window
+            let rpc = self.rpc.clone();
+            smol::spawn(async move {
+                let _ = rpc.call("term.clear", json!({ "id": id })).await;
+            })
+            .detach();
+        }
         self.send(b"\x0c");
         cx.notify();
     }
@@ -561,7 +746,7 @@ fn color(c: Color, colors: &alacritty_terminal::term::color::Colors, fg: bool) -
             match n {
                 NamedColor::Foreground | NamedColor::BrightForeground => hex(FG),
                 NamedColor::Background => hex(BG),
-                NamedColor::Cursor => hex(theme::TEAL),
+                NamedColor::Cursor => hex(theme::accent()),
                 NamedColor::DimForeground => theme::alpha(FG, 0.66),
                 n if (n as usize) < 16 => hex(theme::ANSI[n as usize]),
                 // the dim ones: their normal colour, faded
@@ -723,12 +908,12 @@ impl Render for TerminalView {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let marked = self.marked.clone();
-        let (cols, rows) = (self.cols, self.rows);
+        let (cols, rows, sized) = (self.cols, self.rows, self.sized);
         let layout = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let g = Grid::measure(bounds, &font, window);
             geometry.set((g.origin, g.cell));
             let fit = g.fit(bounds);
-            if fit != (cols, rows) {
+            if fit != (cols, rows) || !sized {
                 let view = view.clone();
                 // a closed terminal has nothing to resize
                 cx.defer(move |cx| drop(view.update(cx, |t, cx| t.resize(fit.0, fit.1, cx))));
@@ -823,14 +1008,14 @@ impl Grid {
             window.paint_quad(fill(self.span(*line, *col, *n), *bg));
         }
         for (line, col, n) in &frame.selected {
-            window.paint_quad(fill(self.span(*line, *col, *n), theme::alpha(theme::TEAL, 0.45)));
+            window.paint_quad(fill(self.span(*line, *col, *n), theme::alpha(theme::accent(), 0.45)));
         }
         if let Some((line, col)) = frame.cursor {
             let b = Bounds::new(self.at(line, col), self.cell);
             if frame.focused {
-                window.paint_quad(fill(b, hex(theme::TEAL)));
+                window.paint_quad(fill(b, hex(theme::accent())));
             } else {
-                window.paint_quad(outline(b, hex(theme::TEAL), BorderStyle::Solid));
+                window.paint_quad(outline(b, hex(theme::accent()), BorderStyle::Solid));
             }
         }
     }

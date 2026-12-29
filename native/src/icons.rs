@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [GitBranch, GitCommitHorizontal, FilePlus, FolderPlus, Pencil, Trash, Image, Terminal, RotateCcw, Upload, Clipboard, MessageSquarePlus, SquarePen, Settings, Film, Music, FileText, FileQuestionMark, ExternalLink, Paperclip, House, AppWindow]
+    [GitBranch, GitCommitHorizontal, FilePlus, FolderPlus, Pencil, Trash, Image, Terminal, RotateCcw, Upload, Clipboard, MessageSquarePlus, SquarePen, Settings, Film, Music, FileText, FileQuestionMark, ExternalLink, Paperclip, House, AppWindow, Columns2]
 );
 
 /// gpui-kit's component icons plus [`ExtraIcons`].
@@ -35,8 +35,6 @@ impl AssetSource for AppAssets {
 pub fn extra(name: gpui_kit::assets::IconName) -> Icon {
     Icon::new(name)
 }
-
-const FOLDER: u32 = 0xa9d3cf;
 
 /// A badge: short label, colour.
 fn kind(name: &str) -> Option<(&'static str, u32)> {
@@ -158,7 +156,7 @@ pub fn file_icon(name: &str) -> AnyElement {
 }
 
 pub fn folder_icon(open: bool) -> AnyElement {
-    Icon::new(if open { IconName::FolderOpen } else { IconName::Folder }).small().text_color(theme_color(FOLDER)).into_any_element()
+    Icon::new(if open { IconName::FolderOpen } else { IconName::Folder }).small().text_color(crate::theme::hex(crate::theme::accent_light())).into_any_element()
 }
 
 fn theme_color(v: u32) -> Hsla {
