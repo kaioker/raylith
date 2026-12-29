@@ -2368,7 +2368,6 @@ impl AgentPane {
                     .round()
                     .cursor_pointer()
                     .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
-                    .child(dot(state))
                     .child(div().font_weight(FontWeight::SEMIBOLD).truncate().max_w(px(380.)).child(Some(self.conversation_title()).filter(|t| !t.is_empty()).unwrap_or_else(|| "New conversation".into())))
                     .when(!others.is_empty(), |d| {
                         d.child(div().text_xs().px_1p5().rounded_full().bg(if others_waiting { hex(theme::WARNING_STRONG) } else { hex(theme::SIDEBAR) }).text_color(hex(theme::WHITE)).child(format!("+{}", others.len())))
@@ -2411,8 +2410,6 @@ impl AgentPane {
                         }),
                 )
             })
-            .when(state != State::Idle, |d| d.child(Button::new("stop").small().label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))))
-            .child(Button::new("new-conv").small().ghost().label("New").tooltip("New conversation (the others keep running)").on_click(cx.listener(|this, _, window, cx| this.new_conversation(window, cx))))
     }
 
     fn sessions_menu(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2436,6 +2433,7 @@ impl AgentPane {
             }))
             .child(
                 row("menu-new".into())
+                    .debug_selector(|| "menu-new".into())
                     .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
                     .child(div().text_color(hex(theme::TEAL_STRONG)).font_weight(FontWeight::SEMIBOLD).child("+"))
                     .child("New conversation")
@@ -3100,7 +3098,6 @@ impl AgentPane {
                 }
                 d.child(row)
             })
-            .children(self.working_bar())
             .child(
                 div()
                     .when(self.menu.is_some(), |d| d.key_context("AgentMenu"))
@@ -3125,7 +3122,8 @@ impl AgentPane {
                             .text_sm()
                             .text_color(hex(theme::WHITE))
                             .child(div().flex_none().max_w(relative(0.6)).truncate().font_weight(FontWeight::BOLD).child(self.host.clone()))
-                            .child(div().flex_1().min_w_0().truncate().text_xs().child(self.root.clone())),
+                            .child(div().flex_1().min_w_0().truncate().text_xs().child(self.root.clone()))
+                            .children(self.working_sign()),
                     )
                     .child(div().rounded_b(theme::inner_radius(2.)).bg(hex(theme::WHITE)).child(Textarea::new(&self.composer).appearance(false).p_2())),
             )

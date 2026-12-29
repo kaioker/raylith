@@ -1,6 +1,6 @@
-//! The bar over the message box while the agent is at work: that it is, what it's
-//! doing and for how long; amber once it waits for you. It's where you look when
-//! you wonder, and it doesn't scroll away with the messages.
+//! The sign in the message box's title while the agent is at work: that it is, what
+//! it's doing and for how long; amber once it waits for you. It's where you look
+//! when you wonder, and it doesn't scroll away with the messages.
 
 use super::*;
 use std::time::Duration;
@@ -53,7 +53,7 @@ impl AgentPane {
         clip(&format!("{verb} {summary}"), 160)
     }
 
-    /// Has the bar's clock go on: one more second, while there's a clock on screen.
+    /// Has the sign's clock go on: one more second, while there's a clock on screen.
     pub(super) fn keep_time(&mut self, cx: &mut Context<Self>) {
         let ticking = self.state() == State::Busy && self.current.as_ref().is_some_and(|sid| self.began.contains_key(sid));
         if !ticking || self.tick.is_some() {
@@ -86,29 +86,29 @@ impl AgentPane {
         cx.notify();
     }
 
-    pub(super) fn working_bar(&self) -> Option<AnyElement> {
+    /// On the right of the message box's title, over the server's color.
+    pub(super) fn working_sign(&self) -> Option<AnyElement> {
         let state = self.state();
-        let bar = h_flex().debug_selector(|| "working".into()).w_full().gap_2().px_3().py_2().round_lg().text_sm();
-        let bar = match state {
+        let sign = h_flex().debug_selector(|| "working".into()).min_w_0().max_w(relative(0.65)).gap_1p5();
+        let sign = match state {
             State::Idle => return None,
-            State::Waiting => bar
+            // a ground of its own: this one wants you
+            State::Waiting => sign
+                .px_2()
+                .round_sm()
                 .bg(hex(theme::WARNING_SOFT))
-                .border_1()
-                .border_color(hex(theme::WARNING))
                 .text_color(hex(theme::WARNING_STRONG))
-                .child(Icon::new(IconName::Bot).size(px(18.)).flex_none())
-                .child(div().font_weight(FontWeight::BOLD).child(format!("{} is waiting for your answer", self.who()))),
+                .child(Icon::new(IconName::Bot).size(px(14.)).flex_none())
+                .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(format!("{} is waiting for your answer", self.who()))),
             State::Busy => {
                 let time = self.current.as_ref().and_then(|sid| self.began.get(sid)).map(|t| clock(t.elapsed().as_secs()));
-                bar.bg(hex(theme::INK))
-                    .text_color(hex(theme::CARD))
-                    .child(motion::spinner(hex(theme::WHITE), px(18.)))
-                    .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(hex(theme::WHITE)).child(format!("{} is working", self.who())))
-                    .child(div().flex_1().min_w_0().truncate().child(self.doing()))
-                    .children(time.map(|t| div().flex_none().text_color(hex(theme::PAGE)).child(t)))
+                sign.child(motion::spinner(hex(theme::WHITE), px(14.)))
+                    .child(div().flex_none().font_weight(FontWeight::BOLD).child(format!("{} is working", self.who())))
+                    .child(div().min_w_0().truncate().text_xs().child(self.doing()))
+                    .children(time.map(|t| div().flex_none().text_xs().child(t)))
             }
         };
-        Some(motion::rise(bar, if state == State::Busy { "working-in" } else { "waiting-in" }).into_any_element())
+        Some(motion::fade(sign, if state == State::Busy { "working-in" } else { "waiting-in" }).into_any_element())
     }
 }
 

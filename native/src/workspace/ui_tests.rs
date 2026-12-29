@@ -974,7 +974,7 @@ fn a_click_outside_a_menu_closes_it() {
 
 #[test]
 #[ignore]
-fn a_working_agent_says_so_over_the_message_box() {
+fn a_working_agent_says_so_in_the_message_boxs_title() {
     use crate::agent::State;
     let (_d, ws, cx) = open("ui-working");
     let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
@@ -984,18 +984,40 @@ fn a_working_agent_says_so_over_the_message_box() {
     };
     assert!(settle(cx, |cx| cx.debug_bounds("composer-server").is_some()));
     assert!(bar(cx).is_none(), "nothing's at work yet");
+    let idle = cx.debug_bounds("composer-server").expect("the message box");
     agent.update(cx, |a, cx| a.pretend_turn(State::Busy, cx));
     let at = bar(cx).expect("no sign that it's working");
-    let form = cx.debug_bounds("composer-server").expect("the message box");
-    assert!(at.bottom() <= form.top() && form.top() - at.bottom() < super::px(24.), "right over the message box");
-    assert!(at.size.width >= form.size.width, "as wide as the message box");
+    let title = cx.debug_bounds("composer-server").expect("the message box");
+    assert!(at.top() >= title.top() && at.bottom() <= title.bottom(), "in the title: {at:?} {title:?}");
+    assert!(title.right() - at.right() < super::px(16.) && at.left() > title.center().x, "on its right: {at:?} {title:?}");
     // what it's doing, until that's done
     agent.update(cx, |a, cx| a.pretend_command("cargo test", cx));
     assert_eq!(agent.read_with(cx, |a, _| a.doing()), "Running cargo test");
+    // a long command is cut short, and the title keeps its height
+    agent.update(cx, |a, cx| a.pretend_command(&"cargo test --workspace ".repeat(20), cx));
+    let at = bar(cx).expect("the sign");
+    let now = cx.debug_bounds("composer-server").expect("the message box");
+    assert_eq!((now.size, idle.size), (idle.size, title.size), "the title moved");
+    assert!(at.right() <= now.right() && at.size.width < now.size.width * 0.7, "{at:?} {now:?}");
     agent.update(cx, |a, cx| a.pretend_turn(State::Waiting, cx));
     assert!(bar(cx).is_some(), "waiting for you shows there too");
+    assert_eq!(cx.debug_bounds("composer-server").map(|b| b.size), Some(idle.size), "the title moved");
     agent.update(cx, |a, cx| a.pretend_turn(State::Idle, cx));
-    assert!(bar(cx).is_none(), "it's done, and the bar still says otherwise");
+    assert!(bar(cx).is_none(), "it's done, and the sign still says otherwise");
+}
+
+#[test]
+#[ignore]
+fn new_is_in_the_conversation_titles_menu() {
+    let (_d, ws, cx) = open("ui-title-new");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    agent.update(cx, |a, cx| a.pretend_turn(crate::agent::State::Busy, cx));
+    assert!(settle(cx, |cx| cx.debug_bounds("working").is_some()));
+    click(cx, "session-btn", Modifiers::default());
+    click(cx, "menu-new", Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("session-menu").is_none(), "the menu's still open");
+    assert!(cx.debug_bounds("working").is_none(), "still the old conversation");
 }
 
 /// Every item in `items` and its submenus: its name, its action.

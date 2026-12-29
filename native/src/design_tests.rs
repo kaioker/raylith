@@ -121,14 +121,13 @@ const QUIET: f32 = 4.3;
 
 /// Every text colour with every ground it's on.
 #[rustfmt::skip]
-const PAIRS: [(&str, u32, u32, f32); 35] = [
+const PAIRS: [(&str, u32, u32, f32); 34] = [
     ("code", INK, WHITE, TEXT),
     ("a card", INK, CARD, TEXT),
     ("the page", INK, PAGE, TEXT),
     ("a tab behind", INK, TAB_NEAR, TEXT),
     ("a tab at the back", INK, TAB_FAR, TEXT),
     ("the top bar", CARD, INK, TEXT),
-    ("the agent is working", WHITE, INK, TEXT),
     ("the terminal", CARD, TERMINAL, TEXT),
     ("the footer", CARD, FOOTER, TEXT),
     ("a card in Changes", CARD, CHROME, TEXT),

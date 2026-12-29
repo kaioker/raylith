@@ -93,7 +93,7 @@ Something that fills a card takes `theme::inner_radius(outline)`, so the two cur
 
 110 ms for what's under the pointer, 180 ms for what moves or appears, always through `motion.rs`, which stops at once with the system's "Reduce motion" on and asks for no frames when nothing moves.
 
-What's at work turns: `motion::spinner`, never a small dot. An agent at work also has the bar over its message box, which says what it's doing and for how long, and is amber once it waits for you.
+What's at work turns: `motion::spinner`, never a small dot. An agent at work also says so on the right of its message box's title: what it's doing and for how long, amber once it waits for you. The title keeps its height.
 
 ## Menus
 
