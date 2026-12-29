@@ -180,6 +180,32 @@ fn copy_licenses(to: &Path) -> Res {
     copy(&notices()?, &to.join("THIRD_PARTY_NOTICES.txt"))
 }
 
+fn home() -> Option<PathBuf> {
+    env::home_dir().filter(|h| h.components().count() > 1)
+}
+
+/// The compiler's flags for a release: file paths, which panics and logs name, without
+/// the folders of whoever builds it. RUSTFLAGS that are set still count.
+fn without_paths() -> String {
+    let mut flags: Vec<String> = env::var("RUSTFLAGS").unwrap_or_default().split_whitespace().map(str::to_string).collect();
+    let cargo_home = env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".cargo")));
+    // the last that fits is the one used
+    let folders = [(home(), "home"), (cargo_home, "cargo"), (Some(root()), "raylith")];
+    flags.extend(folders.into_iter().filter_map(|(dir, name)| Some(format!("--remap-path-prefix={}={name}", dir?.display()))));
+    flags.join("\x1f")
+}
+
+/// Fails if a file that ships names the home folder of whoever built it.
+fn names_no_home(file: &Path) -> Res {
+    let Some(home) = home() else { return Ok(()) };
+    let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let name = home.to_string_lossy();
+    match bytes.windows(name.len()).filter(|w| *w == name.as_bytes()).count() {
+        0 => Ok(()),
+        n => Err(format!("{} names your home folder in {n} places, so it can't be shared", file.display())),
+    }
+}
+
 fn build(debug: bool) -> Res {
     let ver = next_version(&last_version(), Local::now().date_naive());
     println!("Building {PRODUCT} v{ver}");
@@ -191,7 +217,7 @@ fn build(debug: bool) -> Res {
     cargo.arg("build").current_dir(&native).env("RAYLITH_VERSION", &ver);
     cargo.env_remove("RUSTC").env_remove("CARGO");
     if !debug {
-        cargo.arg("--release");
+        cargo.arg("--release").env("CARGO_ENCODED_RUSTFLAGS", without_paths()).env_remove("RUSTFLAGS");
     }
     run(&mut cargo)?;
     let (goos, goarch) = host_target()?;
@@ -199,6 +225,11 @@ fn build(debug: bool) -> Res {
     let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| native.join("target"), |d| native.join(d));
     let app_bin = target.join(if debug { "debug" } else { "release" }).join(exe("raylith", goos));
     let local_daemon = daemons.join(exe("raylithd", goos));
+    if !debug {
+        for bin in [&app_bin, &local_daemon] {
+            names_no_home(bin)?;
+        }
+    }
     let remotes: Vec<PathBuf> = TARGETS.iter().map(|(o, a)| daemons.join(format!("raylithd-{o}-{a}.gz"))).collect();
 
     let dist = root().join("dist");
@@ -305,6 +336,16 @@ mod tests {
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn a_home_folder_is_found() {
+        let file = env::temp_dir().join(format!("raylith-home-{}", std::process::id()));
+        fs::write(&file, "\0src/main.rs\0").unwrap();
+        assert!(names_no_home(&file).is_ok());
+        fs::write(&file, format!("\0{}/x.rs\0", home().unwrap().display())).unwrap();
+        assert!(names_no_home(&file).is_err());
+        fs::remove_file(&file).unwrap();
     }
 
     #[test]

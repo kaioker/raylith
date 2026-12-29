@@ -10,6 +10,7 @@ use crate::buttons;
 use crate::motion;
 use crate::review;
 use crate::rpc::Rpc;
+use crate::scrollbars;
 use crate::seam;
 use crate::theme::{self, Corners as _, alpha, hex};
 use crate::shell;
@@ -34,6 +35,7 @@ mod commands;
 mod models;
 mod edits;
 mod follow;
+mod prompts;
 mod working;
 
 use attach::Attachment;
@@ -108,6 +110,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("tab", MenuPick, ctx),
         KeyBinding::new("escape", MenuClose, ctx),
         KeyBinding::new("tab", TakeSuggestion, Some("AgentSuggest > Input")),
+        KeyBinding::new("alt-up", crate::menus::PreviousPrompt, Some("Agent")),
+        KeyBinding::new("alt-down", crate::menus::NextPrompt, Some("Agent")),
     ]);
 }
 
@@ -557,6 +561,8 @@ pub struct AgentPane {
     log: ListState,
     /// on its way to the end as messages come in (follow.rs)
     glide: Option<follow::Glide>,
+    sessions_scroll: ScrollHandle,
+    completion_scroll: ScrollHandle,
     /// the row of a long answer you've gone past the top of: its end is followed
     past_answer: Option<usize>,
     arrivals: motion::Arrivals,
@@ -714,6 +720,8 @@ impl AgentPane {
             past: None,
             log: log_state(),
             glide: None,
+            sessions_scroll: ScrollHandle::new(),
+            completion_scroll: ScrollHandle::new(),
             past_answer: None,
             arrivals: motion::Arrivals::default(),
             _tasks: tasks,
@@ -1686,6 +1694,7 @@ impl AgentPane {
         if let Some(m) = self.menu.as_mut() {
             let n = m.items.len() as isize;
             m.index = (m.index as isize + step).rem_euclid(n) as usize;
+            self.completion_scroll.scroll_to_item(m.index);
             cx.notify();
         }
     }
@@ -2068,6 +2077,21 @@ impl AgentPane {
         self.items.len() - 1
     }
 
+    /// You asked `text`, and `n` commands have run since.
+    #[cfg(test)]
+    pub(crate) fn pretend_asked(&mut self, text: &str, n: usize, cx: &mut Context<Self>) {
+        self.items.push(Item::User { text: text.into(), context: vec![], uuid: None, images: 0, n: 0 });
+        for _ in 0..n {
+            self.pretend_ran("ls", "line\nline", true, cx);
+        }
+    }
+
+    /// How much of the conversation is further down.
+    #[cfg(test)]
+    pub(crate) fn left_below(&self) -> Pixels {
+        seam::list_left(&self.log)
+    }
+
     #[cfg(test)]
     pub(crate) fn is_open(&self, i: usize) -> bool {
         matches!(self.items.get(i), Some(Item::Tool { open: true, .. }))
@@ -2448,7 +2472,10 @@ impl AgentPane {
     /// Puts the suggestion in the message box, to send or change.
     fn take_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.suggested().cloned() {
-            self.composer.update(cx, |c, cx| c.set_value(text, window, cx));
+            self.composer.update(cx, |c, cx| {
+                c.set_value(text.clone(), window, cx);
+                c.set_selected_range(text.len()..text.len(), cx); // to go on from there
+            });
             cx.notify();
         }
     }
@@ -2528,6 +2555,7 @@ impl AgentPane {
                         State::Idle => String::new(),
                     }),
             )
+            .children(self.prompt_arrows(cx))
             .when_some(s.and_then(|s| s.context.clone()), |d, c| {
                 let high = c.pct >= 70;
                 let color = if high { hex(theme::WARNING) } else { hex(theme::accent()) };
@@ -2552,27 +2580,25 @@ impl AgentPane {
         let live_ids: Vec<String> = live.iter().map(|s| s.claude_id.clone()).collect();
         let row = |id: ElementId| h_flex().id(id).gap_2().px_2().py_1p5().round().text_sm().cursor_pointer();
         let head = |t: &'static str| div().px_2().pt_2().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::SIDEBAR)).child(t);
-        let mut list = theme::menu(v_flex().id("session-menu"))
+        let menu = theme::menu(div().id("session-menu"))
             .debug_selector(|| "session-menu".into())
             .absolute()
             .top(px(38.))
             .left(px(8.))
             .w(px(460.))
-            .max_h(px(420.))
-            .overflow_y_scroll()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 this.menu_open.pressed_outside(ev);
                 cx.notify();
-            }))
-            .child(
-                row("menu-new".into())
-                    .debug_selector(|| "menu-new".into())
-                    .child(motion::glow(alpha(theme::accent(), 0.2), theme::RADIUS))
-                    .child(div().text_color(hex(theme::accent_strong())).font_weight(FontWeight::SEMIBOLD).child("+"))
-                    .child("New conversation")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_conversation(window, cx))),
-            );
+            }));
+        let mut list = v_flex().child(
+            row("menu-new".into())
+                .debug_selector(|| "menu-new".into())
+                .child(motion::glow(alpha(theme::accent(), 0.2), theme::RADIUS))
+                .child(div().text_color(hex(theme::accent_strong())).font_weight(FontWeight::SEMIBOLD).child("+"))
+                .child("New conversation")
+                .on_click(cx.listener(|this, _, window, cx| this.new_conversation(window, cx))),
+        );
         if !live.is_empty() {
             list = list.child(head("OPEN"));
         }
@@ -2632,7 +2658,7 @@ impl AgentPane {
                 }
             }
         }
-        list
+        menu.child(scrollbars::menu_rows("session-rows", px(410.), &self.sessions_scroll, list))
     }
 
     /// Shown while this host has no usable Claude: what to run (the terminal
@@ -2907,9 +2933,7 @@ impl AgentPane {
                     .px(px(10.))
                     .py(px(6.))
                     .when(!open, |d| {
-                        d.cursor_pointer()
-                            .child(motion::glow(alpha(theme::accent(), 0.3), px(0.)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.fold_tool(i, cx)))
+                        d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.fold_tool(i, cx)))
                     })
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(hex(if failed { theme::DANGER_LIGHT } else { theme::shell::PROMPT })).child("$"))
                     .child(div().flex_1().min_w_0().child(command))
@@ -3074,7 +3098,7 @@ impl AgentPane {
                     h_flex()
                         .gap_2()
                         .items_end()
-                        .child(div().flex_1().child(Textarea::new(input)))
+                        .child(div().flex_1().child(theme::field(Textarea::new(input))))
                         .child(buttons::main(("fb-send", i)).label("Send").on_click(cx.listener(move |this, _, _, cx| {
                             let msg = input2.read(cx).value().trim().to_string();
                             this.answer(s.clone(), json!({ "allow": false, "message": msg }), cx);
@@ -3087,16 +3111,15 @@ impl AgentPane {
     fn completion_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.menu.as_ref()?;
         let mono = cx.theme().mono_font_family.clone();
-        let mut list = theme::menu(v_flex().id("completion"))
+        let menu = theme::menu(div().id("completion"))
             .debug_selector(|| "completion".into())
             .absolute()
             .bottom(px(4.))
             .left_0()
             .right_0()
-            .max_h(px(260.))
-            .overflow_y_scroll()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_completion(cx)));
+        let mut list = v_flex();
         for (i, it) in m.items.iter().enumerate() {
             list = list.child(
                 h_flex()
@@ -3120,7 +3143,7 @@ impl AgentPane {
             );
         }
         // sits above the message box: a zero-height anchor the list hangs up from
-        Some(div().relative().h_0().w_full().child(motion::rise(list, "completion-in")).into_any_element())
+        Some(div().relative().h_0().w_full().child(motion::rise(menu.child(scrollbars::menu_rows("completion-rows", px(250.), &self.completion_scroll, list)), "completion-in")).into_any_element())
     }
 
     /// A dropdown under the message box: every option, the current one ticked;
@@ -3276,7 +3299,7 @@ impl AgentPane {
                             .child(div().flex_1().min_w_0().truncate().text_xs().child(self.root.clone()))
                             .children(self.working_sign()),
                     )
-                    .child(div().rounded_b(theme::inner_radius(2.)).bg(hex(theme::WHITE)).child(Textarea::new(&self.composer).appearance(false).p_2())),
+                    .child(div().rounded_b(theme::inner_radius(2.)).bg(hex(theme::WHITE)).child(theme::field(Textarea::new(&self.composer).appearance(false).p_2()))),
             )
             .child(
                 h_flex()
@@ -3448,13 +3471,14 @@ impl Render for AgentPane {
         let rows = cx.processor(|this, ix, window, cx| this.log_row(ix, window, cx));
         let (log, fading) = (self.log.clone(), self.log.clone());
         v_flex()
+            .key_context("Agent")
             .size_full()
             .relative()
             .bg(hex(theme::PAGE))
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(alpha(theme::accent(), 0.25)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach(paths.paths().to_vec(), window, cx)))
             .child(self.header(cx))
-            .child(div().id("agent-log").relative().flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()).child(seam::scrolled(move |_| seam::list_scroll(&log))).child(seam::more_below(fading, theme::PAGE)).child(self.keep_gliding()).children(jump))
+            .child(div().id("agent-log").relative().flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()).child(seam::scrolled(move |_| seam::list_scroll(&log))).child(seam::more_below(fading, theme::PAGE)).child(self.keep_gliding()).child(scrollbars::light("log-bar", &self.log)).children(jump))
             .children(self.signin.as_ref().map(|(card, _)| div().flex_none().w_full().max_w(px(900.)).mx_auto().px_3().pt_2().child(card.clone())))
             .child(self.composer_view(cx))
             .when(self.menu_open.is_open(), |d| d.child(motion::drop_in(self.sessions_menu(cx), "sessions-in")))
@@ -3847,6 +3871,85 @@ mod view {
 
     #[test]
     #[ignore]
+    fn goes_back_to_what_you_asked_and_drags_by_the_scrollbar() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-prompts");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        let frames = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            for _ in 0..200 {
+                if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                    break;
+                }
+                cx.executor().advance_clock(std::time::Duration::from_millis(16));
+                cx.run_until_parked();
+            }
+        };
+        assert!(cx.debug_bounds("prompt-up").is_none(), "nothing to go back to yet");
+        for n in 0..3 {
+            pane.update(cx, |p, cx| {
+                p.items.push(Item::User { text: format!("Prompt {n}"), context: vec![], uuid: None, images: 0, n: 0 });
+                for _ in 0..8 {
+                    p.pretend_ran("ls", &"line\n".repeat(6), true, cx);
+                }
+            });
+        }
+        frames(cx);
+        // which of them is at the top of the view
+        let at_top = |cx: &mut VisualTestContext| {
+            pane.read_with(cx, |p, _| {
+                let top = p.log.viewport_bounds().top();
+                let is = |row: usize| p.log.bounds_for_item(row).is_some_and(|b| (0. ..=9.).contains(&f32::from(b.top() - top)));
+                p.items.iter().enumerate().find_map(|(i, item)| match item {
+                    Item::User { text, .. } if is(i + 1) => Some(text.clone()),
+                    _ => None,
+                })
+            })
+        };
+        let press = |cx: &mut VisualTestContext, button: &'static str| {
+            let at = cx.debug_bounds(button).unwrap_or_else(|| panic!("no {button}")).center();
+            cx.simulate_click(at, Default::default());
+            frames(cx);
+        };
+        let left = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| crate::seam::list_left(&p.log));
+        assert!(left(cx) <= px(1.), "not at the end");
+        for want in ["Prompt 2", "Prompt 1", "Prompt 0", "Prompt 0"] {
+            press(cx, "prompt-up");
+            assert_eq!(at_top(cx).as_deref(), Some(want));
+        }
+        for want in ["Prompt 1", "Prompt 2"] {
+            press(cx, "prompt-down");
+            assert_eq!(at_top(cx).as_deref(), Some(want));
+        }
+        // what comes in meanwhile doesn't take you away from it
+        pane.update(cx, |p, cx| {
+            p.pretend_ran("ls", "x", false, cx);
+        });
+        frames(cx);
+        assert_eq!(at_top(cx).as_deref(), Some("Prompt 2"));
+        press(cx, "prompt-down");
+        assert!(left(cx) <= px(1.) && pane.read_with(cx, |p, _| p.follows()), "after the last it's the end");
+        // the handle is at the bottom of the right edge: dragged to the top, it's the start
+        let view = pane.read_with(cx, |p, _| p.log.viewport_bounds());
+        let left_button = gpui_kit::MouseButton::Left;
+        let (from, to) = (point(view.right() - px(7.), view.bottom() - px(20.)), point(view.right() - px(7.), view.top() + px(2.)));
+        cx.simulate_mouse_down(from, left_button, Default::default());
+        cx.simulate_mouse_move(point(from.x, view.center().y), left_button, Default::default());
+        cx.run_until_parked();
+        let half = left(cx);
+        assert!(half > px(100.), "it didn't move: {half:?}");
+        cx.simulate_mouse_move(to, left_button, Default::default());
+        cx.simulate_mouse_up(to, left_button, Default::default());
+        frames(cx);
+        assert!(left(cx) > half && !pane.read_with(cx, |p, _| p.follows()), "it went back by itself");
+        assert_eq!(pane.read_with(cx, |p, _| p.log.logical_scroll_top().item_ix), 0, "not at the start");
+    }
+
+    #[test]
+    #[ignore]
     fn an_answer_that_comes_all_at_once_starts_below_the_top() {
         let mut cx = crate::testkit::ui_app();
         let d = crate::testkit::local_daemon("agent-at-once");
@@ -3918,7 +4021,8 @@ mod view {
         assert_eq!(shown(cx).as_deref(), Some("run the tests"), "in the empty box, on one line");
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
-        assert_eq!(typed(cx), "run the tests");
+        cx.simulate_input(" twice"); // the cursor is after it
+        assert_eq!(typed(cx), "run the tests twice");
         // not over what you're writing
         pane.update_in(cx, |p, window, cx| p.composer.update(cx, |c, cx| c.set_value("mine", window, cx)));
         cx.run_until_parked();

@@ -16,6 +16,7 @@ use alacritty_terminal::term::{Config, Term, TermMode, test::TermSize};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::component::{ActiveTheme as _, input};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -79,6 +80,7 @@ pub struct TerminalView {
     pending: Vec<String>,
     /// where the grid was painted (top-left) and one cell's size, for the mouse
     geometry: Rc<StdCell<(Point<Pixels>, Size<Pixels>)>>,
+    scrollback: Scrollback,
     /// how far the view is scrolled past whole lines, in pixels (0 up to one cell):
     /// that much of the line above shows at the top
     sub: f32,
@@ -89,6 +91,42 @@ pub struct TerminalView {
     marked: Option<String>,
     focus: FocusHandle,
     _tasks: Vec<Task<()>>,
+}
+
+/// The scrollback, as a scrollbar sees it: the terminal says where it is before each
+/// frame, and goes where the handle was dragged to in the next.
+#[derive(Clone, Default)]
+struct Scrollback(Rc<StdCell<Scrolled>>);
+
+#[derive(Clone, Copy, Default)]
+struct Scrolled {
+    /// where the grid is painted
+    view: Bounds<Pixels>,
+    /// how tall what has scrolled off the top is, and how far up in it the view is
+    history: Pixels,
+    up: Pixels,
+    dragged_to: Option<Pixels>,
+}
+
+impl ScrollbarHandle for Scrollback {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.0.get().view
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        let s = self.0.get();
+        point(px(0.), s.dragged_to.unwrap_or(s.up) - s.history)
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        let s = self.0.get();
+        self.0.set(Scrolled { dragged_to: Some((s.history + offset.y).clamp(px(0.), s.history)), ..s });
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        let s = self.0.get();
+        size(s.view.size.width, s.view.size.height + s.history)
+    }
 }
 
 /// The shell ended.
@@ -134,6 +172,7 @@ impl TerminalView {
             ssh: None,
             pending: Vec::new(),
             geometry: Rc::new(StdCell::new((Point::default(), size(px(8.), px(17.))))),
+            scrollback: Scrollback::default(),
             sub: 0.,
             unsent: 0.,
             selecting: false,
@@ -584,6 +623,11 @@ impl TerminalView {
             }
             return;
         }
+        self.scroll_by(dy, cell, cx);
+    }
+
+    /// `dy` pixels further up into the scrollback.
+    fn scroll_by(&mut self, dy: f32, cell: f32, cx: &mut Context<Self>) {
         let grid = self.term.grid();
         let now = grid.display_offset();
         let (lines, sub) = scrolled(now, self.sub, dy, cell, grid.history_size());
@@ -592,6 +636,18 @@ impl TerminalView {
             self.sub = sub;
             cx.notify();
         }
+    }
+
+    /// Before each frame: goes where the scrollbar's handle was dragged, and tells it
+    /// where that is.
+    fn sync_scrollback(&mut self, cx: &mut Context<Self>) {
+        let cell = f32::from(self.geometry.get().1.height).max(1.);
+        let up = |t: &Self| t.term.grid().display_offset() as f32 * cell + t.sub;
+        if let Some(to) = self.scrollback.0.get().dragged_to {
+            self.scroll_by(f32::from(to) - up(self), cell, cx);
+        }
+        let history = px(self.term.grid().history_size() as f32 * cell);
+        self.scrollback.0.set(Scrolled { view: self.scrollback.0.get().view, history, up: px(up(self)), dragged_to: None });
     }
 
     /// Full-screen programs (less, vim) get an arrow key per line scrolled.
@@ -914,9 +970,10 @@ impl Focusable for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_scrollback(cx);
         let frame = self.snapshot(self.focus.is_focused(window));
         let font = Font { family: cx.theme().mono_font_family.clone(), ..Font::default() };
-        let geometry = self.geometry.clone();
+        let (geometry, scrollback) = (self.geometry.clone(), self.scrollback.clone());
         let view = cx.entity().downgrade();
         let entity = cx.entity();
         let focus = self.focus.clone();
@@ -925,6 +982,7 @@ impl Render for TerminalView {
         let layout = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let g = Grid::measure(bounds, &font, window);
             geometry.set((g.origin, g.cell));
+            scrollback.0.set(Scrolled { view: bounds, ..scrollback.0.get() });
             let fit = g.fit(bounds);
             if fit != (cols, rows) || !sized {
                 let view = view.clone();
@@ -961,9 +1019,12 @@ impl Render for TerminalView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))
             .cursor(CursorStyle::IBeam)
+            .relative()
             .size_full()
+            .pr(px(12.)) // no text under the scrollbar
             .bg(hex(BG))
             .child(canvas(layout, paint).size_full())
+            .child(crate::scrollbars::dark("term-bar", &self.scrollback))
     }
 }
 

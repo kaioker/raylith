@@ -9,6 +9,7 @@ use crate::agent::{AGENTS, MODELS, MODES};
 use crate::servers::COLORS;
 use crate::settings::{self, Pick, Settings};
 use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 /// Which page of the settings is showing.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -318,7 +319,7 @@ impl Workspace {
             Page::Here => format!("Only for {}. What it doesn't set comes from the Raylith page.", self.place()),
             Page::Github => format!("This project on {}: {}", self.place(), self.target.root),
         };
-        let mut rows = v_flex().id("settings-rows").flex_1().min_h_0().overflow_y_scroll();
+        let mut rows = v_flex().id("settings-rows").flex_1().min_h_0().pr(px(14.)).overflow_y_scrollbar();
         if page == Page::Github {
             rows = rows.child(Self::heading("This project")).child(self.git.update(cx, |g, cx| g.repo_page(cx)));
         } else {
@@ -356,7 +357,8 @@ impl Workspace {
             .gap_1()
             .text_color(hex(theme::INK))
             .child(div().text_xs().text_color(hex(theme::CHROME)).child(about))
-            .child(rows);
+            // out into the sheet's own padding, so the scrollbar is beside the rows
+            .child(v_flex().flex_1().min_h_0().mr(px(-14.)).child(rows));
         // the tabs go on after the sheet, so they stand over its shadow, and the
         // card hangs from a fixed top, so they stay put whichever page is up
         let card = v_flex()

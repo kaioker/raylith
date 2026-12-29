@@ -211,6 +211,8 @@ impl Workspace {
             this.agent.pane.update(cx, |a, cx| a.show_conversations(cx));
         });
         let d = on(d, waits, cx, |this, _: &menus::NextWaiting, window, cx| this.show_wanting(window, cx));
+        let d = on(d, true, cx, |this, _: &menus::PreviousPrompt, _, cx| this.agent.pane.update(cx, |a, cx| a.previous_prompt(cx)));
+        let d = on(d, true, cx, |this, _: &menus::NextPrompt, _, cx| this.agent.pane.update(cx, |a, cx| a.next_prompt(cx)));
         let d = on(d, busy, cx, |this, _: &menus::StopAgent, _, cx| this.agent.pane.update(cx, |a, cx| a.stop(cx)));
         let d = on(d, true, cx, |this, to: &menus::SetAgent, _, cx| this.agent.pane.update(cx, |a, cx| a.choose_agent(&to.agent, cx)));
         let d = on(d, true, cx, |this, to: &menus::SetMode, _, cx| this.agent.pane.update(cx, |a, cx| a.choose_mode(&to.mode, cx)));

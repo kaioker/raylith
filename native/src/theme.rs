@@ -68,6 +68,8 @@ pub const DANGER_FILL: u32 = 0xe0533f;
 
 /// The outline of fields: 3:1 on white, softer than the sidebar grey.
 const FIELD: u32 = 0x8a9498;
+/// What an empty field says: fainter than any other text, so it never looks typed.
+pub const HINT: u32 = 0x8a9498;
 
 /// The terminal's 16 ANSI colours, the ones a shell's prompt and ls use.
 pub const ANSI: [u32; 16] = [
@@ -186,7 +188,9 @@ pub fn meter(id: impl Into<ElementId>, track: Hsla, frac: f32, color: Hsla) -> D
 }
 
 /// The editor's own colors: Monaco's light theme ("vs"), which sits well on Azule's cards.
+mod field;
 mod teal;
+pub use field::field;
 pub use teal::teal;
 
 pub mod editor {
@@ -330,6 +334,7 @@ pub fn apply(cx: &mut App) {
     t.font_size = px(14.);
     t.mono_font_family = mono.into();
     t.mono_font_size = px(CODE_SIZE);
+    t.scrollbar_mode = gpui_kit::component::scroll::ScrollbarMode::Always; // whatever the system does with its own
     let c = &mut t.colors;
     accents(c, TEAL);
     c.background = hex(WHITE); // inputs and fields; the page sets its own grey
@@ -360,7 +365,7 @@ pub fn apply(cx: &mut App) {
     c.tab_active_foreground = hex(INK);
     c.status_bar = hex(FOOTER);
     c.status_bar_border = hex(FOOTER);
-    c.scrollbar = alpha(BLACK, 0.);
+    c.scrollbar = alpha(BLACK, 0.); // no track, just the handle
     c.scrollbar_thumb = alpha(SIDEBAR, 0.45);
     c.scrollbar_thumb_hover = alpha(CHROME, 0.7);
     c.danger = hex(DANGER);

@@ -317,7 +317,7 @@ impl Render for SignIn {
                 d.child(
                     h_flex()
                         .gap_2()
-                        .child(div().debug_selector(|| "signin-code".into()).flex_1().min_w_0().child(Input::new(&input).small().disabled(checking)))
+                        .child(div().debug_selector(|| "signin-code".into()).flex_1().min_w_0().child(theme::field(Input::new(&input).small().disabled(checking))))
                         .child(
                             buttons::main("signin-go")
                                 .debug_selector(|| "signin-go".into())

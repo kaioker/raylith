@@ -28,7 +28,7 @@ actions!(
         // View and Go
         ToggleExplorer, ShowFiles, ShowChanges, ShowPlanUsage, FocusExplorer, FocusTerminal, FocusEditor,
         // Agent
-        NewConversation, ShowConversations, NextWaiting, StopAgent, AttachFiles, MentionItems, ShareFile, ShareItems, RefreshUsage, SignIn, CheckInstall,
+        NewConversation, ShowConversations, NextWaiting, PreviousPrompt, NextPrompt, StopAgent, AttachFiles, MentionItems, ShareFile, ShareItems, RefreshUsage, SignIn, CheckInstall,
         // Git and Terminal
         Commit, Push, Publish, OpenRepository, RefreshGit, ClearTerminal, SplitTerminal, CloseTerminal,
         // Settings and Window
@@ -359,6 +359,9 @@ fn go() -> Menu {
         item("Next Tab", NextTab),
         item("Previous Tab", PrevTab),
         item("Next Waiting Agent", NextWaiting),
+        sep(),
+        item("Your Previous Prompt", PreviousPrompt),
+        item("Your Next Prompt", NextPrompt),
         sep(),
         item("Message Box", AskClaude),
         item("Editor", FocusEditor),

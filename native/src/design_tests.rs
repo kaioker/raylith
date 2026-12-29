@@ -57,6 +57,11 @@ fn has_text_size(line: &str) -> bool {
     line.split("text_size(px(").skip(1).any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
+/// An input outside theme::field(…).
+fn has_bare_input(line: &str) -> bool {
+    ["Input::new(", "Textarea::new("].iter().any(|input| line.match_indices(input).any(|(i, _)| !line[..i].ends_with("field(")))
+}
+
 /// What in a file goes around the rules, as "file:line: what to do".
 fn broken(file: &str, text: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -71,6 +76,9 @@ fn broken(file: &str, text: &str) -> Vec<String> {
         }
         if has_text_size(line) {
             say("use text_xs() to text_xl(), or a size from theme.rs");
+        }
+        if has_bare_input(line) {
+            say("put it in theme::field(…), so that what it says while empty is faint");
         }
         for (pattern, allowed, instead) in RULES {
             if line.contains(pattern) && !allowed.contains(&file) {
@@ -91,12 +99,12 @@ fn the_code_follows_the_design_rules() {
 
 #[test]
 fn the_rules_catch_what_they_are_for() {
-    for bad in [".bg(hex(0xff00ff))", ".rounded(px(5.))", "d.shadow_lg()", "d.border_b_1()", ".text_size(px(13.))", "hsla(0., 0., 0., 1.)", "Button::new(id).ghost()"] {
+    for bad in [".bg(hex(0xff00ff))", ".rounded(px(5.))", "d.shadow_lg()", "d.border_b_1()", ".text_size(px(13.))", "hsla(0., 0., 0., 1.)", "Button::new(id).ghost()", ".child(Input::new(&self.name))"] {
         assert_eq!(broken("files.rs", bad).len(), 1, "{bad}");
         assert!(broken("files.rs", &format!("{bad} // design: a good reason")).is_empty(), "{bad}, with a reason");
         assert_eq!(broken("files.rs", &format!("{bad} // design: ")).len(), 1, "{bad}, without one");
     }
-    for good in [".bg(hex(theme::CARD))", ".round()", ".text_size(px(theme::CODE_SIZE))", "let mask = 0xff;", "// was 0xff00ff"] {
+    for good in [".bg(hex(theme::CARD))", ".round()", ".text_size(px(theme::CODE_SIZE))", "let mask = 0xff;", ".child(theme::field(Textarea::new(&self.message)))", "InputState::new(window, cx)", "// was 0xff00ff"] {
         assert!(broken("files.rs", good).is_empty(), "{good}");
     }
 }
@@ -119,10 +127,12 @@ fn contrast(a: u32, b: u32) -> f32 {
 const TEXT: f32 = 4.5;
 /// Quiet text, and white on the accent: where Azule's greys and teal sit.
 const QUIET: f32 = 4.3;
+/// What an empty field says: to be read when looked for, and never taken for typed.
+const FAINT: f32 = 3.;
 
 /// Every text colour with every ground it's on.
 #[rustfmt::skip]
-const PAIRS: [(&str, u32, u32, f32); 48] = [
+const PAIRS: [(&str, u32, u32, f32); 49] = [
     ("code", INK, WHITE, TEXT),
     ("a card", INK, CARD, TEXT),
     ("the page", INK, PAGE, TEXT),
@@ -141,6 +151,7 @@ const PAIRS: [(&str, u32, u32, f32); 48] = [
     ("quiet, on a warning", CHROME, WARNING_SOFT, TEXT),
     ("quieter, on a card", SIDEBAR, CARD, QUIET),
     ("quieter, in a field", SIDEBAR, WHITE, TEXT),
+    ("a hint in a field", HINT, WHITE, FAINT),
     ("a button", WHITE, TEAL, QUIET),
     ("a button under the pointer", WHITE, TEAL_STRONG, TEXT),
     ("a count", WHITE, SIDEBAR, TEXT),
@@ -193,6 +204,12 @@ fn text_can_be_read() {
             assert!(c >= least, "the server colour {name}, {what}: {c:.2}, needs {least}");
         }
     }
+}
+
+#[test]
+fn a_hint_never_looks_typed() {
+    let (typed, hint) = (contrast(INK, WHITE), contrast(HINT, WHITE));
+    assert!(hint * 4. < typed, "{hint:.1} beside {typed:.1}");
 }
 
 /// Areas that touch, and the least their greys differ.

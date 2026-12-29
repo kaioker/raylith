@@ -455,13 +455,8 @@ impl PreviewView {
     /// The picture: fitted to the tab (never enlarged, but for SVG), or at its own size to scroll around.
     fn picture(&self, image: Arc<Image>) -> AnyElement {
         if self.actual {
-            return div()
-                .id("preview-scroll")
-                .size_full()
-                .overflow_scroll()
-                .track_scroll(&self.scroll)
-                .child(div().p_4().child(img(image)))
-                .into_any_element();
+            let area = div().id("preview-scroll").size_full().overflow_scroll().track_scroll(&self.scroll).child(div().p_4().child(img(image)));
+            return div().relative().size_full().child(area).child(crate::scrollbars::both("preview-bar", &self.scroll)).into_any_element();
         }
         let svg = self.kind == Kind::Picture(ImageFormat::Svg);
         let pic = img(image).max_w_full().max_h_full().object_fit(ObjectFit::Contain);

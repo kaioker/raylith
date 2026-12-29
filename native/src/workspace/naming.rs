@@ -32,7 +32,7 @@ pub(super) fn name_box(id: ElementId, input: &Entity<InputState>, v: WeakEntity<
             let _ = v.update(cx, |this, cx| done(this, to, window, cx));
         })
         .on_click(|_, _, cx| cx.stop_propagation())
-        .child(Input::new(input).xsmall())
+        .child(theme::field(Input::new(input).xsmall()))
         .into_any_element()
 }
 

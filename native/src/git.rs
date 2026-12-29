@@ -6,7 +6,9 @@
 use crate::buttons;
 use crate::motion;
 use crate::rpc::Rpc;
+use crate::scrollbars;
 use crate::theme::{self, Corners as _, alpha, hex};
+use crate::wheel::ScrollBox;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use crate::signin::{SignIn, SignInEvent, Site};
@@ -473,6 +475,8 @@ pub struct GitPanel {
     detail: Option<Result<Detail, String>>,
     copied: bool,
     gh: Option<GhState>,
+    /// goes up with each question about it, so that only the last answer counts
+    gh_asked: usize,
     gh_open: bool,
     gh_busy: bool,
     gh_error: String,
@@ -493,6 +497,7 @@ pub struct GitPanel {
     /// what the last commit or push did, until the next
     commit_note: Option<String>,
     scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
     _tasks: Vec<Task<()>>,
 }
 
@@ -521,6 +526,7 @@ impl GitPanel {
             detail: None,
             copied: false,
             gh: None,
+            gh_asked: 0,
             gh_open: false,
             gh_busy: false,
             gh_error: String::new(),
@@ -538,6 +544,7 @@ impl GitPanel {
             commit: None,
             commit_note: None,
             scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             _tasks: Vec::new(),
         };
         this.refresh_changes(cx);
@@ -647,17 +654,28 @@ impl GitPanel {
 
     pub fn refresh_github(&mut self, cx: &mut Context<Self>) {
         let rpc = self.rpc.clone();
+        self.gh_asked += 1;
+        let asked = self.gh_asked;
         self.spawn(
             async move |this, cx| {
                 // an older raylithd has none: no card
                 let res = rpc.get::<GhState>("git.github", json!({})).await.ok();
                 let _ = this.update(cx, |this, cx| {
-                    this.gh = res;
-                    cx.notify();
+                    if this.gh_asked == asked {
+                        this.gh = res;
+                        cx.notify();
+                    }
                 });
             },
             cx,
         );
+    }
+
+    /// Where it lives now that it's been changed: what was asked before that is out of
+    /// date, whenever the answer comes.
+    fn lives_at(&mut self, s: GhState) {
+        self.gh_asked += 1;
+        self.gh = Some(s);
     }
 
     fn select(&mut self, hash: String, cx: &mut Context<Self>) {
@@ -722,7 +740,7 @@ impl GitPanel {
                 let finished = done(&s);
                 if this
                     .update(cx, |this, cx| {
-                        this.gh = Some(s);
+                        this.lives_at(s);
                         cx.notify();
                     })
                     .is_err()
@@ -796,7 +814,7 @@ impl GitPanel {
                     this.gh_busy = false;
                     match res {
                         Ok(s) => {
-                            this.gh = Some(s);
+                            this.lives_at(s);
                             this.gh_open = false;
                             cx.emit(GitEvent::Published);
                             this.refresh_changes(cx);
@@ -830,7 +848,7 @@ impl GitPanel {
                     this.gh_busy = false;
                     match res {
                         Ok(s) => {
-                            this.gh = Some(s);
+                            this.lives_at(s);
                             this.gh_open = false;
                             cx.emit(GitEvent::Published);
                             this.refresh_changes(cx);
@@ -1090,8 +1108,8 @@ impl GitPanel {
         };
         gh_card()
             .child(card_title(forge_icon(t), format!("Publish to {}", t.site())))
-            .child(v_flex().gap_1().child(gh_note(format!("{} name{who}", if t == Target::GitLab { "Project" } else { "Repository" }))).child(Input::new(&self.name).small()))
-            .child(Input::new(&self.desc).small())
+            .child(v_flex().gap_1().child(gh_note(format!("{} name{who}", if t == Target::GitLab { "Project" } else { "Repository" }))).child(theme::field(Input::new(&self.name).small())))
+            .child(theme::field(Input::new(&self.desc).small()))
             .child(v_flex().gap_1().child(radio("gh-private", true, "Private: only you and people you invite")).child(radio("gh-public", false, "Public: anyone can see it")))
             .child(self.gh_files(s, cx))
             .children(self.gh_err())
@@ -1112,7 +1130,7 @@ impl GitPanel {
             .debug_selector(|| "remote-form".into())
             .child(card_title(extra_icon(gpui_kit::assets::IconName::Server), "Add a remote"))
             .child(gh_note("Where Commit & Push sends your commits: a git server's address (https://…, ssh://… or user@host:path), or a folder on this host. It's added as origin."))
-            .child(Input::new(&self.remote_url).small().font_family(theme::mono(cx)))
+            .child(theme::field(Input::new(&self.remote_url).small().font_family(theme::mono(cx))))
             .when(local, |d| d.child(make))
             .children(self.gh_err())
             .child(h_flex().gap(px(6.)).child(add).child(self.gh_cancel(cx)))
@@ -1133,7 +1151,7 @@ impl GitPanel {
         for (k, w) in p.warnings.iter().enumerate() {
             list = list.child(self.gh_warning(k, w, cx));
         }
-        div().id("gh-preview").max_h(px(180.)).overflow_y_scroll().child(list).into_any_element()
+        ScrollBox::new("gh-preview", px(180.), list).into_any_element()
     }
 
     /// One file the first commit may leave out: ticked means left out.
@@ -1307,12 +1325,12 @@ impl GitPanel {
                 gh_card()
                     .debug_selector(|| "commit-form".into())
                     .child(h_flex().gap(px(6.)).font_weight(FontWeight::SEMIBOLD).child("Commit").when(!s.branch.is_empty(), |d| d.child(div().font_weight(FontWeight::NORMAL).text_xs().text_color(hex(INK_DIM)).child(format!("on {}", s.branch)))))
-                    .child(div().text_color(hex(theme::INK)).bg(hex(theme::WHITE)).round().child(Textarea::new(&f.message)))
+                    .child(div().text_color(hex(theme::INK)).bg(hex(theme::WHITE)).round().child(theme::field(Textarea::new(&f.message))))
                     .children(f.who.as_ref().map(|(name, email)| {
                         v_flex()
                             .gap_1()
                             .child(gh_note("Git doesn't know who you are here. These are kept in this repository's settings; left empty, your GitHub or GitLab account is used."))
-                            .child(h_flex().gap(px(6.)).child(div().flex_1().child(Input::new(name).small())).child(div().flex_1().child(Input::new(email).small())))
+                            .child(h_flex().gap(px(6.)).child(div().flex_1().child(theme::field(Input::new(name).small()))).child(div().flex_1().child(theme::field(Input::new(email).small()))))
                     }))
                     .child(gh_note(which))
                     .children(error)
@@ -1452,9 +1470,10 @@ impl GitPanel {
                 cx.emit(GitEvent::CommitDiff { path, parent, hash, old });
             }))
         }));
-        Some(
-            pane.id("hist-detail")
+        let pane = pane
+                .id("hist-detail")
                 .overflow_y_scroll()
+                .track_scroll(&self.detail_scroll)
                 .child(div().font_weight(FontWeight::SEMIBOLD).mb_1().child(subject.to_string()))
                 .when(!body.trim().is_empty(), |p| p.child(div().text_xs().text_color(hex(INK_DIM)).mb(px(6.)).child(body.trim().to_string())))
                 .child(
@@ -1491,9 +1510,8 @@ impl GitPanel {
                         .child(format!("{author} · {}", full_time(d.time))),
                 )
                 .child(files)
-                .when(d.files.is_empty(), |p| p.child(div().text_xs().text_color(hex(INK_DIM)).child("No file changes (a merge or an empty commit).")))
-                .into_any_element(),
-        )
+                .when(d.files.is_empty(), |p| p.child(div().text_xs().text_color(hex(INK_DIM)).child("No file changes (a merge or an empty commit).")));
+        Some(div().relative().flex_none().child(pane).child(scrollbars::dark("detail-bar", &self.detail_scroll)).into_any_element())
     }
 }
 
@@ -1524,7 +1542,8 @@ impl Render for GitPanel {
                                 .child(Self::head("History".into()))
                                 .child(history),
                         ),
-                    ),
+                    )
+                    .child(scrollbars::dark("git-bar", &self.scroll)),
             )
             .children(detail)
     }

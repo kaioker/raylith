@@ -3,7 +3,7 @@
 
 use super::Workspace;
 use gpui::{ExternalPaths, FileDropEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext};
-use gpui_kit::{AppContext as _, Entity, Focusable as _};
+use gpui_kit::{AppContext as _, Entity, Focusable as _, point, px};
 
 use crate::testkit::settle;
 
@@ -266,6 +266,52 @@ fn the_terminal_runs_commands_and_takes_typing() {
     cx.simulate_input("echo typed-$((6*7))");
     cx.simulate_keystrokes("enter");
     assert!(settle(cx, |cx| term.read_with(cx, |t, _| t.screen_text().contains("typed-42"))), "typing didn't reach the shell:\n{}", term.read_with(cx, |t, _| t.screen_text()));
+}
+
+#[test]
+#[ignore]
+fn the_terminal_scrolls_by_its_handle() {
+    let (_d, ws, cx) = open("ui-term-bar");
+    let term = ws.read_with(cx, |w, _| w.terminal().clone());
+    ws.update(cx, |w, cx| w.run_in_terminal("seq 1000 1400", cx));
+    let shows = |cx: &mut VisualTestContext, what: &str| term.read_with(cx, |t, _| t.screen_text().contains(what));
+    assert!(settle(cx, |cx| shows(cx, "1399")), "it never ran");
+    let at = cx.debug_bounds("terminal").expect("the terminal");
+    // by its end, at the bottom of the right edge, to the top and back
+    let (x, bottom, top) = (at.right() - px(7.), at.bottom() - px(12.), at.top() + px(40.));
+    let left = MouseButton::Left;
+    // while it's dragged, frames are held to 60 a second or so
+    let drawn = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+    };
+    cx.simulate_mouse_down(point(x, bottom), left, Modifiers::none());
+    cx.simulate_mouse_move(point(x, top - px(200.)), left, Modifiers::none());
+    drawn(cx);
+    assert!(shows(cx, "seq 1000") && !shows(cx, "1399"), "not at the start:\n{}", term.read_with(cx, |t, _| t.screen_text()));
+    cx.simulate_mouse_move(point(x, bottom + px(200.)), left, Modifiers::none());
+    cx.simulate_mouse_up(point(x, bottom), left, Modifiers::none());
+    drawn(cx);
+    assert!(shows(cx, "1399") && !shows(cx, "seq 1000"), "not back at the end:\n{}", term.read_with(cx, |t, _| t.screen_text()));
+}
+
+#[test]
+#[ignore]
+fn alt_up_in_the_message_box_goes_to_what_you_asked() {
+    let (_d, ws, cx) = open("ui-prompt-keys");
+    let pane = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    pane.update(cx, |p, cx| p.pretend_asked("Where was I?", 30, cx));
+    ws.update_in(cx, |w, window, cx| w.ask_claude(&super::AskClaude, window, cx));
+    cx.run_until_parked();
+    let far = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.left_below());
+    let end = far(cx);
+    cx.simulate_keystrokes("alt-up");
+    cx.run_until_parked();
+    let up = far(cx);
+    assert!(up > end + px(300.), "it stayed: {end:?}, {up:?}");
+    cx.simulate_keystrokes("alt-down");
+    cx.run_until_parked();
+    assert!(far(cx) < up, "it didn't go back down");
 }
 
 #[test]

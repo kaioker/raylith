@@ -36,6 +36,7 @@ The top bar and the footer are the frame. They aren't in the pile, so they cast 
 - **What goes on below fades out.** `seam::more_below`, where the conversation meets the message box, and nothing at its end.
 - **Two terminals side by side are one dark area**, so `seam::between` draws the one line there is between them.
 - **Tabs stack.** Each tab casts a soft shade on the lower tabs beside it, the front one most; nothing behind a tab ever shades it. The shade runs straight down a tab's sides, under its feet, and the front tab's page shades the bar's whole bottom edge the same way (`motion::sheet_shade`), so shades meet and never just stop.
+- **You can see there's more.** Whatever scrolls has a round handle at its edge (`scrollbars.rs`): always there, no track, `light` or `dark` for the ground it's on. It goes beside what scrolls, not in it.
 - **Every tab stays in sight.** A tab bar never scrolls: the front tab and the one the pointer rests on say their whole name, the rest share what's left and cut theirs short with "…". A tab too narrow for its × goes without it, and an agent tab too narrow for a few letters is known by its bot alone. The one under the pointer keeps its name until the pointer rests on another or leaves the bar, so the tabs making room never take it away from under the pointer. The + for a new tab follows the last one and never gives up its place.
 - **Dividers appear when they're useful.** `seam::handle`: nothing at rest, a line under the pointer and while dragging.
 - **What a tab shows is said in a strip**: `seam::strip`, 36 px, for Claude, diffs and reviews alike.
@@ -52,6 +53,7 @@ Paint with a name, never with a number. The names say what a colour is for:
 | `FOOTER` | `#333333` | the footer |
 | `CHROME` | `#414141` | cards in Changes; quiet text on a light ground |
 | `SIDEBAR` | `#696969` | the explorer; quieter text on a card |
+| `HINT` | `#8a9498` | what an empty field says |
 | `PAGE` | `#a1acb0` | behind Claude's messages and the tabs; quiet text on a dark ground; hairlines |
 | `CARD` | `#e4e8eb` | cards, strips, menus; text on a dark ground |
 | `TOOL` | `#d0d6d9` | a tool's card, such as a file read |
@@ -74,6 +76,7 @@ Paint with a name, never with a number. The names say what a colour is for:
 - **What Claude says is the lightest.** Its messages are `CARD`, on the way to an answer and at the end; its tools are `TOOL`, a shade darker; its thinking is `CARD` at 35% over the page, darker still. A shell command is a piece of terminal: `theme::like_terminal`, with its parts in the ANSI colours. So is code in a message (`agent/code.rs`), whatever its language: `theme::terminal_code`.
 - **Plain is for marks, `_STRONG` is for text, `_SOFT` is a ground, `_LIGHT` is for dark grounds.**
 - **Text has a contrast of at least 4.5 with what's behind it.** Quiet text and white on teal may go down to 4.3, where Azule's own greys and teal sit. `design_tests.rs` lists the pairs in use; add yours.
+- **What's in a field but not typed is faint.** Hints and suggested messages are `HINT`, at 3 with white, the one exception to 4.5: any darker and they pass for something you typed. Every input goes in `theme::field`, which sees to it.
 - **Nothing on the explorer's grey is dimmer than `CARD`.** It's a middle grey, so there's no room. Use size instead.
 - **The accent is the server's colour in its windows, and teal in what's Raylith's own**: the hosts screen and settings. Paint with `theme::accent()`, `accent_strong()` (text on a light ground) and `accent_deep()` (text on a tool's card); `TEAL` itself is only for those two. A window's outermost view calls `theme::use_accent` first, and `theme::teal` wraps what's Raylith's in a server's window.
 - **What's added is green and what's removed is red**, whatever the accent: a server can be red.

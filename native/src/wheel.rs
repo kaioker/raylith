@@ -128,7 +128,8 @@ impl ScrollBox {
 impl RenderOnce for ScrollBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let handle = window.use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new()).read(cx).clone();
-        let inner = div().id(self.id).max_h(self.max_h).overflow_y_scroll().track_scroll(&handle).child(self.content);
+        let bar = crate::scrollbars::light((self.id.clone(), "bar"), &handle);
+        let inner = div().id(self.id).max_h(self.max_h).overflow_y_scroll().track_scroll(&handle).pr(px(10.)).child(self.content);
         // this wrapper hears the event after `inner` has moved, and before what is around it
         div()
             .on_scroll(move |ev, window, cx| {
@@ -137,7 +138,9 @@ impl RenderOnce for ScrollBox {
                     cx.stop_propagation();
                 }
             })
+            .relative()
             .child(inner)
+            .child(bar)
     }
 }
 

@@ -70,7 +70,7 @@ impl AgentPane {
     }
 
     /// Back to the end, wherever you've scrolled to: the last stretch of it glides.
-    fn jump_to_end(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn jump_to_end(&mut self, cx: &mut Context<Self>) {
         self.past_answer = self.answer_row().or(self.past_answer);
         if cx.reduce_motion() {
             self.follow();

@@ -866,6 +866,7 @@ impl Render for FileTree {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_files(String::new(), paths.paths().to_vec(), window, cx)))
             .children(self.upload.clone().map(|(label, frac)| upload_box(label, frac)))
             .child(list)
+            .child(crate::scrollbars::dark("files-bar", &self.scroll))
             .context_menu(move |menu, _, cx| match empty_view.upgrade() {
                 Some(t) => t.update(cx, |t, cx| t.empty_menu(menu, cx)),
                 None => menu,
@@ -1008,6 +1009,6 @@ fn name_box(input: &Entity<InputState>, view: Entity<FileTree>) -> AnyElement {
             }
         })
         .on_click(|_, _, cx| cx.stop_propagation())
-        .child(Input::new(input).xsmall())
+        .child(theme::field(Input::new(input).xsmall()))
         .into_any_element()
 }

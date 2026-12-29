@@ -29,6 +29,11 @@ pub fn dropdown(id: impl Into<ElementId>, cx: &App) -> Button {
     other(id, cx).dropdown_caret(true)
 }
 
+/// A small one with nothing around it, for the strips over areas.
+pub fn quiet(id: impl Into<ElementId>) -> Button {
+    Button::new(id).xsmall().ghost()
+}
+
 /// Copies all of `text`: quicker than selecting something long.
 pub fn copy(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Button {
     let text = text.into();

@@ -20,6 +20,7 @@ mod popup;
 mod preview;
 mod review;
 mod rpc;
+mod scrollbars;
 mod seam;
 mod servers;
 mod settings;

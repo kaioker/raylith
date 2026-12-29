@@ -9,6 +9,7 @@ use crate::rpc::Rpc;
 use crate::seam;
 use crate::store::{self, Mode, Recent, Store};
 use crate::theme::{self, Corners as _, alpha, hex};
+use crate::wheel::ScrollBox;
 use crate::workspace::Carried;
 use crate::Prompts;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -152,6 +153,15 @@ pub struct ConnectView {
     suggest_task: Option<Task<()>>,
 }
 
+/// What `cargo xtask daemon` built, for an app run from the repo. A release finds it from
+/// where it's run: the path of the computer it was built on has no place in it.
+fn repo_daemons() -> PathBuf {
+    #[cfg(debug_assertions)]
+    return PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../dist/daemon"));
+    #[cfg(not(debug_assertions))]
+    std::env::current_exe().unwrap_or_default().join("../../../../dist/daemon") // native/target/release/raylith
+}
+
 /// Where the bundled raylithd builds for remote hosts are (raylithd-<os>-<arch>.gz).
 pub(crate) fn remote_dir() -> PathBuf {
     if let Ok(d) = std::env::var("RAYLITH_REMOTE_DIR") {
@@ -162,7 +172,7 @@ pub(crate) fn remote_dir() -> PathBuf {
     let bundled = exe_dir.map(|d| if cfg!(target_os = "macos") { d.join("../Resources/remote") } else { d.join("remote") });
     match bundled {
         Some(b) if b.exists() => b,
-        _ => PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../dist/daemon")), // cargo xtask daemon
+        _ => repo_daemons(),
     }
 }
 
@@ -175,8 +185,7 @@ pub(crate) fn local_daemon() -> PathBuf {
     if next_to_app.is_absolute() {
         return next_to_app;
     }
-    // cargo xtask daemon
-    let dev = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../dist/daemon")).join(if cfg!(windows) { "raylithd.exe" } else { "raylithd" });
+    let dev = repo_daemons().join(if cfg!(windows) { "raylithd.exe" } else { "raylithd" });
     if dev.exists() { dev } else { next_to_app }
 }
 
@@ -794,16 +803,14 @@ impl ConnectView {
             let on = at == Some(row);
             motion::fill(alpha(theme::TEAL, if on { 0.25 } else { 0. }), alpha(theme::TEAL, if on { 0.3 } else { 0.2 }), theme::RADIUS)
         };
-        let mut list = theme::menu(v_flex().id("suggest"))
+        let menu = theme::menu(div().id("suggest"))
             .debug_selector(|| "suggest".into())
             // the window would take the keys, and the list goes when the box loses them:
             // before the click on it counts
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .mt_1()
-            .max_h(height)
-            .overflow_y_scroll()
-            .track_scroll(&self.suggest_scroll)
-            .bg(hex(theme::WHITE))
+            .bg(hex(theme::WHITE));
+        let mut list = v_flex()
             .child(
                 h_flex()
                     .id("use-dir")
@@ -837,7 +844,8 @@ impl ConnectView {
                     .on_click(cx.listener(move |this, _, window, cx| this.choose(Some(&n), window, cx))),
             );
         }
-        motion::fade(list, "suggest-in").into_any_element()
+        let rows = crate::scrollbars::menu_rows("suggest-rows", height - px(10.), &self.suggest_scroll, list); // the menu's own padding
+        motion::fade(menu.child(rows), "suggest-in").into_any_element()
     }
 
     fn prompt_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -865,7 +873,7 @@ impl ConnectView {
                         })),
                 )
                 .when(touch, |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(p.prompt.trim().to_string())))
-                .when(!touch && !confirm, |d| d.child(Input::new(input)))
+                .when(!touch && !confirm, |d| d.child(theme::field(Input::new(input))))
                 .child(
                     h_flex()
                         .gap_2()
@@ -1132,7 +1140,7 @@ impl ConnectView {
     /// Hosts on the left, all the room there is: filter, This computer, ~/.ssh/config's hosts and their folders.
     fn hosts_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fit = Fit::new(window.viewport_size().width - FORM_W - px(22.)); // the list's own margins, and its scrollbar
-        let head = h_flex().flex_none().gap_2().p_2().bg(hex(theme::CARD)).child(div().flex_1().child(Input::new(&self.filter).small())).child(gear("main", None, theme::CHROME, cx));
+        let head = h_flex().flex_none().gap_2().p_2().bg(hex(theme::CARD)).child(div().flex_1().child(theme::field(Input::new(&self.filter).small()))).child(gear("main", None, theme::CHROME, cx));
         v_flex().debug_selector(|| "hosts-panel".into()).flex_1().min_w_0().h_full().bg(hex(theme::WHITE)).child(head).child(self.host_list(fit, cx))
     }
 
@@ -1147,13 +1155,13 @@ impl ConnectView {
         let form = v_flex()
             .id("form")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .p_5()
             .gap_1()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Connect"))
             .child(div().text_sm().text_color(hex(theme::CHROME)).mb_4().child("Claude Code, a file tree and an editor, on any machine you can SSH to."))
             .child(field_label("Host"))
-            .child(Input::new(&self.host))
+            .child(theme::field(Input::new(&self.host)))
             .child(hint("Empty with This computer picked: runs here"))
             .when(exempt, |d| d.child(div().debug_selector(|| "ssh-only".into()).text_sm().mb_3().child("SSH only: opens a terminal logged in to it. It's marked raylith-exempt in your ssh config, so nothing is installed there.")))
             .when(!exempt, |d| d.child(field_label("Project folder")).child(
@@ -1164,7 +1172,7 @@ impl ConnectView {
                     .on_action(cx.listener(|this, _: &DirDown, _, cx| this.step(true, cx)))
                     .on_action(cx.listener(|this, _: &DirInto, window, cx| this.tab(window, cx)))
                     .on_action(cx.listener(|this, _: &DirClose, _, cx| this.close_suggestions(cx)))
-                    .child(Input::new(&self.folder).font_family(cx.theme().mono_font_family.clone()))
+                    .child(theme::field(Input::new(&self.folder).font_family(cx.theme().mono_font_family.clone())))
                     .when(folder_open, |d| {
                         // on letting go, not on the press: the list pushes Connect down, and it
                         // mustn't move out from under a click on it
@@ -1181,7 +1189,7 @@ impl ConnectView {
             }))
             .when(!self.status.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(self.status.clone())))
             .children(self.prompt_panel(cx))
-            .when(!self.error.is_empty(), |d| d.child(div().id("connect-error").max_h(px(180.)).overflow_y_scroll().text_sm().text_color(hex(theme::DANGER)).child(theme::copyable("connect-error-text", self.error.clone()))));
+            .when(!self.error.is_empty(), |d| d.child(div().text_sm().text_color(hex(theme::DANGER)).child(ScrollBox::new("connect-error", px(180.), theme::copyable("connect-error-text", self.error.clone())))));
         // under the hosts, which shade it
         div().relative().flex_none().w(FORM_W).h_full().bg(hex(theme::CARD)).child(form).child(seam::shade(seam::From::Left))
     }

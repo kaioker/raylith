@@ -135,7 +135,10 @@ fn no_remote_offers_three_ways_and_adds_one() {
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("remote-form").is_some(), "the remote box didn't open");
-    panel.update(cx, |p, cx| p.add_remote(cx));
+    panel.update(cx, |p, cx| {
+        p.refresh_github(cx); // asked before it's added: whenever this answers, it's out of date
+        p.add_remote(cx);
+    });
     assert!(
         settle(cx, |cx| panel.read_with(cx, |p, _| p.gh.as_ref().is_some_and(|s| s.forge == "other") && !p.gh_open)),
         "the remote wasn't added: {:?}",
