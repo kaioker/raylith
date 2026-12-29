@@ -272,6 +272,16 @@ fn a_host_under_an_old_name_can_be_told_its_new_one() {
         assert_eq!(crate::servers::known("is-a", cx), crate::servers::known("was-a", cx));
         assert!(crate::settings::get(cx).connections.contains_key("is-a"));
     });
+    // one typed by hand goes to the host made for it, for good
+    view.update(cx, |v, _| {
+        v.store.remember(Recent { mode: Mode::Ssh, host: "root@10.9.9.3".into(), root: "/srv/three".into(), at: 1 });
+        v.store.save();
+    });
+    let at = |user: &str| SshHost { user: Some(user.into()), ..host("is-c", "10.9.9.3") };
+    read(cx, group(vec![host("is-a", "10.9.9.1"), host("is-b", "10.9.9.2"), at("root")]));
+    assert_eq!((folders(cx, "is-c"), folders(cx, "root@10.9.9.3")), (1, 0));
+    assert_eq!(Store::load().folders_for(&Mode::Ssh, "is-c").len(), 1, "it's back after a restart");
+    read(cx, group(vec![host("is-a", "10.9.9.1"), host("is-b", "10.9.9.2")]));
     // one nothing's known about is said by hand: right-click, This Host Is Now, the second host
     assert_eq!(folders(cx, "was-b"), 1);
     let at = cx.debug_bounds("host-was-b-false").expect("it's under Other hosts").center();
@@ -282,4 +292,23 @@ fn a_host_under_an_old_name_can_be_told_its_new_one() {
     cx.run_until_parked();
     assert_eq!((folders(cx, "is-a") + folders(cx, "is-b"), folders(cx, "was-b")), (2, 0), "it's still under the old name");
     assert!(Store::load().folders_for(&Mode::Ssh, "was-b").is_empty(), "it's back after a restart");
+}
+
+#[test]
+#[ignore]
+fn only_the_caret_folds_a_section() {
+    let (view, cx) = open();
+    cx.run_until_parked();
+    let folded = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.store.collapsed_groups.iter().any(|g| g == "Local"));
+    let was = folded(cx);
+    let row = cx.debug_bounds("group-Local").expect("the heading");
+    cx.simulate_click(row.center(), Modifiers::none());
+    cx.simulate_click(gpui::point(row.left() + gpui::px(40.), row.center().y), Modifiers::none()); // its name
+    assert_eq!(folded(cx), was, "the heading folded it");
+    for now in [!was, was] {
+        let caret = cx.debug_bounds("caret-Local").expect("the caret").center();
+        cx.simulate_click(caret, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(folded(cx), now, "the caret didn't");
+    }
 }

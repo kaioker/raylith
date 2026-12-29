@@ -303,7 +303,7 @@ impl ConnectView {
         for (old, new) in &renamed {
             self.renamed(old, new, window, cx);
         }
-        if self.store.hosts != before {
+        if !renamed.is_empty() || self.store.hosts != before {
             self.store.save();
         }
     }
@@ -932,26 +932,21 @@ fn gear(id: &str, file: Option<String>, color: u32, cx: &mut Context<ConnectView
         }))
 }
 
+/// A section's heading. Only its caret folds it: the rest is no button.
 fn group_row(name: &str, id: &str, file: Option<String>, count: usize, open: bool, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let id = id.to_string();
     let gear_id = id.clone();
-    h_flex()
-        .id(SharedString::from(format!("group-{id}")))
-        .gap_2()
-        .mt_1()
-        .px_2()
+    let (caret_name, row_name) = (format!("caret-{id}"), format!("group-{id}"));
+    let caret = div()
+        .id(SharedString::from(caret_name.clone()))
+        .debug_selector(move || caret_name)
+        .flex_none()
+        .w(px(26.)) // as far as the name, to be easy to hit
+        .pl_2()
         .py_1()
-        .round_sm()
-        .bg(hex(if picked.is_some() { theme::TEAL } else { theme::CHROME }))
-        .children(picked.map(Reveal::here))
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(hex(theme::CARD))
         .cursor_pointer()
-        .child(div().w(px(10.)).child(if open { "▾" } else { "▸" }))
-        .child(name.to_uppercase())
-        .child(div().ml_auto().font_weight(FontWeight::NORMAL).child(count.to_string()))
-        .children(file.map(|f| gear(&gear_id, Some(f), theme::CARD, cx)))
+        .hover(|s| s.opacity(0.7))
+        .child(if open { "▾" } else { "▸" })
         .on_click(cx.listener(move |this, _, _, cx| {
             let groups = &mut this.store.collapsed_groups;
             if let Some(i) = groups.iter().position(|g| g == &id) {
@@ -961,7 +956,21 @@ fn group_row(name: &str, id: &str, file: Option<String>, count: usize, open: boo
             }
             this.store.save();
             cx.notify();
-        }))
+        }));
+    h_flex()
+        .debug_selector(move || row_name)
+        .mt_1()
+        .pr_2()
+        .round_sm()
+        .bg(hex(if picked.is_some() { theme::TEAL } else { theme::CHROME }))
+        .children(picked.map(Reveal::here))
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hex(theme::CARD))
+        .child(caret)
+        .child(name.to_uppercase())
+        .child(div().ml_auto().mr_2().font_weight(FontWeight::NORMAL).child(count.to_string()))
+        .children(file.map(|f| gear(&gear_id, Some(f), theme::CARD, cx)))
 }
 
 fn field_label(text: &str) -> impl IntoElement {

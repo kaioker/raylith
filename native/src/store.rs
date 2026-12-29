@@ -53,6 +53,23 @@ impl Address {
             user: h.user.clone().unwrap_or_default(),
         }
     }
+
+    /// What was typed for a host that isn't in the ssh config: host or user@host,
+    /// or ssh://user@host:port.
+    fn typed(name: &str) -> Address {
+        let (url, rest) = name.strip_prefix("ssh://").map_or((false, name), |r| (true, r.trim_end_matches('/')));
+        let (user, at) = rest.rsplit_once('@').unwrap_or(("", rest));
+        // only an address of that kind has a port in it: elsewhere it's part of an IPv6 one
+        let (host, port) = at.rsplit_once(':').filter(|(_, p)| url && p.parse::<u16>().is_ok()).unwrap_or((at, "22"));
+        Address { host: host.trim_matches(['[', ']']).to_lowercase(), port: port.into(), user: user.into() }
+    }
+
+    /// Host `name` of the ssh config, at `now`, is what this was typed for.
+    fn means(&self, name: &str, now: &Address) -> bool {
+        let there = (&self.host, &self.port) == (&now.host, &now.port) || name.to_lowercase() == self.host;
+        // logging in as someone else is another matter; with nobody named, it's the same machine
+        there && (self.user.is_empty() || self.user == now.user)
+    }
 }
 
 #[cfg(not(test))]
@@ -91,11 +108,15 @@ impl Store {
     }
 
     /// The ssh config names these hosts now. Gives those that go by another name than
-    /// before, (old, new): one that's gone, where a single host has its address now.
+    /// before, (old, new): one that's gone, where a single host has its address now, and
+    /// one typed by hand that has a host of its own now.
     pub fn see_hosts(&mut self, now: &BTreeMap<String, Address>) -> Vec<(String, String)> {
         let mut renamed = Vec::new();
-        for (old, was) in self.hosts.iter().filter(|(name, _)| !now.contains_key(*name)) {
-            let there: Vec<_> = now.iter().filter(|(_, a)| (&a.host, &a.port) == (&was.host, &was.port)).collect();
+        let gone = self.hosts.iter().filter(|(name, _)| !now.contains_key(*name)).map(|(name, was)| (name.clone(), was.clone(), false));
+        let used = self.recent.iter().filter(|r| r.mode == Mode::Ssh).map(|r| &r.host).chain([&self.last_host]);
+        let typed: std::collections::BTreeSet<_> = used.filter(|name| !name.is_empty() && !now.contains_key(*name) && !self.hosts.contains_key(*name)).collect();
+        for (old, was, typed) in gone.chain(typed.into_iter().map(|name| (name.clone(), Address::typed(name), true))) {
+            let there: Vec<_> = now.iter().filter(|(name, a)| if typed { was.means(name, a) } else { (&a.host, &a.port) == (&was.host, &was.port) }).collect();
             // several names for one machine: the one with the same user
             let new = match there[..] {
                 [one] => Some(one),
@@ -105,7 +126,7 @@ impl Store {
                 }
             };
             if let Some((new, _)) = new {
-                renamed.push((old.clone(), new.clone()));
+                renamed.push((old, new.clone()));
             }
         }
         for (old, new) in &renamed {
@@ -177,6 +198,35 @@ mod tests {
         assert!(s.folders_for(&Mode::Ssh, "old").is_empty() && s.folders_for(&Mode::Ssh, "other").len() == 1);
         assert_eq!(s.last_host, "new");
         assert!(s.see_hosts(&now).is_empty(), "once is enough");
+    }
+
+    /// What was typed moves to the host made for it.
+    #[test]
+    fn a_typed_host_goes_to_the_one_made_for_it() {
+        let after = |typed: &str, now: &[(&str, &str, &str)]| {
+            let mut s = Store::default();
+            s.remember(Recent { mode: Mode::Ssh, host: typed.into(), root: "/srv/a".into(), at: 1 });
+            s.see_hosts(&hosts(now));
+            s.recent[0].host.clone()
+        };
+        let made = [("web", "web.example.com", "root"), ("db", "10.0.0.5", "me")];
+        for (typed, host) in [
+            ("root@web.example.com", "web"),
+            ("Web.Example.com", "web"),
+            ("WEB", "web"),
+            ("root@web", "web"),
+            ("10.0.0.5", "db"),
+            ("ssh://me@10.0.0.5:22/", "db"),
+            // someone else there, another port, another machine: left alone
+            ("me@web.example.com", "me@web.example.com"),
+            ("ssh://me@10.0.0.5:2222", "ssh://me@10.0.0.5:2222"),
+            ("10.0.0.55", "10.0.0.55"),
+            ("fe80::22", "fe80::22"),
+        ] {
+            assert_eq!(after(typed, &made), host, "{typed}");
+        }
+        let two = [("a", "10.0.0.5", "me"), ("b", "10.0.0.5", "root")];
+        assert_eq!((after("10.0.0.5", &two), after("root@10.0.0.5", &two)), ("10.0.0.5".into(), "b".into()), "which one, unless it says");
     }
 
     #[test]
