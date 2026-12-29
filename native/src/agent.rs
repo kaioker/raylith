@@ -6,6 +6,7 @@
 //! Claude Code's stream-json output arrives raw as "agent" events; your own
 //! messages come back as "agent.user", so every window shows them.
 
+use crate::buttons;
 use crate::motion;
 use crate::review;
 use crate::rpc::Rpc;
@@ -14,12 +15,11 @@ use crate::theme::{self, Corners as _, alpha, hex};
 use crate::shell;
 use crate::signin::{SignIn, SignInEvent, Site};
 use crate::wheel::ScrollBox;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::diff::{Diff, DiffState};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::Deserialize;
@@ -95,7 +95,7 @@ fn command_help(c: &str) -> Option<&'static str> {
 }
 
 
-actions!(raylith_agent, [MenuUp, MenuDown, MenuPick, MenuClose]);
+actions!(raylith_agent, [MenuUp, MenuDown, MenuPick, MenuClose, TakeSuggestion]);
 
 /// The / and @ menu's keys. They sit on the message box's own context, so they
 /// win over its Enter and arrows while the menu is open.
@@ -107,6 +107,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", MenuPick, ctx),
         KeyBinding::new("tab", MenuPick, ctx),
         KeyBinding::new("escape", MenuClose, ctx),
+        KeyBinding::new("tab", TakeSuggestion, Some("AgentSuggest > Input")),
     ]);
 }
 
@@ -496,7 +497,10 @@ pub struct AgentPane {
     /// who a new conversation here talks to (AGENTS); an open one says itself
     agent: String,
     /// the agent the message box's hint names
-    hint_for: &'static str,
+    /// who the message box's hint names, or the suggestion it shows
+    hint_for: (&'static str, Option<SharedString>),
+    /// what Claude Code thinks you'll say next
+    suggestion: Option<SharedString>,
     /// Codex's modes and models, asked for when Codex is picked
     codex_offer: Option<CodexOffer>,
     /// Codex on the host, asked for when Codex is picked
@@ -661,7 +665,8 @@ impl AgentPane {
             tick: None,
             replaying: false,
             composer,
-            hint_for: who,
+            hint_for: (who, None),
+            suggestion: None,
             codex_offer: None,
             codex_status: None,
             codex_installing: false,
@@ -1749,7 +1754,7 @@ impl AgentPane {
         let title = |t: &str| div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(t.to_string());
         let sum = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
         let mut card = theme::card(hex(theme::accent())).gap_1p5().px_3().py(px(10.)).text_sm();
-        let cancel = Button::new("rw-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+        let cancel = buttons::other("rw-cancel", cx).label("Cancel").on_click(cx.listener(|this, _, _, cx| {
             this.rewind = None;
             cx.notify();
         }));
@@ -1785,17 +1790,15 @@ impl AgentPane {
                 }
                 let mut actions = h_flex().flex_wrap().gap_2().pt_1();
                 actions = actions.child(
-                    Button::new("rw-both")
-                        .primary()
-                        .small()
+                    buttons::main("rw-both")
                         .label(if can_files { "Code and conversation" } else { "Rewind conversation" })
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| this.go_rewind(can_files, true, window, cx))),
                 );
                 if can_files {
                     actions = actions
-                        .child(Button::new("rw-conv").small().label("Conversation only").disabled(busy).on_click(cx.listener(|this, _, window, cx| this.go_rewind(false, true, window, cx))))
-                        .child(Button::new("rw-code").small().label("Code only").disabled(busy).on_click(cx.listener(|this, _, window, cx| this.go_rewind(true, false, window, cx))));
+                        .child(buttons::other("rw-conv", cx).label("Conversation only").disabled(busy).on_click(cx.listener(|this, _, window, cx| this.go_rewind(false, true, window, cx))))
+                        .child(buttons::other("rw-code", cx).label("Code only").disabled(busy).on_click(cx.listener(|this, _, window, cx| this.go_rewind(true, false, window, cx))));
                 }
                 card = card.child(actions.child(cancel)).child(sum(
                     "Rewinding the conversation forks it: Claude forgets everything from this message on, and the message comes back to the input box.".into(),
@@ -2010,6 +2013,22 @@ impl AgentPane {
     }
 
     #[cfg(test)]
+    pub(crate) fn pretend_suggestion(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.suggestion = Some(text.to_string().into());
+        cx.notify();
+    }
+
+    /// As when Rewind was clicked and the host has said what it would undo.
+    #[cfg(test)]
+    pub(crate) fn pretend_rewind(&mut self, cx: &mut Context<Self>) {
+        let could = json!({ "canRewind": true, "filesChanged": ["src/lib.rs"], "insertions": 4, "deletions": 1 });
+        self.items.push(Item::User { text: "Make it quicker".into(), context: vec![], uuid: None, images: 0, n: 0 });
+        self.rewind = Some(Rewind { at: self.items.len() - 1, sid: "s".into(), uuid: "u".into(), text: "Make it quicker".into(), state: RewindState::Ready(could) });
+        cx.notify();
+    }
+
+    /// Something went wrong.
+    #[cfg(test)]
     pub(crate) fn pretend_error(&mut self, text: &str, cx: &mut Context<Self>) {
         self.error(text);
         cx.notify();
@@ -2093,6 +2112,7 @@ impl AgentPane {
             "agent" => return self.on_message(&data["m"]),
             "agent.user" => {
                 let context = data["context"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+                self.suggestion = None;
                 self.items.push(Item::User {
                     text: data["text"].as_str().unwrap_or_default().to_string(),
                     context,
@@ -2225,8 +2245,13 @@ impl AgentPane {
             "control_request" if m["request"]["subtype"] == "can_use_tool" => {
                 self.permission(m["request_id"].as_str().unwrap_or_default().to_string(), &m["request"]);
             }
+            "prompt_suggestion" => {
+                let text = m["suggestion"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+                self.suggestion = (!text.is_empty()).then(|| text.into());
+            }
             "result" => {
                 self.live_text = None;
+                self.suggestion = None;
                 let secs = m["duration_ms"].as_f64().map(|ms| ms / 1000.).or_else(|| self.turn_start.filter(|_| !self.replaying).map(|t| t.elapsed().as_secs_f64()));
                 self.turn_start = None;
                 let secs = secs.map(|s| format!(" · {s:.1}s")).unwrap_or_default();
@@ -2415,8 +2440,22 @@ impl AgentPane {
         self.perms.insert(request_id, self.items.len() - 1);
     }
 
+    /// What Claude Code thinks you'll say next, while it's your turn.
+    fn suggested(&self) -> Option<&SharedString> {
+        self.suggestion.as_ref().filter(|_| state_of(self.current_session()) == State::Idle)
+    }
+
+    /// Puts the suggestion in the message box, to send or change.
+    fn take_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.suggested().cloned() {
+            self.composer.update(cx, |c, cx| c.set_value(text, window, cx));
+            cx.notify();
+        }
+    }
+
     fn clear(&mut self) {
         self.items.clear();
+        self.suggestion = None;
         self.log.reset(1);
         (self.glide, self.past_answer) = (None, None);
         self.follow();
@@ -2632,15 +2671,15 @@ impl AgentPane {
                     "Log in once with your Claude subscription (Pro or Max). Raylith never uses an API key.".into()
                 }))
                 .child(buttons.child(if running {
-                    Button::new("setup-login").primary().label("Run the login again").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Login, cx)))
+                    buttons::main("setup-login").label("Run the login again").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Login, cx)))
                 } else {
-                    Button::new("setup-login").primary().label("Sign in").on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)))
+                    buttons::main("setup-login").label("Sign in").on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)))
                 }));
         } else if !s.installed {
             card = card
                 .child(title(format!("Claude Code isn't installed on {host}")))
                 .child(body("One click installs it with Anthropic's official installer (into your home folder, no sudo), then logs in with your Claude subscription.".into()))
-                .child(buttons.child(Button::new("setup-install").primary().label("Install Claude Code").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Installing, cx)))))
+                .child(buttons.child(buttons::main("setup-install").label("Install Claude Code").on_click(cx.listener(|this, _, _, cx| this.run_setup(Setup::Installing, cx)))))
                 .child(codex::command_box("setup-cmd", s.install_cmd.clone(), cx));
         } else {
             // logged in, but not with the subscription: it bills an API account
@@ -2650,8 +2689,8 @@ impl AgentPane {
                 .child(body(format!("Claude Code on {host} is logged in with {how}, so usage is charged per token. Log in with your Claude subscription instead?")))
                 .child(
                     buttons
-                        .child(Button::new("setup-sub").primary().label("Use my subscription").on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))))
-                        .child(Button::new("setup-not-now").small().ghost().label("Not now").on_click(cx.listener(|this, _, _, cx| {
+                        .child(buttons::main("setup-sub").label("Use my subscription").on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))))
+                        .child(buttons::other("setup-not-now", cx).label("Not now").on_click(cx.listener(|this, _, _, cx| {
                             this.setup_not_now = true;
                             cx.notify();
                         }))),
@@ -2823,11 +2862,11 @@ impl AgentPane {
                         .items_start()
                         .gap_2()
                         .child(div().debug_selector(|| "error-text".into()).flex_1().min_w_0().child(theme::copyable(("error", i), t.clone())))
-                        .child(copy_button(("copy-error", i), t.clone())),
+                        .child(buttons::copy(("copy-error", i), t.clone())),
                 )
                 // Claude's sign-in ran out, which only its own terminal's /login would mend
                 .when(!self.is_codex() && t.contains("/login"), |d| {
-                    d.child(h_flex().child(Button::new(("error-login", i)).primary().small().label("Sign in").on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)))))
+                    d.child(h_flex().child(buttons::main(("error-login", i)).label("Sign in").on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)))))
                 })
                 .into_any_element(),
             Item::TurnEnd(t) => div().w_full().flex().justify_center().text_xs().text_color(hex(theme::CHROME)).child(t.clone()).into_any_element(),
@@ -2992,13 +3031,12 @@ impl AgentPane {
             Perm::Tool { .. } => {
                 let (a, b) = (id.clone(), id.clone());
                 actions = actions
-                    .child(Button::new(("allow", i)).primary().small().label("Allow").on_click(cx.listener(move |this, _, _, cx| this.answer(a.clone(), json!({ "allow": true }), cx))))
-                    .child(Button::new(("deny", i)).small().label("Deny").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": false }), cx))));
+                    .child(buttons::main(("allow", i)).label("Allow").on_click(cx.listener(move |this, _, _, cx| this.answer(a.clone(), json!({ "allow": true }), cx))))
+                    .child(buttons::other(("deny", i), cx).label("Deny").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": false }), cx))));
                 if review.is_some() {
                     let r = id.clone();
                     actions = actions.child(
-                        Button::new(("review", i))
-                            .small()
+                        buttons::other(("review", i), cx)
                             .label("Review & edit…")
                             .tooltip("Open the change side by side, and change Claude's version before accepting it")
                             .on_click(cx.listener(move |this, _, _, cx| this.open_review(&r, cx))),
@@ -3010,22 +3048,22 @@ impl AgentPane {
             Perm::Plan { .. } => {
                 let (a, b) = (id.clone(), id.clone());
                 actions = actions
-                    .child(Button::new(("plan-auto", i)).primary().small().label("Approve, edit automatically").on_click(cx.listener(move |this, _, _, cx| this.answer(a.clone(), json!({ "allow": true, "mode": "acceptEdits" }), cx))))
-                    .child(Button::new(("plan-ask", i)).small().label("Approve, ask before edits").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": true, "mode": "default" }), cx))));
+                    .child(buttons::main(("plan-auto", i)).label("Approve, edit automatically").on_click(cx.listener(move |this, _, _, cx| this.answer(a.clone(), json!({ "allow": true, "mode": "acceptEdits" }), cx))))
+                    .child(buttons::other(("plan-ask", i), cx).label("Approve, ask before edits").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": true, "mode": "default" }), cx))));
                 feedback_label = Some(("Keep planning…", "What should change in the plan?"));
             }
             Perm::Ask { questions, .. } => {
                 let (a, b) = (id.clone(), id.clone());
                 if !(questions.len() == 1 && !questions[0].multi) {
-                    actions = actions.child(Button::new(("ask-go", i)).primary().small().label("Answer").on_click(cx.listener(move |this, _, _, cx| this.submit_answers(a.clone(), cx))));
+                    actions = actions.child(buttons::main(("ask-go", i)).label("Answer").on_click(cx.listener(move |this, _, _, cx| this.submit_answers(a.clone(), cx))));
                 }
-                actions = actions.child(Button::new(("ask-skip", i)).small().ghost().label("Skip").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": false, "message": "The user declined to answer." }), cx))));
+                actions = actions.child(buttons::other(("ask-skip", i), cx).label("Skip").on_click(cx.listener(move |this, _, _, cx| this.answer(b.clone(), json!({ "allow": false, "message": "The user declined to answer." }), cx))));
                 feedback_label = Some(("Something else…", "Your answer, in your own words"));
             }
         }
         if let Some((label, prompt)) = feedback_label {
             let f = id.clone();
-            actions = actions.child(Button::new(("fb", i)).small().ghost().label(label).on_click(cx.listener(move |this, _, window, cx| this.open_feedback(f.clone(), prompt, window, cx))));
+            actions = actions.child(buttons::other(("fb", i), cx).label(label).on_click(cx.listener(move |this, _, window, cx| this.open_feedback(f.clone(), prompt, window, cx))));
         }
         card = card.child(actions);
         if let Some((fid, input)) = &self.feedback
@@ -3037,7 +3075,7 @@ impl AgentPane {
                         .gap_2()
                         .items_end()
                         .child(div().flex_1().child(Textarea::new(input)))
-                        .child(Button::new(("fb-send", i)).small().label("Send").on_click(cx.listener(move |this, _, _, cx| {
+                        .child(buttons::main(("fb-send", i)).label("Send").on_click(cx.listener(move |this, _, _, cx| {
                             let msg = input2.read(cx).value().trim().to_string();
                             this.answer(s.clone(), json!({ "allow": false, "message": msg }), cx);
                         }))),
@@ -3091,9 +3129,8 @@ impl AgentPane {
         let label = options.iter().find(|(v, _)| v == current).map_or_else(|| if current.is_empty() { "Default".into() } else { current.to_string() }, |(_, l)| l.clone());
         let view = cx.entity().downgrade();
         let current = current.to_string();
-        theme::dropdown(Button::new(SharedString::from(format!("{key}-picker"))), cx)
+        buttons::dropdown(SharedString::from(format!("{key}-picker")), cx)
             .debug_selector(move || format!("{key}-picker"))
-            .xsmall()
             .label(format!("{title}: {label}"))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 for (v, l) in &options {
@@ -3112,9 +3149,8 @@ impl AgentPane {
     fn agent_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity().downgrade();
         let current = self.agent().to_string();
-        theme::dropdown(Button::new("agent-picker"), cx)
+        buttons::dropdown("agent-picker", cx)
             .debug_selector(|| "agent-picker".into())
-            .xsmall()
             .label(format!("Agent: {}", self.who()))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 for (v, l) in AGENTS {
@@ -3134,6 +3170,7 @@ impl AgentPane {
         let modes = self.picker("mode", if self.is_codex() { "Mode" } else { "Permission mode" }, mode_list, &self.mode, cx);
         let models = self.model_menu(cx);
         let busy = state_of(self.current_session()) != State::Idle;
+        let suggested = self.menu.is_none() && self.suggested().is_some() && self.composer.read(cx).value().is_empty();
         let color = crate::servers::color(&self.server, cx);
         // the file you're looking at (and your selection) goes along; click to stop sharing it
         let who = self.who();
@@ -3213,6 +3250,8 @@ impl AgentPane {
             .child(
                 div()
                     .when(self.menu.is_some(), |d| d.key_context("AgentMenu"))
+                    .when(suggested, |d| d.key_context("AgentSuggest"))
+                    .on_action(cx.listener(|this, _: &TakeSuggestion, window, cx| this.take_suggestion(window, cx)))
                     .on_action(cx.listener(|this, _: &MenuUp, _, cx| this.menu_move(-1, cx)))
                     .on_action(cx.listener(|this, _: &MenuDown, _, cx| this.menu_move(1, cx)))
                     .on_action(cx.listener(|this, _: &MenuPick, window, cx| {
@@ -3247,11 +3286,11 @@ impl AgentPane {
                     .child(modes)
                     .child(models)
                     .child(div().flex_1())
-                    .child(div().text_xs().text_color(hex(theme::CHROME)).child("Enter to send · Shift+Enter for a new line"))
+                    .child(div().text_xs().text_color(hex(theme::CHROME)).child(if suggested { "Tab to use the suggestion" } else { "Enter to send · Shift+Enter for a new line" }))
                     .child(if busy {
-                        Button::new("stop2").small().label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
+                        buttons::main("stop2").label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
                     } else {
-                        crate::servers::button("send", format!("Send to {}", crate::servers::short(&self.host)), color, cx).small().disabled(self.uploading.is_some()).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                        buttons::main("send").label(format!("Send to {}", crate::servers::short(&self.host))).disabled(self.uploading.is_some()).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     }),
             )
     }
@@ -3394,14 +3433,17 @@ impl Drop for AgentPane {
 
 impl Render for AgentPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_log();
-        self.settle_folds(window, cx);
+        // these go by where the rows were drawn, which adding rows makes the list forget
         self.glide_on(window, cx);
+        let jump = self.jump_button(cx);
+        self.settle_folds(window, cx);
+        self.sync_log();
         self.keep_time(cx);
-        if self.hint_for != self.who() {
-            let (who, host) = (self.who(), self.host.clone());
-            self.hint_for = who;
-            self.composer.update(cx, |c, cx| c.set_placeholder(hint(who, &host), window, cx));
+        let hinted = (self.who(), self.suggested().cloned());
+        if self.hint_for != hinted {
+            let text = hinted.1.clone().unwrap_or_else(|| hint(hinted.0, &self.host).into());
+            self.hint_for = hinted;
+            self.composer.update(cx, |c, cx| c.set_placeholder(text, window, cx));
         }
         let rows = cx.processor(|this, ix, window, cx| this.log_row(ix, window, cx));
         let (log, fading) = (self.log.clone(), self.log.clone());
@@ -3412,7 +3454,7 @@ impl Render for AgentPane {
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(alpha(theme::accent(), 0.25)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach(paths.paths().to_vec(), window, cx)))
             .child(self.header(cx))
-            .child(div().id("agent-log").relative().flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()).child(seam::scrolled(move |_| seam::list_scroll(&log))).child(seam::more_below(fading, theme::PAGE)).child(self.keep_gliding()).children(self.jump_button(cx)))
+            .child(div().id("agent-log").relative().flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()).child(seam::scrolled(move |_| seam::list_scroll(&log))).child(seam::more_below(fading, theme::PAGE)).child(self.keep_gliding()).children(jump))
             .children(self.signin.as_ref().map(|(card, _)| div().flex_none().w_full().max_w(px(900.)).mx_auto().px_3().pt_2().child(card.clone())))
             .child(self.composer_view(cx))
             .when(self.menu_open.is_open(), |d| d.child(motion::drop_in(self.sessions_menu(cx), "sessions-in")))
@@ -3455,15 +3497,6 @@ pub fn dot(state: State) -> AnyElement {
 
 /// Above and below what's in a thought's card.
 const THOUGHT_PAD: Pixels = px(6.);
-
-/// Copies all of `text`: quicker than selecting something long.
-fn copy_button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> impl IntoElement {
-    let text = text.into();
-    Button::new(id).xsmall().ghost().icon(gpui_kit::component::IconName::Copy).tooltip("Copy").on_click(move |_, _, cx| {
-        cx.stop_propagation(); // the row it's on opens and closes
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-    })
-}
 
 fn pre(id: impl Into<ElementId>, text: impl IntoElement, font: SharedString, bg: Hsla, fg: Hsla) -> Div {
     // the padding is outside the part that scrolls, so text never meets the corners
@@ -3810,6 +3843,91 @@ mod view {
         write(&pane, cx, "text", 5);
         frames(cx);
         assert!(left(cx) <= px(1.), "it didn't keep to the end");
+    }
+
+    #[test]
+    #[ignore]
+    fn an_answer_that_comes_all_at_once_starts_below_the_top() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-at-once");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        // how far the answer starts below the top of the view, frame by frame
+        let frames = |cx: &mut VisualTestContext| {
+            let mut seen = vec![];
+            loop {
+                cx.run_until_parked();
+                seen.push(pane.read_with(cx, |p, _| {
+                    let row = p.items.iter().rposition(|i| matches!(i, Item::Assistant { .. })).expect("an answer") + 1;
+                    let drawn = p.log.bounds_for_item(row).map(|b| f32::from(b.top() - p.log.viewport_bounds().top()));
+                    drawn.unwrap_or(if row < p.log.logical_scroll_top().item_ix { f32::MIN } else { f32::MAX })
+                }));
+                if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 || seen.len() > 200 {
+                    return seen;
+                }
+                cx.executor().advance_clock(std::time::Duration::from_millis(16));
+            }
+        };
+        let done = json!({"m": {"type": "result", "subtype": "success"}});
+        for lines in [40, 60, 200] {
+            // the work before it is long enough that the answer starts out of sight
+            pane.update(cx, |p, cx| {
+                p.live_text = None;
+                for _ in 0..8 {
+                    p.pretend_ran("ls", &"line\n".repeat(30), true, cx);
+                }
+            });
+            write(&pane, cx, "text", lines);
+            frames(cx);
+            // the end of a turn adds a row while the answer's held
+            pane.update(cx, |p, cx| {
+                p.apply("agent", done.clone());
+                cx.notify();
+            });
+            let seen = frames(cx);
+            assert!(seen.iter().all(|t| *t >= 0.), "{lines} lines: it went past the top: {seen:?}");
+            assert!(seen.last().is_some_and(|t| *t <= 9.), "{lines} lines: it isn't at the top: {seen:?}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn tab_takes_what_claude_suggests() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-suggest");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        let say = |cx: &mut VisualTestContext, name: &str, data: serde_json::Value| {
+            pane.update(cx, |p, cx| {
+                p.apply(name, data);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let suggest = json!({"m": {"type": "prompt_suggestion", "suggestion": "run the\ntests"}});
+        let shown = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.hint_for.1.clone().map(|s| s.to_string()));
+        let typed = |cx: &mut VisualTestContext| pane.read_with(cx, |p, cx| p.typed(cx));
+        pane.update_in(cx, |p, window, cx| p.focus(window, cx));
+        say(cx, "agent", json!({"m": {"type": "result", "subtype": "success"}}));
+        assert_eq!(shown(cx), None);
+        say(cx, "agent", suggest.clone());
+        assert_eq!(shown(cx).as_deref(), Some("run the tests"), "in the empty box, on one line");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(typed(cx), "run the tests");
+        // not over what you're writing
+        pane.update_in(cx, |p, window, cx| p.composer.update(cx, |c, cx| c.set_value("mine", window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(typed(cx).contains("mine") && !typed(cx).contains("tests"), "{:?}", typed(cx));
+        // gone once you've said something
+        say(cx, "agent.user", json!({"text": "hi", "n": 0}));
+        assert_eq!(shown(cx), None);
     }
 
     #[test]

@@ -312,3 +312,35 @@ fn only_the_caret_folds_a_section() {
         assert_eq!(folded(cx), now, "the caret didn't");
     }
 }
+
+#[test]
+fn folders_go_by_name_and_say_more_only_when_two_would_read_the_same() {
+    let named = |roots: &[&str]| {
+        let mounts: Vec<Recent> = roots.iter().map(|r| Recent { mode: Mode::Ssh, host: "web".into(), root: r.to_string(), at: 0 }).collect();
+        super::mount_names(&mounts)
+    };
+    assert_eq!(named(&["/srv/shop", "/srv/blog/"]), ["shop", "blog"]);
+    assert_eq!(named(&["/srv/a/html", "/srv/b/html", "/etc"]), ["a/html", "b/html", "etc"]);
+    assert_eq!(named(&["/a/x/html", "/b/x/html"]), ["a/x/html", "b/x/html"]);
+    assert_eq!(named(&["/", "~", "/html", "/a/html"]), ["/", "~", "html", "a/html"]);
+}
+
+#[test]
+#[ignore]
+fn a_long_list_of_folders_scrolls_and_keeps_its_rows_whole() {
+    let (view, cx) = open();
+    let list = |cx: &mut VisualTestContext, n: usize| {
+        view.update_in(cx, |v, window, cx| {
+            v.folder.update(cx, |f, cx| f.focus(window, cx));
+            v.suggesting = true;
+            v.suggestions = (0..n).map(|i| format!("folder{i}")).collect();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (first, second) = (cx.debug_bounds("dir-0").expect("a folder"), cx.debug_bounds("dir-1").expect("another"));
+        assert!(second.top() >= first.bottom(), "one over the other: {first:?} {second:?}");
+        first.size.height
+    };
+    let few = list(cx, 3);
+    assert_eq!(list(cx, 200), few, "squashed");
+}

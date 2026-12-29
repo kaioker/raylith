@@ -5,10 +5,9 @@
 //! next to state.json); click its name in the top bar to pick another.
 
 use crate::theme::{self, hex};
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::h_flex;
-use gpui_kit::{App, Global, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui_kit::{App, Global, ParentElement as _, Styled as _, div, px};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -110,19 +109,6 @@ pub fn color(server: &str, cx: &App) -> u32 {
 /// Repaints `cx`'s view when a server's color changes, in every window.
 pub fn watch<T: 'static>(cx: &mut gpui_kit::Context<T>) -> gpui_kit::Subscription {
     cx.observe_global::<Colors>(|_, cx| cx.notify())
-}
-
-/// A button filled with the server's color.
-pub fn button(id: &'static str, label: impl Into<SharedString>, color: u32, cx: &App) -> Button {
-    filled(id, color, cx).label(label)
-}
-
-/// A button filled with the server's color, for what's put in it.
-pub fn filled(id: &'static str, color: u32, cx: &App) -> Button {
-    let mut darker = hex(color);
-    darker.l *= 0.85;
-    let v = ButtonCustomVariant::new(cx).color(hex(color)).foreground(hex(crate::theme::WHITE)).hover(darker).active(darker);
-    Button::new(id).custom(v).bg(hex(color))
 }
 
 /// The menu under the server's name: its colors.

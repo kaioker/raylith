@@ -3,6 +3,7 @@
 //! project folder on the right. Connecting installs or reuses raylithd through
 //! raylith-connect, off the UI thread, showing its progress and any ssh prompt.
 
+use crate::buttons;
 use crate::motion;
 use crate::rpc::Rpc;
 use crate::seam;
@@ -10,7 +11,6 @@ use crate::store::{self, Mode, Recent, Store};
 use crate::theme::{self, Corners as _, alpha, hex};
 use crate::workspace::Carried;
 use crate::Prompts;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -629,7 +629,7 @@ impl ConnectView {
                 let host = host_row(&mode, &alias, &label, &detail, picked.is_host(&mode, &alias).then_some(&reveal), cx);
                 let host = if other { renamed_menu(host, alias.clone(), known.clone(), cx).into_any_element() } else { host.into_any_element() };
                 let folders = (!mounts.is_empty()).then(|| {
-                    let rows: Vec<_> = mounts.iter().map(|r| mount_row(r, fit.beside, picked.is_folder(r).then_some(&reveal), cx).into_any_element()).collect();
+                    let rows: Vec<_> = mounts.iter().zip(mount_names(&mounts)).map(|(r, name)| mount_row(r, name, fit.beside, picked.is_folder(r).then_some(&reveal), cx).into_any_element()).collect();
                     div().min_w_0().grid().grid_cols(fit.columns).children(rows)
                 });
                 let block = if fit.beside {
@@ -720,6 +720,8 @@ impl ConnectView {
             list = list.child(
                 div()
                     .id(("dir", i))
+                    .debug_selector(move || format!("dir-{i}"))
+                    .flex_none() // it scrolls: a long list doesn't squash its rows
                     .round()
                     .px_2()
                     .py_0p5()
@@ -765,12 +767,10 @@ impl ConnectView {
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("prompt-close").label("Close").small().on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+                        .child(buttons::other("prompt-close", cx).label("Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
                         .when(!touch, |d| {
                             d.child(
-                                Button::new("prompt-ok")
-                                    .primary()
-                                    .small()
+                                buttons::main("prompt-ok")
                                     .label(if confirm { "Yes" } else { "OK" })
                                     .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
                             )
@@ -845,14 +845,25 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, picked: Option<
 /// A host's default folder: its home.
 const HOME: &str = "~";
 
+/// What a host's folders are called in the list: by their own name, with the folder
+/// they're in where two would read the same.
+fn mount_names(mounts: &[Recent]) -> Vec<String> {
+    let parts: Vec<Vec<&str>> = mounts.iter().map(|r| r.root.split(['/', '\\']).filter(|s| !s.is_empty()).collect()).collect();
+    let tail = |i: usize, n: usize| &parts[i][parts[i].len().saturating_sub(n)..];
+    let name = |i: usize| {
+        let alone = |n: &usize| (0..parts.len()).all(|j| j == i || tail(j, *n) != tail(i, *n));
+        let n = (1..=parts[i].len()).find(alone).unwrap_or(1);
+        if parts[i].is_empty() { mounts[i].root.clone() } else { tail(i, n).join("/") }
+    };
+    (0..mounts.len()).map(name).collect()
+}
+
 /// A folder of a host's, quieter than the host: `beside` its name, or under it.
-fn mount_row(r: &Recent, beside: bool, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> impl IntoElement {
-    let name = r.root.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&r.root).to_string();
+fn mount_row(r: &Recent, name: String, beside: bool, picked: Option<&Reveal>, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let (open, menu_for, view) = (r.clone(), r.clone(), cx.entity().downgrade());
     let tip_root = if r.host.is_empty() { format!("this computer: {}", r.root) } else { format!("{}: {}", r.host, r.root) };
     let selector = format!("mount-{}-{}", r.host, r.root);
     let on = picked.is_some();
-    let quiet = hex(if on { theme::WHITE } else { theme::SIDEBAR });
     h_flex()
         .debug_selector(|| selector.clone())
         .id(SharedString::from(selector.clone()))
@@ -866,22 +877,8 @@ fn mount_row(r: &Recent, beside: bool, picked: Option<&Reveal>, cx: &mut Context
         .when(on, |d| d.bg(hex(theme::TEAL)).text_color(hex(theme::WHITE)))
         .when(!on, |d| d.child(motion::glow(theme::alpha(theme::TEAL, 0.20), theme::RADIUS)))
         .children(picked.map(Reveal::here))
-        // one line: the folder's name, then as much of where it is as there's room for. With room
-        // for only a scrap of that, it wraps to a line that doesn't show
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex_wrap()
-                .content_start()
-                .overflow_hidden()
-                .gap_x_2()
-                .line_height(ROW_H)
-                .text_sm()
-                .child(div().min_w_0().truncate().child(name))
-                .child(div().flex_1().min_w(px(48.)).truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(quiet).child(r.root.clone())),
-        )
+        // only its name: where it is shows when you point at it
+        .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             if ev.modifiers().secondary(cx) {
                 crate::open_window_at(Some(Start { mode: open.mode.clone(), host: open.host.clone(), root: open.root.clone() }), cx);
@@ -1025,7 +1022,7 @@ impl ConnectView {
     fn form(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder_open = self.suggesting && self.folder.focus_handle(cx).is_focused(window);
         let hint = |t: &'static str| div().text_xs().text_color(hex(theme::SIDEBAR)).mb_3().child(t);
-        let connect = Button::new("connect").debug_selector(|| "connect".into()).primary().w_full().label("Connect").loading(self.busy).disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)));
+        let connect = buttons::main("connect").with_size(gpui_kit::component::Size::Medium).debug_selector(|| "connect".into()).w_full().label("Connect").loading(self.busy).disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)));
         // the folder's suggestions get what the rest of the form leaves
         let list_h = (window.viewport_size().height - px(480.)).max(px(180.));
         let form = v_flex()
@@ -1060,7 +1057,7 @@ impl ConnectView {
             .child(hint("Type to browse folders on the host"))
             // Close sits on the prompt while one is up, beside Connect otherwise
             .child(h_flex().gap_2().child(div().flex_1().child(connect)).when(self.busy && self.prompt.is_none(), |d| {
-                d.child(Button::new("connect-close").label("Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+                d.child(buttons::other("connect-close", cx).with_size(gpui_kit::component::Size::Medium).label("Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
             }))
             .when(!self.status.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(self.status.clone())))
             .children(self.prompt_panel(cx))

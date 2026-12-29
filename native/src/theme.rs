@@ -159,12 +159,17 @@ pub fn terminal_text(id: impl Into<ElementId>, text: impl Into<SharedString>) ->
     copyable(id, text).selection_color(alpha(accent(), 0.45))
 }
 
-/// A dropdown's button, in the app's own colours rather than the toolkit's grey
-/// outline: a light chip that warms to teal under the mouse, with a caret.
-pub fn dropdown(b: gpui_kit::component::button::Button, cx: &App) -> gpui_kit::component::button::Button {
-    use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariants as _};
-    let look = ButtonCustomVariant::new(cx).color(alpha(WHITE, 0.7)).foreground(hex(INK)).hover(alpha(accent(), 0.15)).hover_foreground(hex(accent_strong())).active(alpha(accent(), 0.25)).shadow(false);
-    b.custom(look).dropdown_caret(true)
+/// How much of the accent a white button takes under the pointer, and pressed.
+pub const HOVERED: f32 = 0.12;
+pub const PRESSED: f32 = 0.22;
+
+/// White with `part` (0 to 1) of `v` in it: solid, so it's the same on any ground.
+pub fn tint(v: u32, part: f32) -> u32 {
+    let mix = |shift: u32| {
+        let c = ((v >> shift) & 0xff) as f32;
+        ((255. + (c - 255.) * part).round() as u32) << shift
+    };
+    mix(16) | mix(8) | mix(0)
 }
 
 /// A floating menu: its rows sit inside the curve.

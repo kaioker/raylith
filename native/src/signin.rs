@@ -3,9 +3,9 @@
 //! its page in your browser, shows the code to enter there or takes the one the
 //! page gives you, and says how it went.
 
+use crate::buttons;
 use crate::rpc::Rpc;
 use crate::theme::{self, Corners as _, alpha, hex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -310,7 +310,7 @@ impl Render for SignIn {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(theme::copyable("signin-shown", code)),
                         )
-                        .child(Button::new("signin-copy").small().label(if self.copied { "Copied" } else { "Copy" }).on_click(cx.listener(|this, _, _, cx| this.copy(cx)))),
+                        .child(buttons::other("signin-copy", cx).label(if self.copied { "Copied" } else { "Copy" }).on_click(cx.listener(|this, _, _, cx| this.copy(cx)))),
                 )
             })
             .when_some(input.filter(|_| turn), |d, input| {
@@ -319,10 +319,8 @@ impl Render for SignIn {
                         .gap_2()
                         .child(div().debug_selector(|| "signin-code".into()).flex_1().min_w_0().child(Input::new(&input).small().disabled(checking)))
                         .child(
-                            Button::new("signin-go")
+                            buttons::main("signin-go")
                                 .debug_selector(|| "signin-go".into())
-                                .primary()
-                                .small()
                                 .label("Sign in")
                                 .disabled(empty || checking)
                                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -335,10 +333,10 @@ impl Render for SignIn {
                     .flex_wrap()
                     .gap_2()
                     .when(failed, |d| {
-                        d.child(Button::new("signin-again").debug_selector(|| "signin-again".into()).primary().small().label("Try again").on_click(cx.listener(|this, _, _, cx| this.start(cx))))
+                        d.child(buttons::main("signin-again").debug_selector(|| "signin-again".into()).label("Try again").on_click(cx.listener(|this, _, _, cx| this.start(cx))))
                     })
-                    .when(turn && !self.page.url.is_empty(), |d| d.child(Button::new("signin-open").small().label("Open the page again").on_click(cx.listener(|this, _, _, cx| this.visit(cx)))))
-                    .child(Button::new("signin-cancel").debug_selector(|| "signin-cancel".into()).small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                    .when(turn && !self.page.url.is_empty(), |d| d.child(buttons::other("signin-open", cx).label("Open the page again").on_click(cx.listener(|this, _, _, cx| this.visit(cx)))))
+                    .child(buttons::other("signin-cancel", cx).debug_selector(|| "signin-cancel".into()).label("Cancel").on_click(cx.listener(|this, _, _, cx| {
                         this.stop();
                         cx.emit(SignInEvent::Cancelled);
                     }))),

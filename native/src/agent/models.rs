@@ -2,10 +2,9 @@
 //! the other agent's switches the conversation to it, history and all; the
 //! daemon tells the agent taking over what happened (switch.go).
 
+use crate::buttons;
 use super::{AgentEvent, AgentPane, CODEX, MODELS};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::Sizable as _;
 use gpui_kit::*;
 use serde_json::json;
 
@@ -43,9 +42,8 @@ impl AgentPane {
             .map_or_else(|| if model.is_empty() { "Default model".to_string() } else { model.clone() }, |(_, l)| l.clone());
         let view = cx.entity().downgrade();
         // just the model it's on: the menu says the rest
-        crate::theme::dropdown(Button::new("model-picker"), cx)
+        buttons::dropdown("model-picker", cx)
             .debug_selector(|| "model-picker".into())
-            .xsmall()
             .tooltip("Model")
             .label(label)
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {

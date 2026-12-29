@@ -4,6 +4,7 @@
 //! this computer uses for them: Raylith copies the file here first, into its
 //! cache, since the file may be on another host.
 
+use crate::buttons;
 use crate::rpc::Rpc;
 use crate::theme::{self, hex};
 use base64::Engine as _;
@@ -422,13 +423,13 @@ impl PreviewView {
             .child(div().flex_1())
             .when(picture, |d| {
                 let label = if self.actual { "Fit to tab" } else { "Actual size" };
-                d.child(Button::new("preview-size").debug_selector(|| "preview-size".into()).small().ghost().label(label).on_click(cx.listener(|this, _, _, cx| {
+                d.child(buttons::other("preview-size", cx).debug_selector(|| "preview-size".into()).label(label).on_click(cx.listener(|this, _, _, cx| {
                     this.actual = !this.actual;
                     cx.notify();
                 })))
             })
             // what isn't shown here has the button in the middle instead
-            .when(picture, |d| d.child(self.open_button("preview-open-top", cx).ghost()))
+            .when(picture, |d| d.child(self.open_button("preview-open-top", cx)))
     }
 
     fn open_button(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
@@ -440,9 +441,8 @@ impl PreviewView {
             (_, Kind::Video | Kind::Audio) => "Play in its app".into(),
             _ => "Open in its app".into(),
         };
-        Button::new(id)
-            .debug_selector(move || id.into())
-            .small()
+        let b = if id == "preview-open-top" { buttons::other(id, cx) } else { buttons::main(id) };
+        b.debug_selector(move || id.into())
             .icon(crate::icons::extra(gpui_kit::assets::IconName::ExternalLink))
             .label(label)
             .on_click(cx.listener(|this, _, _, cx| this.open_outside(cx)))

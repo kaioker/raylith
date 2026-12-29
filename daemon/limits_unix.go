@@ -2,10 +2,7 @@
 
 package main
 
-import (
-	"runtime"
-	"syscall"
-)
+import "syscall"
 
 // raiseFileLimit lifts the soft open-file limit toward the hard one (the
 // default soft limit on macOS is 256) and returns the limit in effect.
@@ -14,10 +11,7 @@ func raiseFileLimit() uint64 {
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
 		return 256
 	}
-	want := lim.Max
-	if runtime.GOOS == "darwin" && want > 24576 {
-		want = 24576 // macOS refuses more than kern.maxfilesperproc
-	}
+	want := min(lim.Max, processFiles())
 	if want > lim.Cur {
 		old := lim.Cur
 		lim.Cur = want
@@ -28,5 +22,5 @@ func raiseFileLimit() uint64 {
 			}
 		}
 	}
-	return lim.Cur
+	return min(lim.Cur, processFiles())
 }

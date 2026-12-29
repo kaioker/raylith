@@ -1,13 +1,13 @@
 //! A file's changes in a tab: HEAD against your working copy (following your
 //! edits in its tab as you type), or what one commit did (read-only).
 
+use crate::buttons;
 use crate::review::{counts, diff_files};
 use crate::seam;
 use crate::theme::{self, hex};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
 use gpui_kit::component::input::{EditorState, InputEvent};
-use gpui_kit::component::{Sizable as _, v_flex};
+use gpui_kit::component::{v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -92,7 +92,7 @@ impl Render for DiffView {
                     .child(div().text_xs().text_color(hex(theme::ADDED)).child(format!("+{add}")))
                     .child(div().text_xs().text_color(hex(theme::DANGER)).child(format!("−{del}")))
                     .child(div().flex_1())
-                    .when(working, |d| d.child(Button::new("diff-edit").small().label("Edit file").on_click(cx.listener(move |_, _, _, cx| cx.emit(DiffEvent::Edit(path.clone())))))),
+                    .when(working, |d| d.child(buttons::other("diff-edit", cx).label("Edit file").on_click(cx.listener(move |_, _, _, cx| cx.emit(DiffEvent::Edit(path.clone())))))),
             )
             .child(div().flex_1().min_h_0().bg(hex(theme::editor::BG)).child(Diff::new(&self.diff).border_0().line_number(true).syntax_highlight(true).size_full()))
     }

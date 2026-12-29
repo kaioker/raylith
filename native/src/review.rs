@@ -1,12 +1,12 @@
 //! Reviewing an edit Claude asks to make, as the VS Code extension does: the
 //! change as a diff, and Claude's version open to change before you accept it.
 
+use crate::buttons;
 use crate::seam;
 use crate::theme::{self, Corners as _, hex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, TabSize};
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
@@ -125,15 +125,19 @@ impl Render for ReviewView {
         let tab = |id: &'static str, label: &'static str, on: bool| {
             div()
                 .id(id)
+                .h_6()
+                .flex()
+                .items_center()
                 .px_2()
-                .py_0p5()
                 .round()
-                .text_xs()
+                .text_sm()
                 .cursor_pointer()
                 .border_1()
-                .border_color(if on { hex(theme::accent()) } else { hex(theme::PAGE) })
-                .bg(if on { hex(theme::accent()) } else { hex(theme::WHITE) })
-                .text_color(if on { hex(theme::WHITE) } else { hex(theme::CHROME) })
+                .border_color(hex(theme::accent()))
+                // which one shows is tinted: only Accept is filled
+                .bg(hex(if on { theme::tint(theme::accent(), theme::PRESSED) } else { theme::WHITE }))
+                .text_color(hex(theme::accent_strong()))
+                .when(!on, |d| d.hover(|s| s.bg(hex(theme::tint(theme::accent(), theme::HOVERED)))))
                 .child(label)
         };
         v_flex()
@@ -159,11 +163,11 @@ impl Render for ReviewView {
                                 cx.notify();
                             }))),
                     )
-                    .child(Button::new("rv-accept").primary().small().label(if mine { "Accept with my changes" } else { "Accept" }).on_click(cx.listener(|this, _, _, cx| {
+                    .child(buttons::main("rv-accept").label(if mine { "Accept with my changes" } else { "Accept" }).on_click(cx.listener(|this, _, _, cx| {
                         let content = this.content(cx);
                         cx.emit(ReviewEvent::Accept(content));
                     })))
-                    .child(Button::new("rv-reject").small().label("Reject").on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Reject)))),
+                    .child(buttons::other("rv-reject", cx).label("Reject").on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Reject)))),
             )
             .child(div().flex_1().min_h_0().bg(hex(theme::editor::BG)).map(|d| {
                 if self.editing {

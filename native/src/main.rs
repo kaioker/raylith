@@ -4,6 +4,7 @@
 //! (file tree, editor, terminal, Claude) talking to raylithd over its WebSocket.
 
 mod agent;
+mod buttons;
 mod connect;
 #[cfg(test)]
 mod design_tests;

@@ -92,6 +92,19 @@ Colours that aren't Raylith's to choose have tables of their own: file types in 
 
 Something that fills a card takes `theme::inner_radius(outline)`, so the two curves run side by side.
 
+## Buttons
+
+`buttons.rs` makes every button with words on it. All are 24 px high (`small()`), but for Connect and Close on the hosts screen, which are as high as the fields above them.
+
+| Use | For | Look |
+|---|---|---|
+| `main()` | what you most likely want: Allow, Commit, Send, Stop. One in a group, at most | filled in the accent, white words |
+| `other()` | everything else, Cancel included: words alone don't look like a button | white, outline and words in the accent |
+| `dropdown()` | a list to choose from | `other()` with a caret |
+| `copy()` | copying what's beside it | an icon |
+
+The accent is the server's colour in its windows and teal in Raylith's own (hosts, settings); the buttons take it by themselves. Icons on the dark bars are `bar_button()`.
+
 ## Type
 
 `text_xs`, `text_sm` (most of the interface), `text_base`, `text_lg` and `text_xl`. Code, diffs and the terminal are the mono font at `CODE_SIZE`. `BADGE_SIZE` is for history badges and nothing longer.

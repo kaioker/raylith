@@ -392,6 +392,9 @@ func (s *Session) startLocked() error {
 		"--permission-prompt-tool", "stdio",
 		"--permission-mode", s.mode,
 	}
+	if a.suggests(bin) {
+		args = append(args, "--prompt-suggestions", "true") // what you might say next, after each turn
+	}
 	if s.model != "" {
 		args = append(args, "--model", s.model)
 	}

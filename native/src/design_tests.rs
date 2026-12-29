@@ -15,7 +15,7 @@ const EXCEPTION: &str = "// design: ";
 const PALETTES: [(&str, &str); 3] = [("theme.rs", "where colours get their names"), ("icons.rs", "file types' colours"), ("servers.rs", "the colours a server can have")];
 
 /// What not to write, the files that may, and what to write instead.
-const RULES: [(&str, &[&str], &str); 10] = [
+const RULES: [(&str, &[&str], &str); 11] = [
     (".shadow_", &["theme.rs"], "floating things use Corners::lift()"),
     (".rounded(px(", &["theme.rs"], "use round_sm(), round(), round_lg() or theme::inner_radius()"),
     ("_radii(px(", &["theme.rs"], "use theme::RADIUS and its sizes"),
@@ -25,6 +25,7 @@ const RULES: [(&str, &[&str], &str); 10] = [
     (".border_r_1(", &["seam.rs"], "areas have no lines between them (seam::shade)"),
     ("linear_gradient(", &["seam.rs"], "shades come from seam.rs"),
     (".with_animation(", &["motion.rs"], "movement comes from motion.rs"),
+    ("Button::new(", &["buttons.rs"], "use buttons::main, or buttons::other for all but what you most likely want (dropdown and copy are there too)"),
     ("hsla(", &["theme.rs"], "use a colour from theme.rs, with theme::alpha to see through it"),
 ];
 
@@ -90,7 +91,7 @@ fn the_code_follows_the_design_rules() {
 
 #[test]
 fn the_rules_catch_what_they_are_for() {
-    for bad in [".bg(hex(0xff00ff))", ".rounded(px(5.))", "d.shadow_lg()", "d.border_b_1()", ".text_size(px(13.))", "hsla(0., 0., 0., 1.)"] {
+    for bad in [".bg(hex(0xff00ff))", ".rounded(px(5.))", "d.shadow_lg()", "d.border_b_1()", ".text_size(px(13.))", "hsla(0., 0., 0., 1.)", "Button::new(id).ghost()"] {
         assert_eq!(broken("files.rs", bad).len(), 1, "{bad}");
         assert!(broken("files.rs", &format!("{bad} // design: a good reason")).is_empty(), "{bad}, with a reason");
         assert_eq!(broken("files.rs", &format!("{bad} // design: ")).len(), 1, "{bad}, without one");
@@ -184,6 +185,9 @@ fn text_can_be_read() {
             ("text in it on a card", strong(color), CARD, TEXT),
             ("text in it on a warning", strong(color), WARNING_SOFT, TEXT),
             ("a tool's name", deep(color), TOOL, TEXT),
+            ("a white button", strong(color), WHITE, TEXT),
+            ("a white button under the pointer", strong(color), tint(color, HOVERED), TEXT),
+            ("a white button, pressed", strong(color), tint(color, PRESSED), QUIET),
         ] {
             let c = contrast(text, ground);
             assert!(c >= least, "the server colour {name}, {what}: {c:.2}, needs {least}");

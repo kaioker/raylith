@@ -10,10 +10,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -94,6 +97,7 @@ func (a *Agents) claudeStatus() claudeStatus {
 	}
 	st.Installed, st.Path = true, bin
 	pruneClaudeSoon(bin)
+	go a.suggests(bin) // known by the time a conversation starts
 	st.LoginCmd = shellQuote(bin) + " auth login --claudeai"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -110,6 +114,35 @@ func (a *Agents) claudeStatus() claudeStatus {
 		st.LoggedIn, st.AuthMethod, st.Subscription = auth.LoggedIn, auth.AuthMethod, auth.SubscriptionType
 	}
 	return st
+}
+
+var suggestMu sync.Mutex
+var suggestsBy = map[string]bool{} // by the CLI's real path and age
+
+// suggests says whether this Claude Code can suggest your next message. One that
+// can't would refuse to start with the option, so its help is asked, once.
+func (a *Agents) suggests(bin string) bool {
+	key := bin
+	if real, err := filepath.EvalSymlinks(bin); err == nil {
+		key = real
+	}
+	if st, err := os.Stat(key); err == nil {
+		key += st.ModTime().String()
+	}
+	suggestMu.Lock()
+	defer suggestMu.Unlock()
+	yes, known := suggestsBy[key]
+	if !known {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		out, err := a.claudeCmd(ctx, bin, "--help").Output()
+		if err != nil {
+			return false // asked again next time
+		}
+		yes = bytes.Contains(out, []byte("--prompt-suggestions"))
+		suggestsBy[key] = yes
+	}
+	return yes
 }
 
 func (a *Agents) claudeCmd(ctx context.Context, bin string, args ...string) *exec.Cmd {

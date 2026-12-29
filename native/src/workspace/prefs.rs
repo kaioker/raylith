@@ -3,6 +3,7 @@
 //! project's git (GitHub, GitLab or a server of its own). Each is a tab standing up from the sheet. Opens over the
 //! window from the gear in the top bar, or ⌘, (Ctrl+,).
 
+use crate::buttons;
 use super::*;
 use crate::agent::{AGENTS, MODELS, MODES};
 use crate::servers::COLORS;
@@ -176,7 +177,7 @@ impl Workspace {
     fn row(r: Row, cx: &App) -> impl IntoElement {
         let Row { id, name, hint, choices, now, swatches, apply } = r;
         let label = label_of(&choices, &now);
-        let menu = theme::dropdown(Button::new(id), cx).debug_selector(move || id.into()).small().label(label).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+        let menu = buttons::dropdown(id, cx).debug_selector(move || id.into()).label(label).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
             for (value, l) in &choices {
                 let (apply, v) = (apply.clone(), value.clone());
                 let swatch = swatches.then(|| COLORS.iter().find(|(n, _)| Some(n.to_string()) == *value).map(|(_, c)| *c)).flatten();

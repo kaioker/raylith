@@ -30,8 +30,11 @@ fn way(log: &ListState, answer: Option<usize>) -> Pixels {
     if is_above(log, row) {
         return px(0.);
     }
-    // a row that's only just come has no bounds yet
-    log.bounds_for_item(row).map_or(left, |b| left.min((b.top() - log.viewport_bounds().top() - ABOVE).max(px(0.))))
+    // a row that's only just come, or is far below, hasn't been measured: it's no higher
+    // than the end of the last one that has, and going there gets more of them measured
+    let first = log.logical_scroll_top().item_ix;
+    let top = log.bounds_for_item(row).map(|b| b.top()).or_else(|| (first..row).rev().find_map(|i| log.bounds_for_item(i)).map(|b| b.bottom()));
+    top.map_or(left, |top| left.min((top - log.viewport_bounds().top() - ABOVE).max(px(0.))))
 }
 
 /// Row `row` starts above the view.
@@ -90,16 +93,16 @@ impl AgentPane {
             .id("jump-to-end")
             .debug_selector(|| "jump-to-end".into())
             .occlude()
-            .gap_1p5()
-            .px_3()
-            .py_1()
+            .h_6()
+            .gap_1()
+            .px_2()
             .lift()
-            .rounded_full()
+            .round() // the main button's shape, floating
             .bg(hex(color))
             .text_color(hex(theme::WHITE))
             .text_sm()
             .cursor_pointer()
-            .child(motion::glow(alpha(theme::BLACK, 0.15), px(14.)))
+            .child(motion::glow(alpha(theme::BLACK, 0.15), theme::RADIUS))
             .child(Icon::new(IconName::ArrowDown).size(px(14.)))
             .child("Jump to current")
             .on_click(cx.listener(|this, _, _, cx| this.jump_to_end(cx)));

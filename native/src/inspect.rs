@@ -2,11 +2,11 @@
 //! (fs.stat): size, lines, type, dates, permissions, link target and git state.
 //! Shown in a dialog from the explorer's right-click menu.
 
+use crate::buttons;
 use crate::icons;
 use crate::rpc::Rpc;
 use crate::theme::{self, hex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::Deserialize;
@@ -273,22 +273,22 @@ impl InspectView {
             .pt_2()
             .gap_2()
             .when(!s.dir, |d| {
-                d.child(Button::new("inspect-open").primary().small().label("Open").on_click(cx.listener(move |_, _, window, cx| {
+                d.child(buttons::main("inspect-open").label("Open").on_click(cx.listener(move |_, _, window, cx| {
                     window.close_dialog(cx);
                     cx.emit(InspectEvent::Open(open_path.clone()));
                 })))
             })
-            .child(Button::new("inspect-mention").small().label("Add to Claude").on_click(cx.listener(move |_, _, window, cx| {
+            .child(buttons::other("inspect-mention", cx).label("Add to Claude").on_click(cx.listener(move |_, _, window, cx| {
                 window.close_dialog(cx);
                 cx.emit(InspectEvent::Mention(vec![mention.clone()]));
             })))
-            .child(Button::new("inspect-copy").small().label(if self.copied { "Copied" } else { "Copy Path" }).on_click(cx.listener(move |this, _, _, cx| {
+            .child(buttons::other("inspect-copy", cx).label(if self.copied { "Copied" } else { "Copy Path" }).on_click(cx.listener(move |this, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(abs.clone()));
                 this.copied = true;
                 cx.notify();
             })))
             .child(div().flex_1())
-            .child(Button::new("inspect-close").small().label("Close").on_click(|_, window, cx| window.close_dialog(cx)))
+            .child(buttons::other("inspect-close", cx).label("Close").on_click(|_, window, cx| window.close_dialog(cx)))
     }
 }
 

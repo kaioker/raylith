@@ -2,6 +2,7 @@
 //! with Attach, or dropped on the conversation) and pieces of the terminal, each a
 //! chip over the message box until it's sent.
 
+use crate::buttons;
 use super::*;
 
 /// An image going along with the next message.
@@ -147,10 +148,8 @@ impl AgentPane {
     }
 
     pub(super) fn attach_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        Button::new("attach")
+        buttons::other("attach", cx)
             .debug_selector(|| "attach".into())
-            .xsmall()
-            .ghost()
             .icon(crate::icons::extra(gpui_kit::assets::IconName::Paperclip))
             .label("Attach")
             .tooltip("Attach files from this computer")

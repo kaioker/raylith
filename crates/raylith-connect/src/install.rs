@@ -3,9 +3,13 @@
 //!
 //! The app bundles gzipped builds for each OS/arch (Resources/remote in the app, made by
 //! `cargo xtask daemon`). On connect we ask the host for its real path, `uname -sm`
-//! and the version already in .raylith, and upload only when it differs. The
-//! folder gets a `*` .gitignore so it never shows as a change in the user's repo,
-//! and raylithd itself hides .raylith from the file tree.
+//! and the SHA-256 of the raylithd already in .raylith, and upload ours unless it's
+//! the same program. It's checked once more in the command that starts it, so what
+//! runs as you is what this app shipped. (.raylith/version is still written, for
+//! people to read; nothing decides by it.)
+//!
+//! The folder is private to your account, and gets a `*` .gitignore so it never
+//! shows as a change in the user's repo; raylithd itself hides it from the file tree.
 
 use std::hash::Hasher;
 use crate::wait;
@@ -16,7 +20,7 @@ use std::time::Duration;
 pub struct Installed {
     pub root: String,    // the project folder as an absolute path on the host
     pub daemon: String,  // <root>/.raylith/raylithd
-    pub version: String, // build id of that file, also written to .raylith/version
+    pub sha: String,     // that file's SHA-256, also the running daemon's -tag
 }
 
 /// <root>/.raylith/daemon.json, written by a running raylithd (-state).
@@ -151,6 +155,36 @@ fn remote_asset(uname: &str) -> Option<&'static str> {
     })
 }
 
+/// SHA-256 of the program inside a bundled build, as `sha256sum` prints it.
+fn sha_of(gz: &[u8]) -> std::io::Result<String> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    std::io::copy(&mut flate2::read::GzDecoder::new(gz), &mut Hashing(&mut h))?;
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+struct Hashing<'a>(&'a mut sha2::Sha256);
+
+impl std::io::Write for Hashing<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        sha2::Digest::update(self.0, b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Defines `sha <file>` in a remote script: the file's SHA-256, nothing when it
+/// isn't there, or "none" on a host with no tool for it. (Linux has sha256sum,
+/// macOS shasum, FreeBSD sha256.)
+const SHA_FN: &str = "sha() { [ -f \"$1\" ] || return 0; \
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum \"$1\"; \
+    elif command -v shasum >/dev/null 2>&1; then shasum -a 256 \"$1\"; \
+    elif command -v sha256 >/dev/null 2>&1; then sha256 -q \"$1\"; \
+    elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -r \"$1\"; \
+    else echo none; fi 2>/dev/null | cut -d' ' -f1; }";
+
 /// Stable id of a bundled build, written to .raylith/version on the host.
 fn version_of(bytes: &[u8]) -> String {
     #[allow(deprecated)] // SipHasher's fixed keys are exactly what we want: same bytes, same id
@@ -168,7 +202,7 @@ pub fn ensure(remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &s
     let probe = run(
         host,
         &format!(
-            "cd {} 2>/dev/null || {{ echo @@nodir; exit 0; }}; echo @@raylith; pwd; uname -sm; cat .raylith/version 2>/dev/null; echo",
+            "{SHA_FN}; cd {} 2>/dev/null || {{ echo @@nodir; exit 0; }}; echo @@raylith; pwd; uname -sm; sha .raylith/raylithd; echo",
             crate::remote_quote(root)
         ),
         None,
@@ -189,25 +223,29 @@ pub fn ensure(remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &s
 
     let file = remote_dir.join(format!("raylithd-{asset}.gz"));
     let bytes = std::fs::read(&file).map_err(|e| format!("this build of Raylith is missing {} ({e}); run `cargo xtask daemon`", file.display()))?;
+    let sha = sha_of(&bytes).map_err(|e| format!("{} is damaged ({e}); reinstall Raylith", file.display()))?;
     let version = version_of(&bytes);
     let q = crate::remote_quote(&abs);
 
-    if installed != version {
+    // a host that can't say what it has ("none") gets ours again
+    if installed != sha {
         progress(format!("Installing raylithd in {abs}/.raylith on {host} ({} KB)…", bytes.len() / 1024));
         // Unpack to a temp name and rename, so a running daemon keeps its file
-        // and an interrupted upload never leaves a broken binary behind.
+        // and an interrupted upload never leaves a broken binary behind. The folder
+        // is closed to other accounts first: nobody gets to change what's checked.
         run(
             host,
             &format!(
-                "cd {q} && mkdir -p .raylith && printf '*\\n' > .raylith/.gitignore \
-                 && gzip -dc > .raylith/raylithd.new && chmod 755 .raylith/raylithd.new \
+                "{SHA_FN}; cd {q} && mkdir -p .raylith && chmod 700 .raylith && printf '*\\n' > .raylith/.gitignore \
+                 && rm -f .raylith/raylithd.new && gzip -dc > .raylith/raylithd.new && chmod 755 .raylith/raylithd.new \
+                 && case \"$(sha .raylith/raylithd.new)\" in {sha}|none) ;; *) echo 'the upload arrived damaged' >&2; false;; esac \
                  && mv -f .raylith/raylithd.new .raylith/raylithd && echo {version} > .raylith/version"
             ),
             Some(bytes),
         )
         .map_err(|e| format!("could not install raylithd in {abs}/.raylith on {host}: {e}"))?;
     }
-    Ok(Installed { daemon: format!("{abs}/.raylith/raylithd"), root: abs, version })
+    Ok(Installed { daemon: format!("{abs}/.raylith/raylithd"), root: abs, sha })
 }
 
 /// Connects to the raylithd already running for this project, or starts one.
@@ -218,12 +256,14 @@ pub fn ensure(remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &s
 /// idle; one that is mid-turn is kept until a later connect.
 pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> Result<Running, String> {
     let dir = crate::remote_quote(&format!("{}/.raylith", i.root));
-    // Running = the pid in daemon.json is alive and really is a raylithd.
+    // Running = the pid in daemon.json is alive and really is a raylithd, and
+    // both are ours: another account's would be handed everything you type.
     let probe = run(
         host,
         &format!(
-            "cd {dir} 2>/dev/null && [ -f daemon.json ] && pid=$(sed -n 's/.*\"pid\":\\([0-9]*\\).*/\\1/p' daemon.json) \
+            "cd {dir} 2>/dev/null && [ -f daemon.json ] && [ -O daemon.json ] && pid=$(sed -n 's/.*\"pid\":\\([0-9]*\\).*/\\1/p' daemon.json) \
              && [ -n \"$pid\" ] && kill -0 \"$pid\" 2>/dev/null && ps -p \"$pid\" -o args= 2>/dev/null | grep -q raylithd \
+             && [ \"$(ps -p \"$pid\" -o uid= | tr -d ' ')\" = \"$(id -u)\" ] \
              && {{ echo @@running; cat daemon.json; }} || echo @@none"
         ),
         None,
@@ -235,7 +275,7 @@ pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> R
         .and_then(|l| serde_json::from_str::<DaemonState>(l).ok());
 
     if let Some(st) = state {
-        if st.tag == i.version || st.busy {
+        if st.tag == i.sha || st.busy {
             progress(if st.busy {
                 format!("Reattaching on {host}: something is still running there…")
             } else {
@@ -252,10 +292,12 @@ pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> R
     let out = run(
         host,
         &format!(
-            "{daemon} -root {root} -listen 127.0.0.1:0 -state {state} -tag {tag} -idle-exit 24h -detach",
+            "{SHA_FN}; case \"$(sha {daemon})\" in {sha}|none) ;; *) echo 'the raylithd there is not the one Raylith installed: connect again to replace it' >&2; exit 1;; esac; \
+             {daemon} -root {root} -listen 127.0.0.1:0 -state {state} -tag {tag} -idle-exit 24h -detach",
             daemon = crate::remote_quote(&i.daemon),
             state = crate::remote_quote(&format!("{}/.raylith/daemon.json", i.root)),
-            tag = i.version,
+            tag = i.sha,
+            sha = i.sha,
         ),
         None,
     )

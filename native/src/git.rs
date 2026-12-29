@@ -3,10 +3,11 @@
 //! from HEAD (click for a diff, ↺ to put one back), and every branch's commits
 //! as a graph (click one for its files).
 
+use crate::buttons;
 use crate::motion;
 use crate::rpc::Rpc;
 use crate::theme::{self, Corners as _, alpha, hex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use crate::signin::{SignIn, SignInEvent, Site};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -893,14 +894,15 @@ impl GitPanel {
             let url = s.url.clone();
             let link = |id: &'static str, label: String, path: &'static str| {
                 let to = format!("{url}{path}");
-                Button::new(id).small().label(label).on_click(move |_, _, cx| cx.open_url(&to))
+                let b = if path.is_empty() { buttons::main(id) } else { buttons::other(id, cx) };
+                b.label(label).on_click(move |_, _, cx| cx.open_url(&to))
             };
             let links = if gitlab {
                 [("git-page-2", "Merge requests ↗", "/-/merge_requests"), ("git-page-3", "Issues ↗", "/-/issues"), ("git-page-4", "Pipelines ↗", "/-/pipelines")]
             } else {
                 [("git-page-2", "Pull requests ↗", "/pulls"), ("git-page-3", "Issues ↗", "/issues"), ("git-page-4", "Actions ↗", "/actions")]
             };
-            let mut buttons = h_flex().flex_wrap().gap_2().pt_2().child(link("git-page-open", format!("Open on {site} ↗"), "").primary());
+            let mut buttons = h_flex().flex_wrap().gap_2().pt_2().child(link("git-page-open", format!("Open on {site} ↗"), ""));
             for (id, label, path) in links {
                 buttons = buttons.child(link(id, label.into(), path));
             }
@@ -922,7 +924,8 @@ impl GitPanel {
         let what = if s.repo { "A git repository with nowhere to push to yet." } else { "Not a git repository yet: publishing or adding a remote makes it one." };
         let (github, gitlab) = (self.account(s, Target::GitHub, cx), self.account(s, Target::GitLab, cx));
         let start = |id: &'static str, label: &'static str, t: Target| {
-            Button::new(id).small().label(label).on_click(cx.listener(move |this, _, window, cx| {
+            let b = if t == Target::GitHub { buttons::main(id) } else { buttons::other(id, cx) };
+            b.label(label).on_click(cx.listener(move |this, _, window, cx| {
                 this.start_publish(t, window, cx);
                 cx.emit(GitEvent::ShowPublish);
             }))
@@ -935,7 +938,7 @@ impl GitPanel {
                     .flex_wrap()
                     .gap_2()
                     .pt_2()
-                    .child(start("git-page-github", "Publish to GitHub…", Target::GitHub).primary())
+                    .child(start("git-page-github", "Publish to GitHub…", Target::GitHub))
                     .child(start("git-page-gitlab", "Publish to GitLab…", Target::GitLab))
                     .child(start("git-page-remote", "Add a remote…", Target::Remote)),
             )
@@ -951,9 +954,9 @@ impl GitPanel {
             let cmd = cli.install_cmd.clone();
             if cmd.is_empty() {
                 let page = t.install_page();
-                return Button::new(id("how")).small().label(format!("How to install {} ↗", t.tool())).on_click(move |_, _, cx| cx.open_url(page)).into_any_element();
+                return buttons::other(id("how"), cx).label(format!("How to install {} ↗", t.tool())).on_click(move |_, _, cx| cx.open_url(page)).into_any_element();
             }
-            return Button::new(id("install")).small().label(format!("Install {} CLI", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), t.installed(), cx))).into_any_element();
+            return buttons::other(id("install"), cx).label(format!("Install {} CLI", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(cmd.clone(), t.installed(), cx))).into_any_element();
         }
         if !cli.logged_in {
             return self.login_button(id("login"), t, true, cx).into_any_element();
@@ -964,7 +967,7 @@ impl GitPanel {
     }
 
     fn gh_cancel(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("gh-cancel").small().ghost().text_color(hex(INK)).label("Cancel").on_click(cx.listener(|this, _, _, cx| {
+        buttons::other("gh-cancel", cx).label("Cancel").on_click(cx.listener(|this, _, _, cx| {
             this.gh_open = false;
             this.gh_watch = None;
             cx.notify();
@@ -983,8 +986,8 @@ impl GitPanel {
             "Somewhere to keep this folder: Raylith makes it a git repository with a first commit, then a new GitHub repository or GitLab project, and pushes it. Or add a git server of your own."
         };
         let start = |id: &'static str, label: &'static str, t: Target, primary: bool| {
-            let b = Button::new(id).small().label(label).on_click(cx.listener(move |this, _, window, cx| this.start_publish(t, window, cx)));
-            if primary { b.primary() } else { b }
+            let b = if primary { buttons::main(id) } else { buttons::other(id, cx) };
+            b.label(label).on_click(cx.listener(move |this, _, window, cx| this.start_publish(t, window, cx)))
         };
         gh_card()
             .debug_selector(|| "git-offer".into())
@@ -1007,10 +1010,10 @@ impl GitPanel {
         let cmd = s.cli(t).install_cmd.clone();
         let action = if cmd.is_empty() {
             let page = t.install_page();
-            Button::new("gh-how").primary().small().label(format!("How to install {} ↗", t.tool())).on_click(move |_, _, cx| cx.open_url(page))
+            buttons::main("gh-how").label(format!("How to install {} ↗", t.tool())).on_click(move |_, _, cx| cx.open_url(page))
         } else {
             let c = cmd.clone();
-            Button::new("gh-install").primary().small().label(format!("Install {} CLI", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(c.clone(), t.installed(), cx)))
+            buttons::main("gh-install").label(format!("Install {} CLI", t.site())).on_click(cx.listener(move |this, _, _, cx| this.in_terminal(c.clone(), t.installed(), cx)))
         };
         gh_card()
             .child(card_title(forge_icon(t), format!("Needs the {} CLI", t.site())))
@@ -1027,14 +1030,16 @@ impl GitPanel {
         gh_card()
             .child(card_title(forge_icon(t), format!("Sign in to {}", t.site())))
             .child(gh_note(format!("Once on this host. It opens {}'s page in your browser, and git pushes with the same sign-in.", t.site())))
-            .child(h_flex().gap(px(6.)).child(self.login_button("gh-login".into(), t, false, cx).primary()).child(self.gh_cancel(cx)))
+            .child(h_flex().gap(px(6.)).child(self.login_button("gh-login".into(), t, false, cx)).child(self.gh_cancel(cx)))
             .children(self.gh_err())
             .into_any_element()
     }
 
     fn login_button(&self, id: SharedString, t: Target, in_settings: bool, cx: &mut Context<Self>) -> Button {
         let selector = id.to_string();
-        Button::new(id).debug_selector(move || selector).small().label(format!("Sign in to {}", t.site())).on_click(cx.listener(move |this, _, _, cx| this.sign_in(t, in_settings, cx)))
+        // in settings it's beside others; in Changes it's what the card is for
+        let b = if in_settings { buttons::other(id, cx) } else { buttons::main(id) };
+        b.debug_selector(move || selector).label(format!("Sign in to {}", t.site())).on_click(cx.listener(move |this, _, _, cx| this.sign_in(t, in_settings, cx)))
     }
 
     /// Signs in to `t`: a card in Changes, or on settings' Git page, takes you through it.
@@ -1076,7 +1081,7 @@ impl GitPanel {
         let who = if cli.user.is_empty() { at } else { format!(" (on {}{at})", cli.user) };
         let can = !self.gh_busy && (s.has_commits || self.preview.is_some());
         let what = if t == Target::GitLab { "Create project" } else { "Create repository" };
-        let create = Button::new("gh-create").primary().small().disabled(!can).label(if self.gh_busy { "Publishing…" } else { what }).on_click(cx.listener(|this, _, _, cx| this.publish(cx)));
+        let create = buttons::main("gh-create").disabled(!can).label(if self.gh_busy { "Publishing…" } else { what }).on_click(cx.listener(|this, _, _, cx| this.publish(cx)));
         let radio = |id: &'static str, private: bool, label: &'static str| {
             Radio::new(id).checked(self.private == private).label(label).on_click(cx.listener(move |this, _, _, cx| {
                 this.private = private;
@@ -1098,7 +1103,7 @@ impl GitPanel {
     fn remote_form(&self, cx: &mut Context<Self>) -> AnyElement {
         let url = self.remote_url.read(cx).value().trim().to_string();
         let local = local_path(&url);
-        let add = Button::new("remote-add").primary().small().disabled(self.gh_busy || url.is_empty()).label(if self.gh_busy { "Adding…" } else { "Add remote" }).on_click(cx.listener(|this, _, _, cx| this.add_remote(cx)));
+        let add = buttons::main("remote-add").disabled(self.gh_busy || url.is_empty()).label(if self.gh_busy { "Adding…" } else { "Add remote" }).on_click(cx.listener(|this, _, _, cx| this.add_remote(cx)));
         let make = Checkbox::new("remote-create").checked(self.remote_create).label("Make an empty repository there if there isn't one").on_click(cx.listener(|this, on: &bool, _, cx| {
             this.remote_create = *on;
             cx.notify();
@@ -1291,11 +1296,11 @@ impl GitPanel {
                 (false, false) => "Commit",
             };
             let go = |id: &'static str, push: bool, primary: bool| {
-                let b = Button::new(id).small().disabled(!can).label(label(push)).on_click(cx.listener(move |this, _, window, cx| this.commit(push, window, cx)));
-                if primary { b.primary() } else { b }
+                let b = if primary { buttons::main(id) } else { buttons::other(id, cx) };
+                b.disabled(!can).label(label(push)).on_click(cx.listener(move |this, _, window, cx| this.commit(push, window, cx)))
             };
             let buttons = if s.remote { h_flex().gap(px(6.)).child(go("commit-push", true, true)).child(go("commit-only", false, false)) } else { h_flex().gap(px(6.)).child(go("commit-only", false, true)) };
-            let cancel = Button::new("commit-cancel").small().ghost().text_color(hex(INK)).label("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_commit(cx)));
+            let cancel = buttons::other("commit-cancel", cx).label("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_commit(cx)));
             let which = if k == n { format!("All {n} changed file{} below.", if n == 1 { "" } else { "s" }) } else { format!("{k} of {n} files below: untick any to leave it out.") };
             let error = (!f.error.is_empty()).then(|| div().text_xs().text_color(hex(theme::DANGER_SOFT)).child(theme::copyable("commit-error", f.error.clone())));
             return Some(
@@ -1316,10 +1321,10 @@ impl GitPanel {
             );
         }
         let button = if !s.changes.is_empty() {
-            Some(Button::new("commit").primary().small().w_full().label("Commit").on_click(cx.listener(|this, _, window, cx| this.start_commit(window, cx))))
+            Some(buttons::main("commit").w_full().label("Commit").on_click(cx.listener(|this, _, window, cx| this.start_commit(window, cx))))
         } else if s.ahead > 0 {
             let label = format!("Push {} commit{}", s.ahead, if s.ahead == 1 { "" } else { "s" });
-            Some(Button::new("push").primary().small().w_full().label(label).on_click(cx.listener(|this, _, _, cx| this.push(cx))))
+            Some(buttons::main("push").w_full().label(label).on_click(cx.listener(|this, _, _, cx| this.push(cx))))
         } else {
             None
         };
@@ -1420,7 +1425,7 @@ impl GitPanel {
             );
         }
         if log.commits.len() >= self.limit {
-            list = list.child(div().mx_2().my(px(6.)).child(Button::new("hist-more").small().ghost().label("Show older commits").on_click(cx.listener(|this, _, _, cx| {
+            list = list.child(div().mx_2().my(px(6.)).child(buttons::other("hist-more", cx).label("Show older commits").on_click(cx.listener(|this, _, _, cx| {
                 this.limit += 300;
                 this.refresh_history(cx);
             }))));

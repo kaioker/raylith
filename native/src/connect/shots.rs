@@ -44,5 +44,17 @@ fn shots_connect() {
         .ok();
     });
     shots::save(&mut cx, w.into(), "connect-touch");
+    // the folders of a home with many
+    cx.update(|cx| {
+        w.update(cx, |v, window, cx| {
+            v.busy = false;
+            v.folder.update(cx, |f, cx| f.focus(window, cx));
+            v.suggesting = true;
+            v.suggestions = (0..60).map(|i| format!("Project {i}")).collect();
+            cx.notify();
+        })
+        .ok();
+    });
+    shots::save(&mut cx, w.into(), "connect-folders");
     let _ = std::fs::remove_dir_all(crate::store::path().parent().expect("dir")); // the test's own store
 }

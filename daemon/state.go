@@ -26,9 +26,16 @@ type stateInfo struct {
 // so Raylith's own files (trash, state, log, the daemon) never show up as
 // changes in the user's repo. The SSH installer writes the same file; this
 // covers local mode and anything else that creates the folder first.
+//
+// Only this account can open it: it holds the program that runs as you, its
+// token, and files you deleted or attached, and the project may be a website's
+// public folder.
 func ensureRaylithDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	if st, err := os.Stat(dir); err == nil && st.Mode().Perm()&0o077 != 0 {
+		os.Chmod(dir, 0o700) // made by an older version; not ours to change if it's someone else's
 	}
 	gi := filepath.Join(dir, ".gitignore")
 	if _, err := os.Stat(gi); os.IsNotExist(err) {

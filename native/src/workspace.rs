@@ -2,6 +2,7 @@
 //! read and written through raylithd (fs.read / fs.write), so the same window
 //! works on this computer and on any SSH host.
 
+use crate::buttons;
 use crate::agent::{AgentEvent, AgentPane, Begin, ClaudeLine, CodexLine, Draft, EditorContext, HostSummary, ReviewRequest, State};
 use crate::review::{ReviewEvent, ReviewView};
 use crate::connect::{Connected, Link};
@@ -1200,7 +1201,7 @@ impl Workspace {
                 let mut darker = hex(fill);
                 darker.l *= 0.85;
                 let clear = gpui_kit::component::button::ButtonCustomVariant::new(cx).color(gpui_kit::transparent_black()).foreground(hex(theme::WHITE)).hover(gpui_kit::transparent_black()).active(gpui_kit::transparent_black());
-                let button = Button::new("sb-conn")
+                let button = Button::new("sb-conn") // design: the footer's corner, filled to its edges
                     .custom(clear)
                     .debug_selector(|| "sb-conn".into())
                     .rounded_none()
@@ -1363,16 +1364,17 @@ impl Workspace {
             }))
             .child(
                 h_flex()
+                    .flex_wrap() // the buttons go under a long "Updated …"
+                    .justify_end()
                     .gap_2()
                     .text_xs()
-                    .child(foot)
-                    .child(div().flex_1())
+                    .child(foot.flex_grow(1.))
                     .child(if sum.codex {
-                        Button::new("usage-site").small().ghost().label("chatgpt.com ↗").on_click(|_, _, cx| cx.open_url("https://chatgpt.com/codex/settings/usage"))
+                        buttons::other("usage-site", cx).label("chatgpt.com ↗").on_click(|_, _, cx| cx.open_url("https://chatgpt.com/codex/settings/usage"))
                     } else {
-                        Button::new("usage-site").small().ghost().label("claude.ai ↗").on_click(|_, _, cx| cx.open_url("https://claude.ai/settings/usage"))
+                        buttons::other("usage-site", cx).label("claude.ai ↗").on_click(|_, _, cx| cx.open_url("https://claude.ai/settings/usage"))
                     })
-                    .child(Button::new("usage-refresh").small().ghost().label("Refresh").on_click(cx.listener(|this, _, _, cx| this.agent.pane.update(cx, |a, cx| a.refresh_usage(cx))))),
+                    .child(buttons::other("usage-refresh", cx).label("Refresh").on_click(cx.listener(|this, _, _, cx| this.agent.pane.update(cx, |a, cx| a.refresh_usage(cx))))),
             )
     }
 }
@@ -1539,7 +1541,7 @@ impl Render for Workspace {
                         .text_color(hex(theme::CARD))
                         .child("Connection lost.")
                         .child(div().text_sm().child("Claude keeps working on the host. Reconnect to pick up where it is."))
-                        .child(Button::new("reconnect").primary().label("Back to hosts").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))));
+                        .child(buttons::main("reconnect").label("Back to hosts").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))));
                 d.child(motion::fade(lost, "lost-in"))
             }),
             )

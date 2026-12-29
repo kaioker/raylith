@@ -187,3 +187,52 @@ fn shots_workspace() {
         shots::save(&mut cx, w.into(), &format!("settings-{page:?}").to_lowercase());
     }
 }
+
+/// The screens with buttons the walk above doesn't come by.
+#[test]
+#[ignore]
+fn shots_buttons() {
+    let d = testkit::local_daemon("shots-buttons");
+    let mut cx = shots::app();
+    let (w, ws) = open(&mut cx, &d);
+    // what Claude suggests you say next
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_suggestion("run the tests", cx))));
+    shots::save(&mut cx, w.into(), "suggestion");
+    // going back to an earlier message, and a host without Claude
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_rewind(cx))));
+    shots::save(&mut cx, w.into(), "rewind");
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_agents(false, false, cx))));
+    shots::save(&mut cx, w.into(), "setup");
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_agents(true, false, cx))));
+    cx.update(|cx| {
+        ws.update(cx, |w, cx| {
+            w.agent.pane.update(cx, |p, cx| p.pretend_usage(cx));
+            w.usage_open.clicked(&gpui::ClickEvent::default());
+            cx.notify();
+        })
+    });
+    shots::save(&mut cx, w.into(), "usage");
+    cx.update(|cx| ws.update(cx, |w, _| w.usage_open.close()));
+    // Inspect, in a window of its own: this one has no room for dialogs
+    let rpc = d.rpc.clone();
+    let i = cx.open_window(gpui::size(gpui::px(480.), gpui::px(640.)), |_, cx| gpui_kit::AppContext::new(cx, |cx| crate::inspect::InspectView::new(rpc, "README.md".into(), cx))).expect("window");
+    shots::run(&mut cx, 1000);
+    shots::save(&mut cx, i.into(), "inspect");
+    cx.update(|cx| {
+        w.update(cx, |ws, window, cx| {
+            let r = crate::agent::ReviewRequest { sid: "s".into(), id: "r".into(), path: "README.md".into(), original: "# One\n".into(), proposed: "# Two\n".into() };
+            let pane = ws.agent.pane.clone();
+            ws.open_review(&pane, &r, window, cx);
+        })
+        .expect("window")
+    });
+    shots::run(&mut cx, 1000);
+    shots::save(&mut cx, w.into(), "review");
+    cx.update(|cx| {
+        ws.update(cx, |w, cx| {
+            w.lost = true;
+            cx.notify();
+        })
+    });
+    shots::save(&mut cx, w.into(), "lost");
+}

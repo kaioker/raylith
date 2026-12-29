@@ -1,9 +1,9 @@
 //! Codex on the host, for a Codex conversation: one click installs it (like
 //! Claude Code), and its modes and models fill the menus before it starts.
 
+use crate::buttons;
 use super::{AgentEvent, AgentPane, CODEX, Choice};
 use crate::theme::{self, Corners as _, alpha, hex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::*;
 use serde::Deserialize;
@@ -155,7 +155,7 @@ impl AgentPane {
                     "One click installs it into your home folder, no sudo: OpenAI's Codex and codex-acp, which Raylith talks to it through (about 400 MB), \
                      with Node.js too if the host has no npm. It signs in with your first message.",
                 ))
-                .child(h_flex().child(Button::new("codex-install").primary().label("Install Codex").on_click(cx.listener(|this, _, _, cx| this.install_codex(cx)))))
+                .child(h_flex().child(buttons::main("codex-install").label("Install Codex").on_click(cx.listener(|this, _, _, cx| this.install_codex(cx)))))
                 .child(command_box("codex-cmd", s.install_cmd.clone(), cx))
         };
         Some(card.into_any_element())
