@@ -65,6 +65,18 @@ fn shots_workspace() {
     });
     shots::save(&mut cx, w.into(), "menus");
     cx.update(|cx| ws.update(cx, |w, _| w.menus = None));
+    // files picked with Attach, beside one selected in the explorer
+    let files = vec![repo.join("a.txt"), repo.join("logo.png")];
+    cx.update(|cx| {
+        w.update(cx, |ws, window, cx| {
+            let pane = ws.agent.pane.clone();
+            pane.update(cx, |p, cx| p.attach(files, window, cx));
+            pane.update(cx, |p, cx| p.set_tree_selection(vec!["README.md".into()], cx));
+        })
+        .expect("window");
+    });
+    shots::run(&mut cx, 800);
+    shots::save(&mut cx, w.into(), "attached");
     // at work, then waiting for you
     let turn = |cx: &mut gpui::HeadlessAppContext, state| cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_turn(state, cx))));
     turn(&mut cx, crate::agent::State::Busy);

@@ -313,6 +313,11 @@ fn tree_click_attaches_and_double_click_opens() {
     click(cx, "row-a.txt", Modifiers::none());
     assert!(settle(cx, |cx| agent.read_with(cx, |a, cx| a.tree_files(cx) == ["a.txt"])), "a click didn't attach the file");
     assert!(tab_of(&ws, cx, "a.txt").is_none(), "a single click opened the file");
+    // another click lets it go, and one more picks it again
+    click(cx, "row-a.txt", Modifiers::none());
+    assert!(settle(cx, |cx| agent.read_with(cx, |a, cx| a.tree_files(cx).is_empty())), "a second click didn't let the file go");
+    click(cx, "row-a.txt", Modifiers::none());
+    assert!(settle(cx, |cx| agent.read_with(cx, |a, cx| a.tree_files(cx) == ["a.txt"])));
     // Cmd/Ctrl-click adds one: both go along
     let add = if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() };
     click(cx, "row-README.md", add);
@@ -322,6 +327,40 @@ fn tree_click_attaches_and_double_click_opens() {
     assert!(settle(cx, |cx| tab_of(&ws, cx, "a.txt").is_some()), "double-click didn't open the file");
     assert!(!claude_shown(&ws, cx), "the file isn't the tab shown");
     assert!(cx.debug_bounds("row-a.txt").is_some(), "the row turned into a rename box");
+    // whether it was selected before or not, a double-click leaves it so
+    assert_eq!(ws.read_with(cx, |w, cx| w.tree.read(cx).selection()), ["a.txt"]);
+}
+
+#[test]
+#[ignore]
+fn attached_files_are_chips_that_go_with_the_message() {
+    let (d, ws, cx) = open("ui-attach");
+    let repo = d.repo().expect("local").to_path_buf();
+    let here = std::env::temp_dir().join(format!("raylith-ui-attach-src-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&here); // left from an earlier run, or not there
+    std::fs::create_dir_all(&here).expect("dir");
+    std::fs::write(here.join("my notes.txt"), "read me").expect("write");
+    std::fs::write(here.join("shot.png"), [137u8, 80, 78, 71]).expect("write");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    let names = |cx: &mut VisualTestContext| agent.read_with(cx, |a, _| a.attached_names());
+    assert!(settle(cx, |cx| cx.debug_bounds("attach").is_some()), "no Attach button");
+    let paths = vec![here.join("my notes.txt"), here.join("shot.png")];
+    agent.update_in(cx, |a, window, cx| a.attach(paths, window, cx));
+    assert!(settle(cx, |cx| names(cx) == ["shot.png", "my-notes.txt"]), "{:?}", names(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chip-image-0").is_some() && cx.debug_bounds("chip-upload-0").is_some(), "no chips");
+    assert_eq!(agent.read_with(cx, |a, cx| a.typed(cx)), "", "the message box is yours");
+    // on the host, where the agent is told it is
+    let (told, labels) = agent.update(cx, |a, _| a.take_uploads()).expect("an upload");
+    assert_eq!(labels, ["my-notes.txt"]);
+    let path = told.lines().find_map(|l| l.strip_prefix("- ")).and_then(|l| l.split('<').next()).expect("a path").to_string();
+    let real = |p: &std::path::Path| p.canonicalize().expect("it's there");
+    assert!(real(path.as_ref()).starts_with(real(&repo)), "{path}");
+    assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("read me"));
+    // × takes one off
+    click(cx, "chip-image-0-x", Modifiers::default());
+    assert!(names(cx).is_empty());
+    std::fs::remove_dir_all(&here).expect("clean up");
 }
 
 #[test]

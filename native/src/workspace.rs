@@ -1132,7 +1132,7 @@ impl Workspace {
                 .debug_selector(|| id.into())
                 .flex_1()
                 .h_full()
-                .pt(px(5.)) // the names in line with the main tabs', which start lower
+                .pt(px(7.)) // the names in line with the main tabs', which start lower
                 .justify_center()
                 .text_sm()
                 .cursor_pointer()
@@ -1155,8 +1155,7 @@ impl Workspace {
                     .relative()
                     .flex_none()
                     .h(px(TAB_BAR_H))
-                    .pt(px(2.)) // a little room between the accent line and the tab in front
-                    .bg(hex(theme::CHROME))
+                    .bg(hex(theme::SIDE_TAB)) // one with the tab behind, which has no edge of its own
                     .child(Stack::new("side-stack", usize::from(on)).wide().strip(self.side_strip.clone()).tab(0, files).tab(1, changes))
                     .child(motion::sheet_shade(self.side_strip.clone())),
             )

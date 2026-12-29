@@ -334,9 +334,18 @@ impl FileTree {
 
     /// A click selects (and so attaches to Claude's next message, see
     /// TreeEvent::Selection); a folder opens or closes; a double-click opens a
-    /// file in the editor. Renaming is in the right-click menu and on F2.
+    /// file in the editor. A click on a selected file lets it go. Renaming is in the
+    /// right-click menu and on F2.
     fn click(&mut self, entry: &Entry, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        // (a double-click's second click has it selected again)
+        let plain = !ev.modifiers().shift && !ev.modifiers().secondary(cx);
+        if plain && !entry.dir && ev.click_count() == 1 && self.selected.remove(&entry.path) {
+            self.anchor = Some(entry.path.clone());
+            cx.emit(TreeEvent::Selection);
+            cx.notify();
+            return;
+        }
         if !self.click_select(&entry.path, ev.modifiers(), cx) {
             return;
         }

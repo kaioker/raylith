@@ -216,7 +216,13 @@ fn tab_shaped(depth: usize, colors: TabColors, ends: (End, End), round: bool, be
         // while the tab is on the move its colour moves with it already
         let color = if at == depth as f32 { transition("fill", target, Transition::new(QUICK), window, cx) } else { rest };
         let mut b = bounds;
-        let down = if ends == (End::Foot, End::Foot) { px(at.min(3.) * 2.) } else { px(0.) };
+        let down = if ends == (End::Foot, End::Foot) {
+            px(at.min(3.) * 2.)
+        } else if round {
+            px(0.)
+        } else {
+            px(2. * (1. - at.min(1.))) // a panel's front tab leaves a little room over it; the one behind fills the bar
+        };
         b.origin.y += down;
         b.size.height -= down;
         // a panel's tabs round off only the front one, easing as it changes
@@ -227,7 +233,9 @@ fn tab_shaped(depth: usize, colors: TabColors, ends: (End, End), round: bool, be
         // the shade it casts on the lower tabs beside it, painted before it so none falls on itself;
         // the front one stands highest and casts the most. It goes straight down the sides, so
         // its own feet cover it bit by bit; along the bottom, `sheet_shade` takes over.
-        let cast = 1. - 0.5 * at.min(1.);
+        // A panel's tab behind is one with its bar: no edge, no shade.
+        let edge = if round { 1. } else { 1. - at.min(1.) };
+        let cast = (1. - 0.5 * at.min(1.)) * edge;
         for w in CAST_WIDTHS {
             if let Ok(p) = tab_outline(PathBuilder::stroke(px(w)), b, Shape { feet: false, ..shape }, shoulder).build() {
                 window.paint_path(p, theme::alpha(theme::BLACK, CAST_ALPHA * cast));
@@ -254,7 +262,7 @@ fn tab_shaped(depth: usize, colors: TabColors, ends: (End, End), round: bool, be
             }
         }
         if let Ok(p) = tab_outline(PathBuilder::stroke(px(1.)), b, shape, shoulder).build() {
-            window.paint_path(p, theme::alpha(theme::BLACK, 0.16));
+            window.paint_path(p, theme::alpha(theme::BLACK, 0.16 * edge));
         }
     })
 }

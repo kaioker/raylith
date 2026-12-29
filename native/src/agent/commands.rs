@@ -55,11 +55,6 @@ impl AgentPane {
         cx.notify();
     }
 
-    /// Files from this computer, as if dropped on the message box.
-    pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        self.drop_paths(paths, window, cx);
-    }
-
     /// One of Raylith's own / commands.
     pub fn run_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let ran = self.slash(name, "", window, cx);

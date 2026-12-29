@@ -149,7 +149,7 @@ impl Workspace {
 
     /// Asks for files on this computer, then runs `then` with them.
     fn choose_files(verb: &'static str, window: &mut Window, cx: &mut Ctx, then: impl FnOnce(&mut Self, Vec<std::path::PathBuf>, &mut Window, &mut Ctx) + 'static) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: true, prompt: Some(verb.into()) });
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: cx.can_select_mixed_files_and_dirs(), multiple: true, prompt: Some(verb.into()) });
         cx.spawn_in(window, async move |this, cx| {
             // cancelled, or the window closed meanwhile: nothing to do
             if let Ok(Ok(Some(paths))) = picked.await {
@@ -213,11 +213,9 @@ impl Workspace {
         let d = on(d, true, cx, |this, to: &menus::SetAgent, _, cx| this.agent.pane.update(cx, |a, cx| a.choose_agent(&to.agent, cx)));
         let d = on(d, true, cx, |this, to: &menus::SetMode, _, cx| this.agent.pane.update(cx, |a, cx| a.choose_mode(&to.mode, cx)));
         let d = on(d, true, cx, |this, to: &menus::SetModel, _, cx| this.agent.pane.update(cx, |a, cx| a.choose_model(&to.agent, to.model.clone(), cx)));
-        let d = on(d, true, cx, |_, _: &menus::AttachFiles, window, cx| {
-            Self::choose_files("Attach", window, cx, |this, paths, window, cx| {
-                this.show_claude(window, cx);
-                this.agent.pane.update(cx, |a, cx| a.attach(paths, window, cx));
-            });
+        let d = on(d, true, cx, |this, _: &menus::AttachFiles, window, cx| {
+            this.show_claude(window, cx);
+            this.agent.pane.update(cx, |a, cx| a.pick_files(window, cx));
         });
         let d = on(d, selected, cx, |this, _: &menus::MentionItems, window, cx| {
             let paths = this.tree.read(cx).selection();

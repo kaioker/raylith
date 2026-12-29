@@ -26,10 +26,13 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Instant;
 
+mod attach;
 mod codex;
 mod commands;
 mod models;
 mod working;
+
+use attach::Attachment;
 use codex::{CodexOffer, CodexStatus};
 
 /// New conversations start in Auto: Claude decides what needs asking.
@@ -377,6 +380,7 @@ pub struct Draft {
     text: String,
     images: Vec<Attachment>,
     snippets: Vec<(String, String)>,
+    uploads: Vec<String>,
 }
 
 impl Draft {
@@ -398,24 +402,6 @@ impl Draft {
     #[cfg(test)]
     pub fn picks(&self) -> (&str, &str, &str) {
         (&self.agent, &self.mode, &self.model)
-    }
-}
-
-/// An image going along with the next message.
-#[derive(Clone)]
-struct Attachment {
-    name: String,
-    media: String,
-    data: String,
-}
-
-fn image_type(p: &std::path::Path) -> Option<&'static str> {
-    match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        _ => None,
     }
 }
 
@@ -540,7 +526,11 @@ pub struct AgentPane {
     images: Vec<Attachment>,
     /// text added with Cmd/Ctrl+L (selected terminal output): (label, text)
     snippets: Vec<(String, String)>,
+    /// files put on the host for the next message: their paths in the project
+    uploads: Vec<String>,
     uploading: Option<String>,
+    /// how many uploads are going
+    uploads_going: usize,
     feedback: Option<(String, Entity<TextareaState>)>,
     setup: Setup,
     /// dismissed the API-billing warning
@@ -660,7 +650,9 @@ impl AgentPane {
             rewind: None,
             images: draft.images,
             snippets: draft.snippets,
+            uploads: draft.uploads,
             uploading: None,
+            uploads_going: 0,
             feedback: None,
             setup: Setup::Idle,
             setup_not_now: false,
@@ -685,6 +677,7 @@ impl AgentPane {
             text: self.composer.read(cx).value().to_string(),
             images: self.images.clone(),
             snippets: self.snippets.clone(),
+            uploads: self.uploads.clone(),
             ..self.blank()
         }
     }
@@ -1366,8 +1359,8 @@ impl AgentPane {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() && self.images.is_empty() && self.snippets.is_empty() {
-            return;
+        if self.uploading.is_some() || (text.is_empty() && !self.has_attached()) {
+            return; // an upload still going would miss its message
         }
         self.menu = None;
         if let Some(rest) = text.strip_prefix('/') {
@@ -1400,6 +1393,10 @@ impl AgentPane {
         for (label, body) in self.snippets.drain(..) {
             prelude.push(format!("<ide_attachment label=\"{label}\">\n{body}\n</ide_attachment>"));
             labels.push(label);
+        }
+        if let Some((files, names)) = self.take_uploads() {
+            prelude.push(files);
+            labels.extend(names);
         }
         self.composer.update(cx, |c, cx| c.set_value("", window, cx));
         let mut out = json!({ "text": text });
@@ -1718,79 +1715,6 @@ impl AgentPane {
             }
         }
         card.into_any_element()
-    }
-
-    // ---- dropping files on Claude -------------------------------------------------
-
-    /// Images go along with your message; anything else uploads to
-    /// .raylith/attachments on the host and is @-mentioned, so Claude reads it there.
-    fn drop_paths(&mut self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        const IMAGE_MAX: u64 = 5 * 1024 * 1024;
-        let (images, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| {
-            image_type(p).is_some() && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= IMAGE_MAX)
-        });
-        for p in images {
-            let task = cx.spawn(async move |this, cx| {
-                let bytes = cx.background_spawn({
-                    let p = p.clone();
-                    async move { std::fs::read(p) }
-                });
-                let Ok(bytes) = bytes.await else { return };
-                use base64::Engine as _;
-                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let media = image_type(&p).unwrap_or("image/png").to_string();
-                let _ = this.update(cx, |this, cx| {
-                    this.images.push(Attachment { name, media, data });
-                    cx.notify();
-                });
-            });
-            self._tasks.push(task);
-        }
-        if !rest.is_empty() {
-            self.upload(rest, window, cx);
-        }
-        self.focus(window, cx);
-    }
-
-    /// Uploads dropped files that aren't images under .raylith/attachments and
-    /// @mentions them, so Claude reads them from the host.
-    fn upload(&mut self, tops: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = format!(".raylith/attachments/{}", stamp());
-        // no spaces: an @mention ends at the first one
-        let safe = |s: &str| s.split_whitespace().collect::<Vec<_>>().join("-");
-        let (items, mentions) = crate::upload::collect(&tops, &dir, safe);
-        let total = items.len();
-        if total == 0 {
-            return;
-        }
-        self.uploading = Some(format!("Uploading {total} file{}…", if total == 1 { "" } else { "s" }));
-        cx.notify();
-        let rpc = self.rpc.clone();
-        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            let mut failed = None;
-            for (i, it) in items.iter().enumerate() {
-                let name = it.remote.rsplit('/').next().unwrap_or(&it.remote).to_string();
-                // progress only: a closed pane just stops showing it
-                let _ = this.update(cx, |this, cx| {
-                    this.uploading = Some(format!("Uploading {} of {total}: {name}", i + 1));
-                    cx.notify();
-                });
-                if let Err(e) = send_one(&rpc, it).await {
-                    failed = Some(e);
-                    break;
-                }
-            }
-            // a closed pane has nothing to mention into
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.uploading = None;
-                match failed {
-                    Some(e) => this.error(format!("Upload stopped: {e}")),
-                    None => this.mention(&mentions, window, cx),
-                }
-                cx.notify();
-            });
-        }));
     }
 
     // ---- reviewing edits -----------------------------------------------------
@@ -3027,72 +2951,9 @@ impl AgentPane {
             .pb_3()
             .pt_2()
             .children(self.completion_menu(cx))
-            .when(tree_chip.is_some() || context.is_some() || !self.images.is_empty() || !self.snippets.is_empty() || self.uploading.is_some(), |d| {
+            .when(tree_chip.is_some() || context.is_some() || self.has_attached() || self.uploading.is_some(), |d| {
                 let mut row = h_flex().flex_wrap().gap_1p5().children(tree_chip).children(context);
-                for (k, (label, body)) in self.snippets.iter().enumerate() {
-                    let tip: SharedString = body.chars().take(500).collect::<String>().into();
-                    row = row.child(
-                        h_flex()
-                            .id(("snippet", k))
-                            .gap_1()
-                            .px_2()
-                            .py_0p5()
-                            .round_sm()
-                            .text_xs()
-                            .bg(hex(theme::WHITE))
-                            .border_1()
-                            .border_color(hex(theme::TEAL))
-                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("snippet"))
-                            .child(label.clone())
-                            .child(
-                                div()
-                                    .id(("snippet-x", k))
-                                    .px_0p5()
-                                    .cursor_pointer()
-                                    .text_color(hex(theme::SIDEBAR))
-                                    .hover(|s| s.text_color(hex(theme::DANGER)))
-                                    .child("×")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if k < this.snippets.len() {
-                                            this.snippets.remove(k);
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    );
-                }
-                for (k, a) in self.images.iter().enumerate() {
-                    row = row.child(
-                        h_flex()
-                            .id(("img", k))
-                            .gap_1()
-                            .px_2()
-                            .py_0p5()
-                            .round_sm()
-                            .text_xs()
-                            .bg(hex(theme::WHITE))
-                            .border_1()
-                            .border_color(hex(theme::TEAL))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::TEAL_STRONG)).child("image"))
-                            .child(a.name.clone())
-                            .child(
-                                div()
-                                    .id(("img-x", k))
-                                    .px_0p5()
-                                    .cursor_pointer()
-                                    .text_color(hex(theme::SIDEBAR))
-                                    .hover(|s| s.text_color(hex(theme::DANGER)))
-                                    .child("×")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if k < this.images.len() {
-                                            this.images.remove(k);
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    );
-                }
+                row = row.children(self.attached_chips(cx));
                 if let Some(u) = &self.uploading {
                     row = row.child(div().text_xs().text_color(hex(theme::CHROME)).child(u.clone()));
                 }
@@ -3130,6 +2991,7 @@ impl AgentPane {
             .child(
                 h_flex()
                     .gap_3()
+                    .child(self.attach_button(cx))
                     .children(agent)
                     .child(modes)
                     .child(models)
@@ -3138,7 +3000,7 @@ impl AgentPane {
                     .child(if busy {
                         Button::new("stop2").small().label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
                     } else {
-                        crate::servers::button("send", format!("Send to {}", crate::servers::short(&self.host)), color, cx).small().on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                        crate::servers::button("send", format!("Send to {}", crate::servers::short(&self.host)), color, cx).small().disabled(self.uploading.is_some()).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     }),
             )
     }
@@ -3239,7 +3101,7 @@ impl Render for AgentPane {
             .relative()
             .bg(hex(theme::PAGE))
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(alpha(theme::TEAL, 0.25)))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_paths(paths.paths().to_vec(), window, cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.attach(paths.paths().to_vec(), window, cx)))
             .child(self.header(cx))
             .child(div().id("agent-log").relative().flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()).child(seam::scrolled(move |_| seam::list_scroll(&log))))
             .child(self.composer_view(cx))
@@ -3269,13 +3131,6 @@ async fn load_probe(r: Rpc, this: WeakEntity<AgentPane>, fresh: bool, cx: &mut A
 /// "src/main.rs", or "3 items".
 fn tree_label(sel: &[String]) -> String {
     if sel.len() == 1 { sel[0].clone() } else { format!("{} items", sel.len()) }
-}
-
-/// Sends one attachment, chunk by chunk (each upload is a new file: no replacing to ask about).
-async fn send_one(rpc: &Rpc, it: &crate::upload::Item) -> Result<(), String> {
-    let mut file = crate::upload::Sending::open(it, true).await?;
-    while file.step(rpc).await?.is_some() {}
-    Ok(())
 }
 
 /// A conversation's state: a spinner while the agent works, an amber dot when it waits for you.
@@ -3322,7 +3177,8 @@ fn ago(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     // not super::*: gpui's own `test` macro would shadow the standard one
-    use super::{image_type, stamp};
+    use super::attach::image_type;
+    use super::stamp;
 
     #[test]
     fn attachment_folder_names() {

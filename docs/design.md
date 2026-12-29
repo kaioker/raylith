@@ -48,7 +48,7 @@ Paint with a name, never with a number. The names say what a colour is for:
 | `TEAL_STRONG` | `#00706c` | the accent as text on a light ground |
 | `INK` | `#272727` | text; the top bar and the terminal |
 | `FOOTER` | `#333333` | the footer |
-| `CHROME` | `#414141` | behind the explorer's tabs; quiet text on a light ground |
+| `CHROME` | `#414141` | cards in Changes; quiet text on a light ground |
 | `SIDEBAR` | `#696969` | the explorer; quieter text on a card |
 | `PAGE` | `#a1acb0` | behind Claude's messages and the tabs; quiet text on a dark ground; hairlines |
 | `CARD` | `#e4e8eb` | cards, strips, menus; text on a dark ground |
