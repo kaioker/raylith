@@ -46,12 +46,14 @@ Paint with a name, never with a number. The names say what a colour is for:
 |---|---|---|
 | `TEAL` | `#008782` | the accent: fills, outlines, marks |
 | `TEAL_STRONG` | `#00706c` | the accent as text on a light ground |
+| `TEAL_DEEP` | `#005c59` | the accent as text on a tool's card |
 | `INK` | `#272727` | text; the top bar and the terminal |
 | `FOOTER` | `#333333` | the footer |
 | `CHROME` | `#414141` | cards in Changes; quiet text on a light ground |
 | `SIDEBAR` | `#696969` | the explorer; quieter text on a card |
 | `PAGE` | `#a1acb0` | behind Claude's messages and the tabs; quiet text on a dark ground; hairlines |
 | `CARD` | `#e4e8eb` | cards, strips, menus; text on a dark ground |
+| `TOOL` | `#d0d6d9` | a tool's card, such as a file read |
 | `WHITE` | `#ffffff` | fields, code; text on a filled colour |
 | `BLACK` | `#000000` | shades and tints, only ever see-through |
 | `TAB_NEAR` | `#c3cbcf` | the tab right behind the front one |
@@ -62,11 +64,12 @@ Paint with a name, never with a number. The names say what a colour is for:
 | `WARNING_SOFT` | `#fbe7b8` | a ground for it |
 | `WARNING_LIGHT` | `#f2c94c` | on a dark ground |
 | `DANGER` | `#c22a1f` | failed, deleted, can't be undone |
+| `DANGER_DEEP` | `#a3190f` | the same as text on a tool's card |
 | `DANGER_SOFT` | `#fde3e0` | a ground for it |
 | `DANGER_LIGHT` | `#ff8a7a` | on a dark ground |
 | `DANGER_FILL` | `#e0533f` | a meter that's nearly full |
 
-- **Claude's answer is the lightest thing it says.** The answer is `CARD`; what it says on the way, before more tools, is `CARD` at 65% over the page; its thinking is at 35%.
+- **What Claude says is the lightest.** Its messages are `CARD`, on the way to an answer and at the end; its tools are `TOOL`, a shade darker; its thinking is `CARD` at 35% over the page, darker still. A shell command is a piece of terminal: `theme::like_terminal`, with its parts in the ANSI colours.
 - **Plain is for marks, `_STRONG` is for text, `_SOFT` is a ground, `_LIGHT` is for dark grounds.**
 - **Text has a contrast of at least 4.5 with what's behind it.** Quiet text and white on teal may go down to 4.3, where Azule's own greys and teal sit. `design_tests.rs` lists the pairs in use; add yours.
 - **Nothing on the explorer's grey is dimmer than `CARD`.** It's a middle grey, so there's no room. Use size instead.

@@ -1257,3 +1257,28 @@ fn warnings_and_thinking_can_be_copied() {
     agent.update(cx, |a, cx| a.pretend_thinking("Look at the timings first.", cx));
     assert_eq!(drag_copy(cx, "thinking-text"), "Look at the timings first.");
 }
+
+#[test]
+#[ignore]
+fn a_command_opens_with_a_click_and_selects_with_a_drag() {
+    let (_d, ws, cx) = open("ui-command");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    let i = agent.update(cx, |a, cx| a.pretend_ran("echo one\necho two", "one\ntwo", false, cx));
+    let row: &'static str = Box::leak(format!("command-{i}").into_boxed_str());
+    let is_open = |cx: &mut VisualTestContext| agent.read_with(cx, |a, _| a.is_open(i));
+    assert!(settle(cx, |cx| cx.debug_bounds(row).is_some()), "the command isn't there");
+    let folded = cx.debug_bounds(row).expect("row").size.height;
+    click(cx, row, Modifiers::default());
+    assert!(is_open(cx), "a click didn't open it");
+    assert!(settle(cx, |cx| cx.debug_bounds(row).is_some_and(|b| b.size.height > folded)), "its second line doesn't show");
+    // dragging over the command selects it, and it stays open
+    let b = cx.debug_bounds(row).expect("row");
+    let from = gpui::point(b.left() + gpui::px(40.), b.top() + gpui::px(14.));
+    let to = from + gpui::point(gpui::px(60.), gpui::px(0.));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+    assert!(is_open(cx), "selecting folded it");
+    click(cx, row, Modifiers::default());
+    assert!(!is_open(cx), "a click didn't fold it");
+}

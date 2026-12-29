@@ -1079,13 +1079,12 @@ impl Workspace {
                 .children(self.menus.clone())
                 // no width of its own: a long path is cut short rather than pushing the buttons out
                 .child(div().w(px(0.)).flex_grow(1.).text_sm().text_color(hex(theme::PAGE)).truncate().child(self.target.root.clone()))
-                .child(bar_button("settings", crate::icons::extra(gpui_kit::assets::IconName::Settings), if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }).on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))))
-                .child(bar_button("disconnect", crate::icons::extra(gpui_kit::assets::IconName::House), "Disconnect: back to the hosts and folders").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))))
                 .child(
                     bar_button("new-window", crate::icons::extra(gpui_kit::assets::IconName::AppWindow), if cfg!(target_os = "macos") { "New window (⌘⇧N)" } else { "New window (Ctrl+Shift+N)" })
                         .on_click(|_, _, cx| crate::open_raylith_window(cx)),
                 )
-                .child(h_flex().gap(px(6.)).text_xs().text_color(hex(theme::PAGE)).child(div().size(px(8.)).rounded_full().bg(hex(theme::TEAL))).child(self.info.os.clone())),
+                .child(bar_button("disconnect", crate::icons::extra(gpui_kit::assets::IconName::House), "Disconnect: back to the hosts and folders").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))))
+                .child(bar_button("settings", crate::icons::extra(gpui_kit::assets::IconName::Settings), if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }).on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx)))),
         )
     }
 
@@ -1222,10 +1221,11 @@ impl Workspace {
                     .pr(px(10.))
                     .text_xs()
                     .tooltip(conn_tip)
-                    .child(h_flex().gap_1().child(div().size(px(7.)).rounded_full().bg(if self.lost { hex(theme::DANGER) } else { hex(theme::WHITE) })).child(label))
+                    .child(label)
                     .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| crate::servers::color_menu(server.clone(), name.clone(), menu, cx));
                 h_flex().id("sb-conn-fill").flex_none().h_full().mr_1().items_center().bg(hex(fill)).hover(move |s| s.bg(darker)).child(button)
             })
+            .when(!self.info.os.is_empty(), |d| d.child(div().debug_selector(|| "sb-os".into()).flex_none().px_1p5().text_color(hex(theme::PAGE)).child(self.info.os.clone())))
             .children(self.sb_git(cx))
             .when(!self.message.is_empty(), |d| d.child(div().px_1p5().text_color(hex(theme::DANGER_SOFT)).truncate().child(theme::copyable("message", self.message.clone()))))
             .child(div().flex_1())

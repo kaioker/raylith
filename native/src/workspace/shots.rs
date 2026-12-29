@@ -95,6 +95,15 @@ fn shots_workspace() {
     cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_command("cargo test --workspace -- --include-ignored", cx))));
     shots::save(&mut cx, w.into(), "working");
     turn(&mut cx, crate::agent::State::Waiting);
+    cx.update(|cx| {
+        ws.update(cx, |w, cx| {
+            w.agent.pane.update(cx, |p, cx| {
+                p.pretend_ran("cd /srv/app && \\\n  make $TARGET", "make: *** No rule to make target 'all'.  Stop.", true, cx);
+                p.pretend_ask("git push origin main # the fix", cx);
+            })
+        })
+    });
+    shots::run(&mut cx, 800);
     shots::save(&mut cx, w.into(), "waiting");
     turn(&mut cx, crate::agent::State::Idle);
     cx.update(|cx| ws.update(cx, |w, cx| w.show_side(true, cx)));

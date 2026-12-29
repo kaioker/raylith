@@ -1,8 +1,8 @@
-//! Colours for a shell command, as Monaco's light theme colours shell scripts:
+//! Colours for a shell command, from the terminal's own set:
 //! the commands, their flags, strings, variables, pipes and comments. A small
 //! tokenizer, not a parser: enough for the one-liners Claude runs.
 
-use crate::theme::{editor::shell::*, hex};
+use crate::theme::{hex, shell::*};
 use gpui_kit::{HighlightStyle, StyledText};
 use std::ops::Range;
 
@@ -42,6 +42,8 @@ pub fn parts(cmd: &str) -> Vec<(Range<usize>, Part)> {
         let c = b[i];
         match c {
             b' ' | b'\t' => i += 1,
+            // the command goes on, on the next line
+            b'\\' if b.get(i + 1) == Some(&b'\n') => i += 2,
             b'\n' => {
                 command_next = true;
                 i += 1;
@@ -133,6 +135,11 @@ mod tests {
 
     fn named(cmd: &str) -> Vec<(&str, Part)> {
         parts(cmd).into_iter().map(|(r, p)| (&cmd[r], p)).collect()
+    }
+
+    #[test]
+    fn a_line_can_go_on_in_the_next() {
+        assert_eq!(named("cd a && \\\n make -j \\\n x"), vec![("cd", Part::Command), ("&&", Part::Operator), ("make", Part::Command), ("-j", Part::Flag)]);
     }
 
     #[test]

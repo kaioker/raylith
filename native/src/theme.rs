@@ -24,6 +24,8 @@ pub fn alpha(v: u32, a: f32) -> Hsla {
 pub const TEAL: u32 = 0x008782;
 /// the accent as text on a light ground
 pub const TEAL_STRONG: u32 = 0x00706c;
+/// and on a tool's card
+pub const TEAL_DEEP: u32 = 0x005c59;
 /// text, and the top bar
 pub const INK: u32 = 0x272727;
 pub const TERMINAL: u32 = INK;
@@ -35,6 +37,8 @@ pub const SIDEBAR: u32 = 0x696969;
 pub const PAGE: u32 = 0xa1acb0;
 /// cards and strips; text on a dark ground
 pub const CARD: u32 = 0xe4e8eb;
+/// a tool at work, other than a command: under Claude's messages, over its thinking
+pub const TOOL: u32 = 0xd0d6d9;
 /// fields, code, and text on a filled colour
 pub const WHITE: u32 = 0xffffff;
 /// only ever see-through: shades and tints
@@ -54,6 +58,8 @@ pub const WARNING_SOFT: u32 = 0xfbe7b8;
 /// on a dark ground
 pub const WARNING_LIGHT: u32 = 0xf2c94c;
 pub const DANGER: u32 = 0xc22a1f;
+/// as text on a tool's card
+pub const DANGER_DEEP: u32 = 0xa3190f;
 pub const DANGER_SOFT: u32 = 0xfde3e0;
 pub const DANGER_LIGHT: u32 = 0xff8a7a;
 /// a meter that's nearly full
@@ -67,6 +73,18 @@ pub const ANSI: [u32; 16] = [
     INK, 0xe0533f, 0x2f9e44, 0xd9a400, 0x3d8fd6, 0xb36bd6, 0x00a6a0, 0xc8cdd0, //
     SIDEBAR, 0xff7a66, 0x5cc46a, 0xf2c94c, 0x6fb0ec, 0xd29bf0, 0x2fd0c8, WHITE,
 ];
+/// A shell command's parts (shell.rs), in the terminal's own colours.
+pub mod shell {
+    use super::{ANSI, PAGE};
+    pub const COMMAND: u32 = ANSI[10];
+    pub const FLAG: u32 = ANSI[12];
+    pub const STRING: u32 = ANSI[11];
+    pub const VARIABLE: u32 = ANSI[13];
+    pub const OPERATOR: u32 = ANSI[14];
+    pub const COMMENT: u32 = PAGE;
+    /// the $ before it
+    pub const PROMPT: u32 = ANSI[14];
+}
 /// The branches in the history's graph.
 pub const LANES: [u32; 8] = [TEAL, 0xd97706, 0x7c5cff, 0xe0533f, 0x2f9e44, 0x1c7ed6, 0xc2255c, 0x9c6644];
 
@@ -130,6 +148,16 @@ pub fn copyable_text(text: impl Into<SharedString>) -> gpui_kit::base::Selectabl
     copyable(ElementId::Name(text.clone()), text)
 }
 
+/// The terminal's look, for a command and what it said.
+pub fn like_terminal(d: Div, mono: SharedString) -> Div {
+    d.bg(hex(TERMINAL)).text_color(hex(CARD)).font_family(mono).text_size(px(CODE_SIZE))
+}
+
+/// Text in a [`like_terminal`] box, selected in the terminal's colour.
+pub fn terminal_text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> gpui_kit::base::SelectableText {
+    copyable(id, text).selection_color(alpha(TEAL, 0.45))
+}
+
 /// A dropdown's button, in the app's own colours rather than the toolkit's grey
 /// outline: a light chip that warms to teal under the mouse, with a caret.
 pub fn dropdown(b: gpui_kit::component::button::Button, cx: &App) -> gpui_kit::component::button::Button {
@@ -154,16 +182,6 @@ pub fn meter(id: impl Into<ElementId>, track: Hsla, frac: f32, color: Hsla) -> D
 /// The editor's own colors: Monaco's light theme ("vs"), which sits well on Azule's cards.
 pub mod editor {
     pub const BG: u32 = super::WHITE; // line numbers and the rest are in monaco_light's JSON
-
-    /// Monaco's colours for a shell command (shell.rs), as in monaco_light below.
-    pub mod shell {
-        pub const COMMAND: u32 = 0x795e26; // "function"
-        pub const FLAG: u32 = 0x0070c1; // "constant"
-        pub const STRING: u32 = 0xa31515;
-        pub const VARIABLE: u32 = 0x001080;
-        pub const OPERATOR: u32 = 0x0000ff; // "keyword"
-        pub const COMMENT: u32 = 0x008000;
-    }
 }
 
 /// Monaco's light theme ("vs") for the code: its editor and token colors, in the

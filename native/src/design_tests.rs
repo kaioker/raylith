@@ -121,7 +121,7 @@ const QUIET: f32 = 4.3;
 
 /// Every text colour with every ground it's on.
 #[rustfmt::skip]
-const PAIRS: [(&str, u32, u32, f32); 34] = [
+const PAIRS: [(&str, u32, u32, f32); 45] = [
     ("code", INK, WHITE, TEXT),
     ("a card", INK, CARD, TEXT),
     ("the page", INK, PAGE, TEXT),
@@ -156,6 +156,17 @@ const PAIRS: [(&str, u32, u32, f32); 34] = [
     ("lines removed, in a review", DANGER, WARNING_SOFT, TEXT),
     ("an error in the footer", DANGER_LIGHT, FOOTER, TEXT),
     ("a message in the footer", DANGER_SOFT, FOOTER, TEXT),
+    ("quiet, in the footer", PAGE, FOOTER, TEXT),
+    ("quiet, on a tool's card", CHROME, TOOL, TEXT),
+    ("a tool's name", TEAL_DEEP, TOOL, TEXT),
+    ("a tool's name, failed", DANGER_DEEP, TOOL, TEXT),
+    ("a command's program", shell::COMMAND, TERMINAL, TEXT),
+    ("a command's flags", shell::FLAG, TERMINAL, TEXT),
+    ("a command's strings", shell::STRING, TERMINAL, TEXT),
+    ("a command's comments", shell::COMMENT, TERMINAL, TEXT),
+    ("a command's variables", shell::VARIABLE, TERMINAL, TEXT),
+    ("a command's pipes, and its $", shell::OPERATOR, TERMINAL, TEXT),
+    ("a command that failed", DANGER_LIGHT, TERMINAL, TEXT),
 ];
 
 #[test]

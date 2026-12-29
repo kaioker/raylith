@@ -440,7 +440,8 @@ struct Question {
 }
 
 enum Perm {
-    Tool { title: String, summary: String, detail: String },
+    /// `shell`: the detail is a command for the shell
+    Tool { title: String, summary: String, detail: String, shell: bool },
     Plan { plan: String },
     Ask { input: Value, questions: Vec<Question> },
 }
@@ -1939,6 +1940,26 @@ impl AgentPane {
         cx.notify();
     }
 
+    /// A command that's run, and whether it failed; its row.
+    #[cfg(test)]
+    pub(crate) fn pretend_ran(&mut self, cmd: &str, out: &str, failed: bool, cx: &mut Context<Self>) -> usize {
+        self.items.push(Item::Tool { name: "Bash".into(), summary: cmd.into(), detail: cmd.into(), result: Some((out.into(), failed)), open: failed, file: None });
+        cx.notify();
+        self.items.len() - 1
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_open(&self, i: usize) -> bool {
+        matches!(self.items.get(i), Some(Item::Tool { open: true, .. }))
+    }
+
+    /// Claude asks to run a command.
+    #[cfg(test)]
+    pub(crate) fn pretend_ask(&mut self, cmd: &str, cx: &mut Context<Self>) {
+        self.permission("ask".into(), &json!({ "tool_name": "Bash", "input": { "command": cmd }, "description": "Run the tests" }));
+        cx.notify();
+    }
+
     /// A short conversation, for pictures of the pane (testkit::shots).
     #[cfg(test)]
     pub(crate) fn demo(&mut self, cx: &mut Context<Self>) {
@@ -2269,6 +2290,7 @@ impl AgentPane {
                 title: format!("Allow {}?", req["display_name"].as_str().unwrap_or(tool)),
                 summary: desc.unwrap_or_else(|| self.summarize(tool, input)),
                 detail: tool_detail(tool, input),
+                shell: tool == "Bash",
             }
         };
         // Codex takes a change as it is or not at all: nothing to review and edit
@@ -2562,13 +2584,6 @@ impl AgentPane {
                     )
                 })
                 .into_any_element(),
-            // what it says on the way to its answer: between the answer and its thinking
-            Item::Assistant { text, live: false } if self.is_aside(i) => theme::card(alpha(theme::SIDEBAR, 0.15))
-                .bg(alpha(theme::CARD, 0.65))
-                .px_3()
-                .py(px(10.))
-                .child(TextView::markdown(("msg", i), text.clone()).selectable(true))
-                .into_any_element(),
             Item::Assistant { text, live } => theme::card(hex(if *live { theme::TEAL } else { theme::CARD }))
                 .px_3()
                 .py(px(10.))
@@ -2612,31 +2627,27 @@ impl AgentPane {
                     .children(body)
                     .into_any_element()
             }
+            Item::Tool { name, summary, detail, result, open, .. } if name == "Bash" => self.render_command(i, summary, detail, result.as_ref(), *open, mono, window, cx),
             Item::Tool { name, summary, detail, result, open, file } => {
                 let failed = result.as_ref().is_some_and(|r| r.1);
-                let shell = name == "Bash";
                 let body = motion::reveal(self.row_key("tool-open", i), *open, window, cx, || {
                     // what went in and what came out, each under its name
                     let caption = |t: &'static str| div().mx(px(10.)).mb_0p5().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::CHROME)).child(t);
-                    let input = theme::copyable(("tool-in", i), detail.clone()).highlights(if shell { shell::highlights(detail) } else { Vec::new() });
-                    let detail = pre(("tool-detail", i), input, mono.clone(), hex(theme::WHITE), hex(theme::INK)).rounded_none().mx(px(10.)).mb(px(8.));
+                    let detail = pre(("tool-detail", i), theme::copyable(("tool-in", i), detail.clone()), mono.clone(), hex(theme::WHITE), hex(theme::INK)).rounded_none().mx(px(10.)).mb(px(8.));
                     let result = result.clone().map(|(text, failed)| {
                         let (bg, fg) = if failed { (hex(theme::DANGER_SOFT), hex(theme::DANGER)) } else { (alpha(theme::BLACK, 0.05), hex(theme::INK)) };
                         let text = if text.trim().is_empty() { "(nothing)".to_string() } else { text };
-                        v_flex().child(caption(if shell { "OUTPUT" } else { "RESULT" })).child(pre(("tool-result", i), theme::copyable(("tool-out", i), text), mono.clone(), bg, fg).rounded_none().mx(px(10.)).mb(px(8.)))
+                        v_flex().child(caption("RESULT")).child(pre(("tool-result", i), theme::copyable(("tool-out", i), text), mono.clone(), bg, fg).rounded_none().mx(px(10.)).mb(px(8.)))
                     });
-                    v_flex().child(caption(if shell { "COMMAND" } else { "INPUT" })).child(detail).children(result).into_any_element()
+                    v_flex().child(caption("INPUT")).child(detail).children(result).into_any_element()
                 });
                 let edge = match result {
                     None => alpha(theme::SIDEBAR, 0.5),
                     Some((_, false)) => alpha(theme::TEAL, 0.5),
                     Some((_, true)) => hex(theme::DANGER),
                 };
-                // a command's first line, coloured; the rest is in the box when it's open
-                let line = summary.lines().next().unwrap_or_default().to_string();
-                let line = if summary.lines().nth(1).is_some() { format!("{line} …") } else { line };
-                let summary_el: AnyElement = if shell { shell::styled(line).into_any_element() } else { summary.clone().into_any_element() };
                 theme::plain_card(edge)
+                    .bg(hex(theme::TOOL))
                     .text_xs()
                     .child(
                         h_flex()
@@ -2646,16 +2657,16 @@ impl AgentPane {
                             .py(px(6.))
                             .cursor_pointer()
                             .child(motion::glow(alpha(theme::TEAL, 0.2), px(0.)))
-                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(theme::DANGER) } else { hex(theme::TEAL_STRONG) }).child(if shell { "$".to_string() } else { name.clone() }))
-                            .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_color(hex(if shell { theme::INK } else { theme::CHROME })).child(summary_el))
-                            .child(div().flex_none().text_color(hex(theme::SIDEBAR)).child(if *open { "Hide" } else if shell { "Input/output" } else { "Details" }))
-                            .when(result.is_none(), |d| d.child(div().text_color(hex(theme::SIDEBAR)).child("…")))
+                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(if failed { hex(theme::DANGER_DEEP) } else { hex(theme::TEAL_DEEP) }).child(name.clone()))
+                            .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_color(hex(theme::CHROME)).child(summary.clone()))
+                            .child(div().flex_none().text_color(hex(theme::CHROME)).child(if *open { "Hide" } else { "Details" }))
+                            .when(result.is_none(), |d| d.child(div().text_color(hex(theme::CHROME)).child("…")))
                             .when_some(file.clone(), |d, (path, diff)| {
                                 d.child(
                                     div()
                                         .id(("tool-open", i))
                                         .px_1()
-                                        .text_color(hex(theme::TEAL_STRONG))
+                                        .text_color(hex(theme::TEAL_DEEP))
                                         .hover(|s| s.underline())
                                         .child(if diff { "diff" } else { "open" })
                                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -2695,6 +2706,65 @@ impl AgentPane {
         }
     }
 
+    /// A command, as in the terminal: $ and its first line, or once it's open
+    /// all of it with what it said underneath.
+    #[allow(clippy::too_many_arguments)]
+    fn render_command(&self, i: usize, summary: &str, detail: &str, result: Option<&(String, bool)>, open: bool, mono: SharedString, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let failed = result.is_some_and(|r| r.1);
+        let body = motion::reveal(self.row_key("tool-open", i), open, window, cx, || {
+            let said = result.map(|(text, failed)| {
+                let nothing = text.trim().is_empty();
+                let color = if *failed { theme::DANGER_LIGHT } else if nothing { theme::PAGE } else { theme::CARD };
+                let text = if nothing { "(no output)".to_string() } else { text.clone() };
+                div().px(px(10.)).pb(px(8.)).text_color(hex(color)).child(ScrollBox::new(("tool-result", i), px(300.), theme::terminal_text(("tool-out", i), text)))
+            });
+            div().children(said).into_any_element()
+        });
+        let command = if open {
+            ScrollBox::new(("tool-detail", i), px(300.), theme::terminal_text(("tool-in", i), detail.to_string()).highlights(shell::highlights(detail))).into_any_element()
+        } else {
+            let line = summary.lines().next().unwrap_or_default();
+            let more = if summary.lines().nth(1).is_some() { " …" } else { "" };
+            div().truncate().child(shell::styled(format!("{line}{more}"))).into_any_element()
+        };
+        let edge = if failed { hex(theme::DANGER_FILL) } else { hex(theme::TERMINAL) };
+        theme::like_terminal(theme::plain_card(edge), mono)
+            .whitespace_normal()
+            .child(
+                h_flex()
+                    .id(("tool", i))
+                    .debug_selector(move || format!("command-{i}"))
+                    .items_start()
+                    .gap_2()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .cursor_pointer()
+                    .child(motion::glow(alpha(theme::TEAL, 0.3), px(0.)))
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(hex(if failed { theme::DANGER_LIGHT } else { theme::shell::PROMPT })).child("$"))
+                    .child(div().flex_1().min_w_0().child(command))
+                    .child(div().flex_none().text_color(hex(theme::PAGE)).child(match (open, result) {
+                        (true, _) => "Hide",
+                        (false, Some(_)) => "Output",
+                        (false, None) => "…",
+                    }))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        // dragging over the command selects it
+                        if let ClickEvent::Mouse(m) = ev
+                            && (m.up.position - m.down.position).magnitude() > 3.
+                        {
+                            return;
+                        }
+                        this.hold_still();
+                        if let Some(Item::Tool { open, .. }) = this.items.get_mut(i) {
+                            *open = !*open;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .children(body)
+            .into_any_element()
+    }
+
     fn render_permission(&self, i: usize, request_id: &str, perm: &Perm, resolved: Option<&String>, review: Option<&EditReview>, cx: &mut Context<Self>) -> AnyElement {
         let mono = cx.theme().mono_font_family.clone();
         let (bg, edge) = match (resolved, perm) {
@@ -2706,7 +2776,7 @@ impl AgentPane {
         let title = |t: String| div().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::INK)).child(theme::copyable(ElementId::Name(format!("perm-title-{i}-{t}").into()), t));
         let id = request_id.to_string();
         match perm {
-            Perm::Tool { title: t, summary, detail } => {
+            Perm::Tool { title: t, summary, detail, shell } => {
                 card = card.child(title(t.clone())).child(div().text_xs().text_color(hex(theme::CHROME)).child(theme::copyable(("perm-summary", i), summary.clone())));
                 match (resolved, review) {
                     (Some(_), _) => {}
@@ -2725,6 +2795,11 @@ impl AgentPane {
                                     .border_color(hex(theme::PAGE))
                                     .child(Diff::new(&r.diff).border_0().header_visible(false).line_number(true).syntax_highlight(true).size_full()),
                             );
+                    }
+                    // a command looks as it will when it runs
+                    (None, None) if *shell => {
+                        let text = theme::terminal_text(("perm-text", i), detail.clone()).highlights(shell::highlights(detail));
+                        card = card.child(theme::like_terminal(div().px_2().py_1p5().round().whitespace_normal(), mono).child(ScrollBox::new(("perm-detail", i), px(300.), text)));
                     }
                     (None, None) => card = card.child(pre(("perm-detail", i), theme::copyable(("perm-text", i), detail.clone()), mono, alpha(theme::WHITE, 0.55), hex(theme::INK))),
                 }
@@ -3136,12 +3211,6 @@ impl AgentPane {
         }
     }
 
-    /// Something Claude said before going on with tools or thinking, not its answer.
-    fn is_aside(&self, i: usize) -> bool {
-        let next = self.items[i + 1..].iter().find(|it| matches!(it, Item::Tool { .. } | Item::Thinking { .. } | Item::User { .. } | Item::TurnEnd(_)));
-        matches!(next, Some(Item::Tool { .. } | Item::Thinking { .. }))
-    }
-
     /// Tells the list how many rows there are now. Rows on screen are measured
     /// every frame, so only the count has to be kept in step.
     fn sync_log(&mut self) {
@@ -3503,7 +3572,6 @@ mod view {
             p.items.push(say("I'll look."));
             p.pretend_thinking(&long, cx);
             p.items.push(say("Here it is."));
-            assert_eq!([1, 3].map(|i| p.is_aside(i)), [true, false]);
         });
         // draws until it's done moving
         let settle = |cx: &mut VisualTestContext| {
