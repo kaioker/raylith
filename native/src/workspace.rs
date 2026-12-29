@@ -30,6 +30,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+pub use quit::quit;
+
 actions!(raylith_workspace, [Save, CloseTab, NextTab, PrevTab, AskClaude, ToggleTerminal, OpenSettings]);
 
 const CONTEXT: &str = "RaylithWorkspace";
@@ -1565,6 +1567,7 @@ mod layout;
 mod leave;
 mod naming;
 mod prefs;
+mod quit;
 mod tabs;
 
 pub use carry::Carried;

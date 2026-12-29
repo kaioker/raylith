@@ -166,7 +166,7 @@ pub fn init(cx: &mut App) {
         cx.bind_keys([KeyBinding::new("f11", ToggleFullScreen, None)]);
     }
     cx.on_action(|_: &NewWindow, cx| crate::open_raylith_window(cx));
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| crate::workspace::quit(cx));
     cx.on_action(|_: &HideRaylith, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());

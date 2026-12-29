@@ -42,6 +42,11 @@ pub(super) fn register(window: &Window, cx: &mut Context<Workspace>) {
     all.push(entry);
 }
 
+pub(super) fn windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
+    let Some(all) = cx.try_global::<Windows>() else { return Vec::new() };
+    all.0.iter().filter_map(|(w, ws)| Some((*w, ws.upgrade()?))).collect()
+}
+
 /// Whether a window other than `me` is open on `server`'s `root`, and staying.
 pub(super) fn others_on(me: EntityId, server: &str, root: &str, cx: &App) -> bool {
     let Some(all) = cx.try_global::<Windows>() else { return false };

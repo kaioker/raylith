@@ -847,6 +847,54 @@ fn leaving_follows_the_settings() {
 
 #[test]
 #[ignore]
+fn quitting_asks_once_for_every_windows_files() {
+    use super::quit::Quitting;
+    let (_d, ws, cx) = open("ui-quit");
+    let state = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|_, cx| *cx.global::<Quitting>())
+    };
+    // an unsaved file in each of two windows
+    let edit = |ws: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str| {
+        let i = open_file(ws, cx, path);
+        let editor = ws.read_with(cx, |w, _| w.tabs[i].editor.clone());
+        editor.update_in(cx, |e, window, cx| e.replace_all("changed\n", window, cx));
+        assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.tabs[i].dirty)));
+        ws.read_with(cx, |w, _| w.tabs[i].id)
+    };
+    let id = edit(&ws, cx, "a.txt");
+    ws.update_in(cx, |w, window, cx| w.pull_out(id, None, window, cx));
+    assert!(settle(cx, |cx| cx.cx.windows().len() == 2 && titles(&ws, cx) == ["Agent"]), "it didn't leave");
+    edit(&ws, cx, "README.md");
+    // ⌘Q asks about both, and again while asking is still the one question
+    cx.simulate_keystrokes("cmd-q");
+    assert_eq!(state(cx), Quitting::Asking);
+    let (msg, detail) = cx.cx.pending_prompt().expect("a prompt");
+    assert!(msg.starts_with("2 files") && detail.contains("a.txt") && detail.contains("README.md"), "{msg} {detail}");
+    cx.dispatch_action(crate::menus::Quit);
+    cx.run_until_parked();
+    cx.cx.simulate_prompt_answer("Cancel");
+    assert_eq!(state(cx), Quitting::No, "Cancel still quit");
+    assert!(!cx.cx.has_pending_prompt(), "asked twice");
+    cx.simulate_keystrokes("cmd-q");
+    assert_eq!(state(cx), Quitting::Asking, "didn't ask again after Cancel");
+    cx.cx.simulate_prompt_answer("Quit");
+    assert_eq!(state(cx), Quitting::Going);
+}
+
+#[test]
+#[ignore]
+fn quitting_with_nothing_unsaved_just_quits() {
+    let (_d, ws, cx) = open("ui-quit-clean");
+    open_file(&ws, cx, "a.txt");
+    cx.simulate_keystrokes("cmd-q");
+    cx.run_until_parked();
+    assert!(!cx.cx.has_pending_prompt(), "asked for nothing");
+    assert_eq!(cx.update(|_, cx| *cx.global::<super::quit::Quitting>()), super::quit::Quitting::Going);
+}
+
+#[test]
+#[ignore]
 fn duplicate_makes_a_copy_beside_it_and_selects_it() {
     let (d, ws, cx) = open("ui-duplicate");
     let repo = d.repo().expect("local").to_path_buf();

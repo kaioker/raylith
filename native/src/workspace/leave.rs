@@ -11,6 +11,11 @@ use crate::settings::{self, Pick, Settings};
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
 impl Workspace {
+    /// The setting is to stop them, and there's something to stop.
+    pub(super) fn stops_prompts(&self, cx: &App) -> bool {
+        settings::get(cx).value(&self.server, Pick::OnClose) == settings::STOP && self.agent.pane.read(cx).wanting().is_some()
+    }
+
     /// Keeps the daemon told how long to wait, idle, before it exits.
     pub(super) fn keep_idle_exit(cx: &mut Context<Self>) -> Subscription {
         cx.observe_global::<Settings>(|this, cx| this.send_idle_exit(cx))
@@ -33,9 +38,7 @@ impl Workspace {
     /// Whether leaving stops the prompts still running: the setting says so,
     /// something's running or waiting for you, and no other window shows the project.
     pub(super) fn stops_on_leave(&self, cx: &Context<Self>) -> bool {
-        settings::get(cx).value(&self.server, Pick::OnClose) == settings::STOP
-            && self.agent.pane.read(cx).wanting().is_some()
-            && !carry::others_on(cx.entity_id(), &self.server, &self.target.root, cx)
+        self.stops_prompts(cx) && !carry::others_on(cx.entity_id(), &self.server, &self.target.root, cx)
     }
 }
 
