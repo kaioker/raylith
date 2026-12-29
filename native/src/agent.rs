@@ -546,7 +546,9 @@ pub struct AgentPane {
     arrivals: motion::Arrivals,
     /// thinking shows its text, not a line of it: one setting for all of it
     thoughts_open: bool,
-    /// when all the thinking was told to open or close, while it's moving
+    /// commands show what they said: one setting for all of them, though one that fails opens by itself
+    outputs_open: bool,
+    /// when all the thinking, or all the commands, were told to open or close, while they're moving
     settling: Option<Instant>,
     /// the row clicked to do that, and where it was: it stays there
     pinned: Option<(usize, Pixels)>,
@@ -575,10 +577,21 @@ impl AgentPane {
         });
         // a conversation not started yet starts as the settings now say
         let settings = cx.observe_global::<crate::settings::Settings>(|this: &mut Self, cx| {
-            let open = !crate::settings::get(cx).thoughts_folded;
-            if open != this.thoughts_open {
+            let s = crate::settings::get(cx);
+            let (thoughts, outputs) = (!s.thoughts_folded, s.outputs_shown);
+            if (thoughts, outputs) != (this.thoughts_open, this.outputs_open) {
                 // only that: what's picked for a new conversation stays
-                this.thoughts_open = open;
+                this.thoughts_open = thoughts;
+                if outputs != this.outputs_open {
+                    this.outputs_open = outputs;
+                    for item in &mut this.items {
+                        if let Item::Tool { name, open, .. } = item
+                            && name == "Bash"
+                        {
+                            *open = outputs;
+                        }
+                    }
+                }
                 this.settling = Some(cx.background_executor().now());
                 this.log.remeasure_items(0..this.log.item_count());
                 cx.notify();
@@ -673,6 +686,7 @@ impl AgentPane {
             setup_watch: None,
             menu_open: Default::default(),
             thoughts_open: !crate::settings::get(cx).thoughts_folded,
+            outputs_open: crate::settings::get(cx).outputs_shown,
             settling: None,
             pinned: None,
             past: None,
@@ -1943,7 +1957,7 @@ impl AgentPane {
     /// A command that's run, and whether it failed; its row.
     #[cfg(test)]
     pub(crate) fn pretend_ran(&mut self, cmd: &str, out: &str, failed: bool, cx: &mut Context<Self>) -> usize {
-        self.items.push(Item::Tool { name: "Bash".into(), summary: cmd.into(), detail: cmd.into(), result: Some((out.into(), failed)), open: failed, file: None });
+        self.items.push(Item::Tool { name: "Bash".into(), summary: cmd.into(), detail: cmd.into(), result: Some((out.into(), failed)), open: failed || self.outputs_open, file: None });
         cx.notify();
         self.items.len() - 1
     }
@@ -2241,7 +2255,8 @@ impl AgentPane {
                 self.items[i] = Item::Tool { summary, detail, name, result, open, file };
                 return;
             }
-        self.items.push(Item::Tool { summary, detail, name, result: None, open: false, file });
+        let open = name == "Bash" && self.outputs_open;
+        self.items.push(Item::Tool { summary, detail, name, result: None, open, file });
         self.tools.insert(id, self.items.len() - 1);
     }
 
@@ -2621,7 +2636,6 @@ impl AgentPane {
                             .child(div().flex_none().child(turn))
                             .child(div().flex_none().child(label))
                             .when(!open, |d| d.child(div().flex_1().min_w_0().truncate().opacity(0.7).child(preview)))
-                            .when(open && !*live && !text.is_empty(), |d| d.child(div().flex_1()).child(copy_button(("copy-thinking", i), text.clone())))
                             .when(!*hidden, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.fold_thoughts(i, cx)))),
                     )
                     .children(body)
@@ -2754,11 +2768,7 @@ impl AgentPane {
                         {
                             return;
                         }
-                        this.hold_still();
-                        if let Some(Item::Tool { open, .. }) = this.items.get_mut(i) {
-                            *open = !*open;
-                        }
-                        cx.notify();
+                        this.fold_command(i, cx);
                     })),
             )
             .children(body)
@@ -3189,15 +3199,35 @@ impl AgentPane {
     /// Opens or folds all the thinking, here and in every other conversation, from
     /// now on. The one clicked, item `i`, stays where it is while the others change.
     fn fold_thoughts(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.hold_still();
-        self.pinned = self.log.bounds_for_item(i + 1).filter(|_| !self.log.is_following_tail()).map(|b| (i + 1, b.top()));
+        self.pin(i);
         let fold = self.thoughts_open;
         crate::settings::update(cx, |s| s.thoughts_folded = fold); // every pane hears of it
     }
 
-    /// While the thinking opens or closes: keeps the row clicked in its place, and
+    /// The same for commands and what they said. One that opened by itself, because it
+    /// failed, folds alone.
+    fn fold_command(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(Item::Tool { open, .. }) = self.items.get_mut(i) else { return };
+        *open = !*open;
+        let open = *open;
+        if open == self.outputs_open {
+            self.hold_still();
+        } else {
+            self.pin(i);
+            crate::settings::update(cx, |s| s.outputs_shown = open);
+        }
+        cx.notify();
+    }
+
+    /// Item `i` was clicked, and others will change height with it: it stays where it is.
+    fn pin(&mut self, i: usize) {
+        self.hold_still();
+        self.pinned = self.log.bounds_for_item(i + 1).filter(|_| !self.log.is_following_tail()).map(|b| (i + 1, b.top()));
+    }
+
+    /// While the thinking or the commands open or close: keeps the row clicked in its place, and
     /// has rows out of sight measured again once they've got their new height.
-    fn settle_thoughts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn settle_folds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(start) = self.settling else { return };
         if let Some((row, top)) = self.pinned
             && let Some(now) = self.log.bounds_for_item(row) {
@@ -3236,7 +3266,7 @@ impl Drop for AgentPane {
 impl Render for AgentPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_log();
-        self.settle_thoughts(window, cx);
+        self.settle_folds(window, cx);
         self.keep_time(cx);
         if self.hint_for != self.who() {
             let (who, host) = (self.who(), self.host.clone());
@@ -3550,6 +3580,46 @@ mod view {
         scroll(cx, -5000.);
         write(&pane, cx, "text", 5);
         assert!(following(cx), "back at the end, it follows again");
+    }
+
+    #[test]
+    #[ignore]
+    fn commands_remember_whether_what_they_said_shows() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-outputs");
+        let mut open = || {
+            let (rpc, root) = (d.connected().rpc, d.target.root.clone());
+            cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx))
+        };
+        let (one, two) = (open(), open());
+        let (pane, other) = (one.root(&mut cx).expect("a pane"), two.root(&mut cx).expect("another"));
+        let cx = &mut VisualTestContext::from_window(one.into(), &cx);
+        // only the commands: a note from the daemon can come in between
+        let run = |p: &gpui::Entity<AgentPane>, cx: &mut VisualTestContext, failed| p.update(cx, |p, cx| p.pretend_ran("ls", "a\nb", failed, cx));
+        let shown = |p: &gpui::Entity<AgentPane>, cx: &mut VisualTestContext| p.read_with(cx, |p, _| p.items.iter().filter_map(|i| if let Item::Tool { open, .. } = i { Some(*open) } else { None }).collect::<Vec<_>>());
+        let fold = |cx: &mut VisualTestContext, i| {
+            pane.update(cx, |p, cx| p.fold_command(i, cx));
+            cx.run_until_parked();
+        };
+        // folded at first, but for one that failed, which folds alone
+        let (first, bad, last) = (run(&pane, cx, false), run(&pane, cx, true), run(&pane, cx, false));
+        run(&other, cx, false);
+        assert_eq!(shown(&pane, cx), [false, true, false]);
+        fold(cx, bad);
+        assert_eq!(shown(&pane, cx), [false; 3]);
+        assert!(!cx.update(|_, cx| crate::settings::get(cx).outputs_shown));
+        // one opened opens them all, in the other conversation too, and new ones come open
+        fold(cx, first);
+        assert_eq!((shown(&pane, cx), shown(&other, cx)), (vec![true; 3], vec![true]));
+        assert!(cx.update(|_, cx| crate::settings::get(cx).outputs_shown), "not remembered");
+        let ran = json!({ "m": { "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls" } }] } } });
+        pane.update(cx, |p, _| p.apply("agent", ran));
+        assert_eq!(shown(&pane, cx), [true; 4]);
+        // and one folded folds them all
+        fold(cx, last);
+        assert_eq!((shown(&pane, cx), shown(&other, cx)), (vec![false; 4], vec![false]));
+        assert!(!cx.update(|_, cx| crate::settings::get(cx).outputs_shown));
+        assert!(pane.read_with(cx, |p, _| p.thoughts_open), "the thinking isn't part of it");
     }
 
     #[test]

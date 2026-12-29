@@ -117,6 +117,9 @@ pub struct Settings {
     /// Claude's thinking is folded to a line, in every conversation: as you last left one
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub thoughts_folded: bool,
+    /// commands show what they said, in every conversation: as you last left one
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub outputs_shown: bool,
     /// what Publish to GitHub starts with
     #[serde(skip_serializing_if = "is_default")]
     pub github: GithubDefaults,
