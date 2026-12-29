@@ -52,6 +52,14 @@ fn shots_workspace() {
     }
     cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.demo(cx))));
     shots::save(&mut cx, w.into(), "workspace");
+    // at work, then waiting for you
+    let turn = |cx: &mut gpui::HeadlessAppContext, state| cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_turn(state, cx))));
+    turn(&mut cx, crate::agent::State::Busy);
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_command("cargo test --workspace -- --include-ignored", cx))));
+    shots::save(&mut cx, w.into(), "working");
+    turn(&mut cx, crate::agent::State::Waiting);
+    shots::save(&mut cx, w.into(), "waiting");
+    turn(&mut cx, crate::agent::State::Idle);
     cx.update(|cx| ws.update(cx, |w, cx| w.show_side(true, cx)));
     shots::run(&mut cx, 1500);
     shots::save(&mut cx, w.into(), "changes");

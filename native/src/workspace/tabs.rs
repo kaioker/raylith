@@ -427,7 +427,11 @@ impl Workspace {
             .child(motion::tab(depth, tab_colors(if claude.is_some() { theme::CARD } else { theme::editor::BG }), (End::Foot, End::Foot)))
             .text_sm()
             .cursor_pointer()
-            .when(claude.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD).child(gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::TEAL_STRONG))))
+            .when(claude.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD).child(match state {
+                // at work, its bot is a spinner: seen from any tab, and squeezed too
+                State::Busy => motion::spinner(hex(theme::TEAL_STRONG), px(14.)).into_any_element(),
+                _ => gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::TEAL_STRONG)).into_any_element(),
+            }))
             .when(t.review.is_some() && depth == 0, |d| d.text_color(hex(theme::WARNING_STRONG)))
             .when(t.dirty, |d| d.italic())
             .when(loose, |d| d.opacity(0.35))
@@ -440,7 +444,7 @@ impl Workspace {
                 })
             })
             .child(div().flex_1().min_w_0().overflow_hidden().child(self.tab_label(i, named, cx)))
-            .when(state != State::Idle, |d| d.child(crate::agent::dot(state)))
+            .when(state == State::Waiting, |d| d.child(crate::agent::dot(state)))
             .when(closes, |d| d.child(self.close_button(i, cx)))
             .on_click(Self::on_tab(cx, id, |this, i, ev: &ClickEvent, window, cx| {
                 // a double-click names it: the conversation, or the file

@@ -128,7 +128,7 @@ pub struct Workspace {
     show_changes: bool,
     changes: usize,
     /// the plan-usage popover over the status bar
-    usage_open: bool,
+    usage_open: crate::popup::Popup,
     /// the settings sheet, and which page of it, while it's open
     settings_page: Option<prefs::Page>,
     /// the page it showed last, to open on again
@@ -278,7 +278,7 @@ impl Workspace {
             git,
             show_changes: false,
             changes: 0,
-            usage_open: false,
+            usage_open: Default::default(),
             settings_page: None,
             settings_last: prefs::Page::Raylith,
             agent,
@@ -1259,7 +1259,7 @@ impl Workspace {
         Some(
             sb_button("sb-agents")
                 .when(waiting > 0, |d| d.text_color(hex(theme::WARNING_LIGHT)))
-                .child(crate::agent::dot(if waiting > 0 { State::Waiting } else { State::Busy }))
+                .child(if waiting > 0 { crate::agent::dot(State::Waiting) } else { motion::spinner(hex(theme::CARD), px(12.)).into_any_element() })
                 .child(text)
                 .on_click(cx.listener(|this, _, window, cx| this.show_wanting(window, cx))),
         )
@@ -1279,9 +1279,8 @@ impl Workspace {
                 .child(div().opacity(0.6).child(label))
                 .child(usage_bar(if sum.rejected { 100 } else { pct }))
                 .child(if sum.rejected { "limit reached".to_string() } else { format!("{pct}%") })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.usage_open = !this.usage_open;
-                    if this.usage_open {
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    if this.usage_open.clicked(ev) {
                         this.agent.pane.update(cx, |a, cx| a.refresh_usage(cx));
                     }
                     cx.notify();
@@ -1351,8 +1350,8 @@ impl Workspace {
             .gap_2()
             .text_color(hex(theme::INK))
             .text_sm()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.usage_open = false;
+            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.usage_open.pressed_outside(ev);
                 cx.notify();
             }))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(if sum.codex { "Codex plan usage" } else { "Plan usage" }))
@@ -1517,7 +1516,7 @@ impl Render for Workspace {
                                 .child(seam::shade(seam::From::Left)),
                         )),
                 )
-                .when(self.usage_open, |d| d.child(motion::rise(self.usage_popover(cx), "usage-in")))
+                .when(self.usage_open.is_open(), |d| d.child(motion::rise(self.usage_popover(cx), "usage-in")))
                 .when_some(self.settings_page, |d, page| d.child(motion::fade(self.settings_sheet(page, cx), "settings-in")))
                 .when(self.lost, |d| {
                 let lost = div()

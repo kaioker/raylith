@@ -88,13 +88,12 @@ pub fn fade<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>) 
     el.with_animation(id, soft(), |el, t| el.opacity(t))
 }
 
-/// A dot that dims and comes back, for something at work. It's an SVG because GPUI
-/// animates those without drawing the window again, and Claude can be at it for hours.
-pub fn beating_dot(color: Hsla, size: Pixels) -> Svg {
-    const DOT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8"/></svg>"#;
-    let beat = TimedTransformation::new(Duration::from_millis(1800)).from(Transformation::alpha(1.)).to(Transformation::alpha(0.3));
-    let beat = beat.alternate().with_easing(Easing::EaseInOut).with_max_fps(12.);
-    svg().data(DOT).size(size).flex_none().text_color(color).with_timed_transformation(beat)
+/// A ring with a bright part going round, for something at work. It's an SVG because GPUI
+/// turns those without drawing the window again, and Claude can be at it for hours.
+pub fn spinner(color: Hsla, size: Pixels) -> Svg {
+    const RING: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="2.6" stroke-linecap="round"><circle cx="8" cy="8" r="6.2" stroke-opacity="0.28"/><path d="M8 1.8a6.2 6.2 0 0 1 6.2 6.2"/></svg>"#;
+    let turn = TimedTransformation::rotation(Duration::from_millis(900), Transformation::default()).with_max_fps(30.);
+    svg().data(RING).size(size).flex_none().text_color(color).with_timed_transformation(turn)
 }
 
 /// A menu that hangs from what opened it: it drops into place.

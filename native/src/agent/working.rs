@@ -1,0 +1,123 @@
+//! The bar over the message box while the agent is at work: that it is, what it's
+//! doing and for how long; amber once it waits for you. It's where you look when
+//! you wonder, and it doesn't scroll away with the messages.
+
+use super::*;
+use std::time::Duration;
+
+/// How a tool at work is put; one that isn't here goes by its own name.
+const DOING: [(&str, &str); 10] = [
+    ("Bash", "Running"),
+    ("Read", "Reading"),
+    ("Edit", "Editing"),
+    ("MultiEdit", "Editing"),
+    ("NotebookEdit", "Editing"),
+    ("Write", "Writing"),
+    ("Grep", "Searching for"),
+    ("Glob", "Looking for"),
+    ("WebFetch", "Reading"),
+    ("WebSearch", "Searching the web for"),
+];
+
+/// 75 s as "1:15".
+fn clock(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+impl AgentPane {
+    /// A conversation's news: when its turn began, if this window saw that. (One that was
+    /// already going when it connected has no clock: a wrong one is worse.)
+    pub(super) fn note_turn(&mut self, s: &SessionInfo) {
+        let was_idle = self.sessions.get(&s.sid).is_some_and(|old| !old.busy);
+        if !s.busy {
+            self.began.remove(&s.sid);
+        } else if was_idle {
+            self.began.insert(s.sid.clone(), Instant::now());
+        }
+    }
+
+    /// What the agent is doing this moment, as far as the conversation says.
+    pub fn doing(&self) -> String {
+        if self.live_thinking.is_some() {
+            return "Thinking".into();
+        }
+        if self.live_text.is_some() {
+            return "Writing its answer".into();
+        }
+        let turn = self.items.iter().rev().take_while(|i| !matches!(i, Item::User { .. } | Item::TurnEnd(_)));
+        let Some((name, summary)) = turn.into_iter().find_map(|i| if let Item::Tool { name, summary, result: None, .. } = i { Some((name, summary)) } else { None }) else {
+            return String::new();
+        };
+        let verb = DOING.iter().find(|(tool, _)| tool == name).map_or(name.as_str(), |(_, verb)| verb);
+        clip(&format!("{verb} {summary}"), 160)
+    }
+
+    /// Has the bar's clock go on: one more second, while there's a clock on screen.
+    pub(super) fn keep_time(&mut self, cx: &mut Context<Self>) {
+        let ticking = self.state() == State::Busy && self.current.as_ref().is_some_and(|sid| self.began.contains_key(sid));
+        if !ticking || self.tick.is_some() {
+            return;
+        }
+        self.tick = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            // a pane that's gone has no clock
+            let _ = this.update(cx, |this, cx| {
+                this.tick = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// A turn in a conversation that's only here: nothing reaches the host.
+    #[cfg(test)]
+    pub fn pretend_turn(&mut self, state: State, cx: &mut Context<Self>) {
+        if self.current.is_none() {
+            self.current = Some("pretend".into());
+            self.sessions.insert("pretend".into(), SessionInfo { sid: "pretend".into(), ..Default::default() });
+        }
+        self.on_event("agent.status".into(), json!({ "sid": "pretend", "busy": state != State::Idle, "waiting": state == State::Waiting }), cx);
+    }
+
+    /// A command of its that's running.
+    #[cfg(test)]
+    pub fn pretend_command(&mut self, command: &str, cx: &mut Context<Self>) {
+        self.items.push(Item::Tool { name: "Bash".into(), summary: command.into(), detail: command.into(), result: None, open: false, file: None });
+        cx.notify();
+    }
+
+    pub(super) fn working_bar(&self) -> Option<AnyElement> {
+        let state = self.state();
+        let bar = h_flex().debug_selector(|| "working".into()).w_full().gap_2().px_3().py_2().round_lg().text_sm();
+        let bar = match state {
+            State::Idle => return None,
+            State::Waiting => bar
+                .bg(hex(theme::WARNING_SOFT))
+                .border_1()
+                .border_color(hex(theme::WARNING))
+                .text_color(hex(theme::WARNING_STRONG))
+                .child(Icon::new(IconName::Bot).size(px(18.)).flex_none())
+                .child(div().font_weight(FontWeight::BOLD).child(format!("{} is waiting for your answer", self.who()))),
+            State::Busy => {
+                let time = self.current.as_ref().and_then(|sid| self.began.get(sid)).map(|t| clock(t.elapsed().as_secs()));
+                bar.bg(hex(theme::INK))
+                    .text_color(hex(theme::CARD))
+                    .child(motion::spinner(hex(theme::WHITE), px(18.)))
+                    .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(hex(theme::WHITE)).child(format!("{} is working", self.who())))
+                    .child(div().flex_1().min_w_0().truncate().child(self.doing()))
+                    .children(time.map(|t| div().flex_none().text_color(hex(theme::PAGE)).child(t)))
+            }
+        };
+        Some(motion::rise(bar, if state == State::Busy { "working-in" } else { "waiting-in" }).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock;
+
+    #[test]
+    fn a_clock_reads_like_one() {
+        assert_eq!([clock(0), clock(9), clock(75), clock(3600 + 62)], ["0:00", "0:09", "1:15", "1:01:02"]);
+    }
+}

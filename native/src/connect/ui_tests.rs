@@ -90,3 +90,46 @@ fn close_stops_a_connect_and_frees_the_form() {
         assert!(v.on_connected.is_some(), "it connected anyway");
     });
 }
+
+#[test]
+#[ignore]
+fn a_click_outside_the_folder_suggestions_closes_them() {
+    let (view, cx) = open();
+    let dir = std::env::temp_dir().join(format!("raylith-ui-suggest-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("inner")).expect("dir");
+    let typed = format!("{}/", dir.to_string_lossy());
+    let listed = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |v, window, cx| {
+            v.pick(Mode::Local, "", window, cx);
+            let folder = v.folder.clone();
+            folder.update(cx, |f, cx| {
+                f.set_value(typed.clone(), window, cx);
+                f.focus(window, cx);
+            });
+            v.suggest(window, cx);
+        });
+        for _ in 0..200 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(200));
+            cx.run_until_parked();
+            if cx.debug_bounds("suggest").is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    };
+    // the window's bare background, which takes no focus from the folder box
+    assert!(listed(cx), "no suggestions");
+    let corner = cx.update(|window, _| window.viewport_size());
+    cx.simulate_click(gpui::point(corner.width - gpui::px(20.), corner.height - gpui::px(20.)), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("suggest").is_none(), "still open after a click outside");
+    assert_eq!(view.read_with(cx, |v, cx| v.folder_text(cx)), typed, "what was typed stays");
+    // the list pushes Connect down: a click on it there still connects
+    assert!(listed(cx), "no suggestions the second time");
+    let connect = cx.debug_bounds("connect").expect("Connect").center();
+    cx.simulate_click(connect, Modifiers::none());
+    assert!(view.read_with(cx, |v, _| v.busy), "the click on Connect was lost");
+    view.update(cx, |v, cx| v.close(cx));
+    let _ = std::fs::remove_dir_all(&dir); // the daemon may still hold it open; temp anyway
+}

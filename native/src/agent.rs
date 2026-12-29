@@ -28,6 +28,7 @@ use std::time::Instant;
 
 mod codex;
 mod models;
+mod working;
 use codex::{CodexOffer, CodexStatus};
 
 /// New conversations start in Auto: Claude decides what needs asking.
@@ -491,6 +492,10 @@ pub struct AgentPane {
     banner: String,
     last_text: String,
     turn_start: Option<Instant>,
+    /// when each working conversation's turn began (working.rs)
+    began: HashMap<String, Instant>,
+    /// the next second of the working bar's clock
+    tick: Option<Task<()>>,
     replaying: bool,
 
     composer: Entity<TextareaState>,
@@ -541,7 +546,8 @@ pub struct AgentPane {
     setup_not_now: bool,
     setup_watch: Option<Task<()>>,
 
-    menu_open: bool,
+    /// the conversations, under the title
+    menu_open: crate::popup::Popup,
     past: Option<Result<Vec<Past>, String>>,
     /// the conversation: row 0 is the setup notice or the empty screen, then a row per item
     log: ListState,
@@ -618,6 +624,8 @@ impl AgentPane {
             banner: String::new(),
             last_text: String::new(),
             turn_start: None,
+            began: HashMap::new(),
+            tick: None,
             replaying: false,
             composer,
             hint_for: who,
@@ -656,7 +664,7 @@ impl AgentPane {
             setup: Setup::Idle,
             setup_not_now: false,
             setup_watch: None,
-            menu_open: false,
+            menu_open: Default::default(),
             past: None,
             log: log_state(),
             arrivals: motion::Arrivals::default(),
@@ -726,6 +734,13 @@ impl AgentPane {
         self.claude = Some(ClaudeStatus { installed: claude, ..Default::default() });
         self.codex_status = Some(codex::CodexStatus { installed: codex, ..Default::default() });
         self.fit_to_host(cx);
+        cx.notify();
+    }
+
+    /// Has the plan's usage known, so the status bar shows it.
+    #[cfg(test)]
+    pub fn pretend_usage(&mut self, cx: &mut Context<Self>) {
+        self.probe = Some(Probe { windows: vec![LimitWindow { label: "Current session".into(), pct: 41, ..Default::default() }], ..Default::default() });
         cx.notify();
     }
 
@@ -1211,7 +1226,7 @@ impl AgentPane {
         self.pending_title = None;
         self.clear();
         self.take_defaults(None, cx);
-        self.menu_open = false;
+        self.menu_open.close();
         self.focus(window, cx);
         cx.notify();
     }
@@ -1263,24 +1278,22 @@ impl AgentPane {
         }));
     }
 
-    fn toggle_menu(&mut self, cx: &mut Context<Self>) {
-        self.menu_open = !self.menu_open;
-        if self.menu_open {
-            self.past = None;
-            let rpc = self.rpc.clone();
-            self._tasks.push(cx.spawn(async move |this, cx| {
-                let res = rpc.get::<Vec<Past>>("agent.past", json!({})).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.past = Some(res);
-                    cx.notify();
-                });
-            }));
-        }
+    /// Reads the past conversations, for the menu that just opened.
+    fn load_past(&mut self, cx: &mut Context<Self>) {
+        self.past = None;
+        let rpc = self.rpc.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let res = rpc.get::<Vec<Past>>("agent.past", json!({})).await;
+            let _ = this.update(cx, |this, cx| {
+                this.past = Some(res);
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
     fn resume_past(&mut self, claude_id: String, cx: &mut Context<Self>) {
-        self.menu_open = false;
+        self.menu_open.close();
         let rpc = self.rpc.clone();
         let (mode, model) = (self.mode.clone(), self.model.clone());
         self._tasks.push(cx.spawn(async move |this, cx| {
@@ -1445,8 +1458,9 @@ impl AgentPane {
             "plan" | "model" | "login" | "doctor" if self.is_codex() => return false,
             "clear" | "new" => self.new_conversation(window, cx),
             "resume" => {
-                if !self.menu_open {
-                    self.toggle_menu(cx);
+                if !self.menu_open.is_open() {
+                    self.menu_open.open();
+                    self.load_past(cx);
                 }
             }
             "plan" => {
@@ -1546,6 +1560,13 @@ impl AgentPane {
                 this.show_menu(items, word_start..cursor, cx);
             });
         }));
+    }
+
+    /// Closes the @ and / suggestions, and drops a search still on its way to them.
+    fn close_completion(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.find_seq += 1;
+        cx.notify();
     }
 
     fn show_menu(&mut self, items: Vec<MenuItem>, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
@@ -1916,6 +1937,7 @@ impl AgentPane {
                         self.mode = s.mode.clone();
                         self.model = s.model.clone();
                     }
+                    self.note_turn(&s);
                     self.sessions.insert(s.sid.clone(), s);
                     cx.emit(AgentEvent::State);
                 }
@@ -1923,6 +1945,7 @@ impl AgentPane {
             "agent.closed" => {
                 let sid = data["sid"].as_str().unwrap_or_default().to_string();
                 self.sessions.remove(&sid);
+                self.began.remove(&sid);
                 if Some(&sid) == self.current.as_ref() {
                     match self.sessions.values().max_by_key(|s| s.updated).map(|s| s.sid.clone()) {
                         Some(next) => self.open(next, cx),
@@ -2336,6 +2359,7 @@ impl AgentPane {
             .child(
                 h_flex()
                     .id("session-btn")
+                    .debug_selector(|| "session-btn".into())
                     .gap_2()
                     .px_2()
                     .py_1()
@@ -2349,7 +2373,12 @@ impl AgentPane {
                         d.child(div().text_xs().px_1p5().rounded_full().bg(if others_waiting { hex(theme::WARNING_STRONG) } else { hex(theme::SIDEBAR) }).text_color(hex(theme::WHITE)).child(format!("+{}", others.len())))
                     })
                     .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child("▾"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(cx))),
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        if this.menu_open.clicked(ev) {
+                            this.load_past(cx);
+                        }
+                        cx.notify();
+                    })),
             )
             .child(
                 div()
@@ -2392,6 +2421,7 @@ impl AgentPane {
         let row = |id: ElementId| h_flex().id(id).gap_2().px_2().py_1p5().round().text_sm().cursor_pointer();
         let head = |t: &'static str| div().px_2().pt_2().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::SIDEBAR)).child(t);
         let mut list = theme::menu(v_flex().id("session-menu"))
+            .debug_selector(|| "session-menu".into())
             .absolute()
             .top(px(38.))
             .left(px(8.))
@@ -2399,6 +2429,10 @@ impl AgentPane {
             .max_h(px(420.))
             .overflow_y_scroll()
             .occlude()
+            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.menu_open.pressed_outside(ev);
+                cx.notify();
+            }))
             .child(
                 row("menu-new".into())
                     .child(motion::glow(alpha(theme::TEAL, 0.2), theme::RADIUS))
@@ -2437,7 +2471,7 @@ impl AgentPane {
                             })),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu_open = false;
+                        this.menu_open.close();
                         cx.emit(AgentEvent::Show(sid.clone()));
                         cx.notify();
                     })),
@@ -2842,13 +2876,15 @@ impl AgentPane {
         let m = self.menu.as_ref()?;
         let mono = cx.theme().mono_font_family.clone();
         let mut list = theme::menu(v_flex().id("completion"))
+            .debug_selector(|| "completion".into())
             .absolute()
             .bottom(px(4.))
             .left_0()
             .right_0()
             .max_h(px(260.))
             .overflow_y_scroll()
-            .occlude();
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_completion(cx)));
         for (i, it) in m.items.iter().enumerate() {
             list = list.child(
                 h_flex()
@@ -3063,6 +3099,7 @@ impl AgentPane {
                 }
                 d.child(row)
             })
+            .children(self.working_bar())
             .child(
                 div()
                     .when(self.menu.is_some(), |d| d.key_context("AgentMenu"))
@@ -3072,11 +3109,7 @@ impl AgentPane {
                         let i = this.menu.as_ref().map_or(0, |m| m.index);
                         this.pick(i, window, cx);
                     }))
-                    .on_action(cx.listener(|this, _: &MenuClose, _, cx| {
-                        this.menu = None;
-                        this.find_seq += 1;
-                        cx.notify();
-                    }))
+                    .on_action(cx.listener(|this, _: &MenuClose, _, cx| this.close_completion(cx)))
                     .bg(hex(color)) // the header and the border are one shape
                     .border_2()
                     .border_color(hex(color))
@@ -3194,6 +3227,7 @@ impl Drop for AgentPane {
 impl Render for AgentPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_log();
+        self.keep_time(cx);
         if self.hint_for != self.who() {
             let (who, host) = (self.who(), self.host.clone());
             self.hint_for = who;
@@ -3210,7 +3244,7 @@ impl Render for AgentPane {
             .child(self.header(cx))
             .child(div().id("agent-log").relative().flex_1().min_h_0().child(list(self.log.clone(), rows).size_full()).child(seam::scrolled(move |_| seam::list_scroll(&log))))
             .child(self.composer_view(cx))
-            .when(self.menu_open, |d| d.child(motion::drop_in(self.sessions_menu(cx), "sessions-in")))
+            .when(self.menu_open.is_open(), |d| d.child(motion::drop_in(self.sessions_menu(cx), "sessions-in")))
     }
 }
 
@@ -3245,12 +3279,12 @@ async fn send_one(rpc: &Rpc, it: &crate::upload::Item) -> Result<(), String> {
     Ok(())
 }
 
-/// A state dot: teal and beating while working, amber when Claude waits for you.
+/// A conversation's state: a spinner while the agent works, an amber dot when it waits for you.
 pub fn dot(state: State) -> AnyElement {
     let dot = |color| div().size(px(8.)).flex_none().rounded_full().bg(hex(color));
     match state {
         State::Waiting => dot(theme::WARNING).into_any_element(),
-        State::Busy => motion::beating_dot(hex(theme::TEAL), px(8.)).into_any_element(),
+        State::Busy => motion::spinner(hex(theme::TEAL_STRONG), px(14.)).into_any_element(),
         State::Idle => dot(theme::SIDEBAR).into_any_element(),
     }
 }

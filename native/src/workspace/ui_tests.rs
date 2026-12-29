@@ -184,7 +184,7 @@ fn status_bar_shows_usage_and_links_the_plan() {
     }
     assert!(settle(cx, |cx| cx.debug_bounds("sb-usage").is_some()), "no usage meter");
     click(cx, "sb-usage", Modifiers::none());
-    assert!(ws.read_with(cx, |w, _| w.usage_open));
+    assert!(ws.read_with(cx, |w, _| w.usage_open.is_open()));
     assert!(settle(cx, |cx| cx.debug_bounds("usage-pop").is_some()), "no popover");
     click(cx, "sb-claude", Modifiers::none());
     let url = cx.cx.opened_url().unwrap_or_default();
@@ -855,4 +855,97 @@ fn duplicate_makes_a_copy_beside_it_and_selects_it() {
     tree.update(cx, |t, cx| t.duplicate(vec!["a.txt".into()], cx));
     assert!(settle(cx, |cx| tree.read_with(cx, |t, _| t.selection() == vec!["a copy.txt".to_string()])), "the copy isn't selected: {:?}", tree.read_with(cx, |t, _| t.selection()));
     assert_eq!(std::fs::read_to_string(repo.join("a copy.txt")).ok().as_deref(), Some("a\n"));
+}
+
+/// Places off every menu: Claude's messages, the explorer and the terminal.
+fn off_the_menus(cx: &mut VisualTestContext) -> [gpui::Point<gpui::Pixels>; 3] {
+    let size = cx.update(|window, _| window.viewport_size());
+    let at = |x: gpui::Pixels, y: gpui::Pixels| gpui::point(x, y);
+    [at(size.width - super::px(60.), size.height * 0.4), at(super::px(100.), size.height * 0.7), at(size.width * 0.6, size.height - super::px(60.))]
+}
+
+#[test]
+#[ignore]
+fn a_click_outside_a_menu_closes_it() {
+    let (_d, ws, cx) = open("ui-click-out");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    only_claude_here(&agent, cx);
+    agent.update(cx, |a, cx| a.pretend_usage(cx));
+    for button in ["session-btn", "sb-usage", "mode-picker"] {
+        assert!(settle(cx, |cx| cx.debug_bounds(button).is_some()), "{button} isn't on screen");
+    }
+    let mut wrong = Vec::new();
+    // Raylith's own menus: a press anywhere else closes them, and so does their own button
+    for (button, menu) in [("session-btn", "session-menu"), ("sb-usage", "usage-pop")] {
+        for at in off_the_menus(cx) {
+            click(cx, button, Modifiers::none());
+            assert!(cx.debug_bounds(menu).is_some(), "{menu} never opened");
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+            if cx.debug_bounds(menu).is_some() {
+                wrong.push(format!("{menu} stays open after a click at {at:?}"));
+                click(cx, button, Modifiers::none());
+            }
+        }
+        click(cx, button, Modifiers::none());
+        click(cx, button, Modifiers::none());
+        if cx.debug_bounds(menu).is_some() {
+            wrong.push(format!("{menu} stays open after a click on its own button"));
+        }
+    }
+    // the toolkit's: once closed, the keys that would pick from it do nothing (the explorer
+    // and the terminal have a use for them)
+    let mode = |cx: &mut VisualTestContext| agent.read_with(cx, |a, _| a.mode_and_model().0);
+    let was = mode(cx);
+    let button = cx.debug_bounds("mode-picker").expect("the mode menu's button").center();
+    for at in [off_the_menus(cx)[0], button] {
+        click(cx, "mode-picker", Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        if mode(cx) != was {
+            wrong.push(format!("the mode menu stays open after a click at {at:?}"));
+            break;
+        }
+    }
+    // the @ suggestions over the message box
+    let off = off_the_menus(cx)[0];
+    agent.update_in(cx, |a, window, cx| a.focus(window, cx));
+    cx.simulate_input("@a");
+    if settle(cx, |cx| cx.debug_bounds("completion").is_some()) {
+        cx.simulate_click(off, Modifiers::none());
+        cx.run_until_parked();
+        if cx.debug_bounds("completion").is_some() {
+            wrong.push("the @ suggestions stay open".into());
+        }
+    } else {
+        wrong.push("the @ suggestions never opened".into());
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+#[ignore]
+fn a_working_agent_says_so_over_the_message_box() {
+    use crate::agent::State;
+    let (_d, ws, cx) = open("ui-working");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    let bar = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("working")
+    };
+    assert!(settle(cx, |cx| cx.debug_bounds("composer-server").is_some()));
+    assert!(bar(cx).is_none(), "nothing's at work yet");
+    agent.update(cx, |a, cx| a.pretend_turn(State::Busy, cx));
+    let at = bar(cx).expect("no sign that it's working");
+    let form = cx.debug_bounds("composer-server").expect("the message box");
+    assert!(at.bottom() <= form.top() && form.top() - at.bottom() < super::px(24.), "right over the message box");
+    assert!(at.size.width >= form.size.width, "as wide as the message box");
+    // what it's doing, until that's done
+    agent.update(cx, |a, cx| a.pretend_command("cargo test", cx));
+    assert_eq!(agent.read_with(cx, |a, _| a.doing()), "Running cargo test");
+    agent.update(cx, |a, cx| a.pretend_turn(State::Waiting, cx));
+    assert!(bar(cx).is_some(), "waiting for you shows there too");
+    agent.update(cx, |a, cx| a.pretend_turn(State::Idle, cx));
+    assert!(bar(cx).is_none(), "it's done, and the bar still says otherwise");
 }

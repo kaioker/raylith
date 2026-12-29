@@ -556,6 +556,7 @@ impl ConnectView {
     fn suggestion_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let base = if self.suggest_base.is_empty() { "~/".to_string() } else { self.suggest_base.clone() };
         let mut list = theme::menu(v_flex().id("suggest"))
+            .debug_selector(|| "suggest".into())
             .mt_1()
             .max_h(px(220.))
             .overflow_y_scroll()
@@ -812,7 +813,7 @@ impl ConnectView {
     fn form(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder_open = self.suggesting && self.folder.focus_handle(cx).is_focused(window);
         let hint = |t: &'static str| div().text_xs().text_color(hex(theme::SIDEBAR)).mb_3().child(t);
-        let connect = Button::new("connect").primary().w_full().label("Connect").loading(self.busy).disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)));
+        let connect = Button::new("connect").debug_selector(|| "connect".into()).primary().w_full().label("Connect").loading(self.busy).disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)));
         v_flex()
             .flex_1()
             .min_w_0()
@@ -821,8 +822,23 @@ impl ConnectView {
             .child(Input::new(&self.host))
             .child(hint("Empty with This computer picked: runs here"))
             .child(field_label("Project folder"))
-            .child(Input::new(&self.folder).font_family(cx.theme().mono_font_family.clone()))
-            .when(folder_open, |d| d.child(self.suggestion_list(cx)))
+            .child(
+                v_flex()
+                    .debug_selector(|| "folder-box".into())
+                    .child(Input::new(&self.folder).font_family(cx.theme().mono_font_family.clone()))
+                    .when(folder_open, |d| {
+                        // on letting go, not on the press: the list pushes Connect down, and it
+                        // mustn't move out from under a click on it
+                        d.child(self.suggestion_list(cx)).on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.suggest_task = None;
+                                this.suggesting = false;
+                                cx.notify();
+                            }),
+                        )
+                    }),
+            )
             .child(hint("Type to browse folders on the host"))
             // Close sits on the prompt while one is up, beside Connect otherwise
             .child(h_flex().gap_2().child(div().flex_1().child(connect)).when(self.busy && self.prompt.is_none(), |d| {

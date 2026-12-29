@@ -93,6 +93,12 @@ Something that fills a card takes `theme::inner_radius(outline)`, so the two cur
 
 110 ms for what's under the pointer, 180 ms for what moves or appears, always through `motion.rs`, which stops at once with the system's "Reduce motion" on and asks for no frames when nothing moves.
 
+What's at work turns: `motion::spinner`, never a small dot. An agent at work also has the bar over its message box, which says what it's doing and for how long, and is amber once it waits for you.
+
+## Menus
+
+A press anywhere outside a menu closes it, and so does a click on its own button. The toolkit's menus do this themselves; one Raylith draws keeps its state in a `popup::Popup`.
+
 ## Exceptions
 
 Sometimes a rule is wrong for one place. Put the reason on the line, and the tests let it through:
