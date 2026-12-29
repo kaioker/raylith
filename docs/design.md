@@ -66,6 +66,7 @@ Paint with a name, never with a number. The names say what a colour is for:
 | `DANGER_LIGHT` | `#ff8a7a` | on a dark ground |
 | `DANGER_FILL` | `#e0533f` | a meter that's nearly full |
 
+- **Claude's answer is the lightest thing it says.** The answer is `CARD`; what it says on the way, before more tools, is `CARD` at 65% over the page; its thinking is at 35%.
 - **Plain is for marks, `_STRONG` is for text, `_SOFT` is a ground, `_LIGHT` is for dark grounds.**
 - **Text has a contrast of at least 4.5 with what's behind it.** Quiet text and white on teal may go down to 4.3, where Azule's own greys and teal sit. `design_tests.rs` lists the pairs in use; add yours.
 - **Nothing on the explorer's grey is dimmer than `CARD`.** It's a middle grey, so there's no room. Use size instead.

@@ -12,6 +12,7 @@ use crate::workspace::Carried;
 use crate::Prompts;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -78,6 +79,7 @@ pub struct ConnectView {
     host: Entity<InputState>,
     folder: Entity<InputState>,
     filter: Entity<InputState>,
+    hosts_scroll: ScrollHandle,
     status: SharedString,
     error: SharedString,
     busy: bool,
@@ -128,7 +130,7 @@ impl ConnectView {
         let mode = store.last_mode.clone().unwrap_or(Mode::Ssh);
         let host_value = if mode == Mode::Ssh { store.last_host.clone() } else { String::new() };
         let host = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("user@devbox, a Host from ~/.ssh/config, or pick one").default_value(host_value)
+            InputState::new(window, cx).placeholder("user@devbox, or pick one").default_value(host_value)
         });
         let folder = cx.new(|cx| InputState::new(window, cx).placeholder("~/code/myproject").default_value(store.last_folder.clone()));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter hosts and folders"));
@@ -142,6 +144,7 @@ impl ConnectView {
             host,
             folder,
             filter,
+            hosts_scroll: ScrollHandle::new(),
             status: "".into(),
             error: "".into(),
             busy: false,
@@ -484,7 +487,7 @@ impl ConnectView {
 
     // ---- rendering ---------------------------------------------------------
 
-    fn host_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn host_list(&mut self, fit: Fit, cx: &mut Context<Self>) -> AnyElement {
         let q = self.filter.read(cx).value().trim().to_lowercase();
         let mut rows: Vec<AnyElement> = Vec::new();
         let section = |this: &mut Self, name: &str, file: Option<String>, hosts: Vec<(Mode, String, String, String)>, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>| {
@@ -507,10 +510,18 @@ impl ConnectView {
             let mut inner: Vec<AnyElement> = Vec::new();
             for (k, (mode, alias, label, detail, mounts)) in shown.into_iter().enumerate() {
                 // a host and its folders, with a line under them where another host follows
-                let block = v_flex().py_0p5().child(host_row(&mode, &alias, &label, &detail, cx));
-                let block = if k < last { seam::hairline(block) } else { block };
-                let block = mounts.iter().fold(block, |b, r| b.child(mount_row(r, cx)));
-                inner.push(block.into_any_element());
+                let host = host_row(&mode, &alias, &label, &detail, cx).into_any_element();
+                let folders = (!mounts.is_empty()).then(|| {
+                    let rows: Vec<_> = mounts.iter().map(|r| mount_row(r, fit.beside, cx).into_any_element()).collect();
+                    div().min_w_0().grid().grid_cols(fit.columns).children(rows)
+                });
+                let block = if fit.beside {
+                    h_flex().items_start().child(div().flex_none().w(HOST_W).child(host)).children(folders.map(|f| f.flex_1()))
+                } else {
+                    v_flex().child(host).children(folders)
+                };
+                let block = block.w_full().py_0p5();
+                inner.push(if k < last { seam::hairline(block) } else { block }.into_any_element());
             }
             if inner.is_empty() {
                 return;
@@ -554,15 +565,23 @@ impl ConnectView {
         if rows.is_empty() {
             rows.push(div().p_3().text_color(hex(theme::CHROME)).child("No matching hosts.").into_any_element());
         }
-        div().id("hosts").flex_1().min_h_0().p_1().overflow_y_scroll().children(rows).into_any_element()
+        let scroll = self.hosts_scroll.clone();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(div().id("hosts").size_full().pl_2().pr(px(14.)).pb_2().overflow_y_scroll().track_scroll(&self.hosts_scroll).children(rows))
+            .child(seam::scrolled(move |_| -scroll.offset().y))
+            .vertical_scrollbar(&self.hosts_scroll)
+            .into_any_element()
     }
 
-    fn suggestion_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn suggestion_list(&self, height: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let base = if self.suggest_base.is_empty() { "~/".to_string() } else { self.suggest_base.clone() };
         let mut list = theme::menu(v_flex().id("suggest"))
             .debug_selector(|| "suggest".into())
             .mt_1()
-            .max_h(px(220.))
+            .max_h(height)
             .overflow_y_scroll()
             .bg(hex(theme::WHITE))
             .child(
@@ -614,8 +633,8 @@ impl ConnectView {
                 .child(
                     h_flex()
                         .gap_2()
-                        .when(touch, |d| d.child(div().size(px(10.)).rounded_full().bg(hex(theme::TEAL))))
-                        .child(div().text_sm().child(match (touch, p.host.is_empty()) {
+                        .when(touch, |d| d.child(div().flex_none().size(px(10.)).rounded_full().bg(hex(theme::TEAL))))
+                        .child(div().flex_1().min_w_0().text_sm().child(match (touch, p.host.is_empty()) {
                             (true, true) => "Touch your security key".to_string(),
                             (true, false) => format!("Touch your security key to log in to {}", p.host),
                             (false, true) => p.prompt.trim().to_string(),
@@ -683,7 +702,8 @@ fn host_row(mode: &Mode, alias: &str, label: &str, detail: &str, cx: &mut Contex
 /// A host's default folder: its home.
 const HOME: &str = "~";
 
-fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
+/// `beside` its host's name, or under it.
+fn mount_row(r: &Recent, beside: bool, cx: &mut Context<ConnectView>) -> impl IntoElement {
     let name = r.root.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&r.root).to_string();
     let (open, forget) = (r.clone(), r.clone());
     let tip_root = if r.host.is_empty() { format!("this computer: {}", r.root) } else { format!("{}: {}", r.host, r.root) };
@@ -692,13 +712,14 @@ fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
         .debug_selector(|| selector.clone())
         .id(SharedString::from(selector.clone()))
         .w_full()
-        .pl(px(22.)) // the dash where the hosts' rows start
+        .min_w_0()
+        .pl(px(if beside { 8. } else { 22. })) // under it, the dash is where the hosts' names start
         .pr_2()
         .py_0p5()
         .round()
         .cursor_pointer()
         .child(motion::glow(theme::alpha(theme::TEAL, 0.20), theme::RADIUS))
-        // one line: the folder's name, then where it is
+        // one line: the folder's name, then as much of where it is as there's room for
         .child(
             h_flex()
                 .flex_1()
@@ -706,8 +727,8 @@ fn mount_row(r: &Recent, cx: &mut Context<ConnectView>) -> impl IntoElement {
                 .gap_2()
                 .text_sm()
                 .child(div().flex_none().text_color(hex(theme::CHROME)).child("—"))
-                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
-                .child(div().min_w_0().truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(r.root.clone())),
+                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(div().flex_1().min_w_0().truncate().text_xs().font_family(cx.theme().mono_font_family.clone()).text_color(hex(theme::CHROME)).child(r.root.clone())),
         )
         .child(
             div()
@@ -788,30 +809,47 @@ fn field_label(text: &str) -> impl IntoElement {
     div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(hex(theme::CHROME)).child(text.to_uppercase())
 }
 
+/// The form's width; the hosts have the rest of the window.
+const FORM_W: Pixels = px(340.);
+/// A host's name and where ssh goes, when its folders are beside it.
+const HOST_W: Pixels = px(310.);
+/// The least a folder's name and path do with.
+const FOLDER_W: Pixels = px(250.);
+
+/// How a host's folders are laid out: in as many columns as there's room for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fit {
+    /// next to the host's name, else under it
+    beside: bool,
+    columns: u16,
+}
+
+impl Fit {
+    /// In a list `room` wide. Beside the name takes the fewest lines, once two columns fit there.
+    fn new(room: Pixels) -> Fit {
+        let columns = |room: Pixels| (room / FOLDER_W).floor().max(1.) as u16;
+        let beside = columns(room - HOST_W);
+        if beside >= 2 { Fit { beside: true, columns: beside } } else { Fit { beside: false, columns: columns(room) } }
+    }
+}
+
 impl Render for ConnectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = v_flex()
-            .w(px(840.))
-            .gap_4()
-            .p(px(28.))
-            .bg(hex(theme::CARD))
-            .lift()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Connect"))
-            .child(div().text_sm().text_color(hex(theme::CHROME)).child("Claude Code, a file tree and an editor, on any machine you can SSH to."))
-            .child(h_flex().gap(px(22.)).items_start().child(self.hosts_panel(cx)).child(self.form(window, cx)));
+        let hosts = self.hosts_panel(window, cx).into_any_element();
         v_flex()
             .size_full()
-            .bg(hex(theme::PAGE))
+            .bg(hex(theme::WHITE))
             .child(connect_top_bar(self.menus.clone()))
-            .child(div().flex_1().flex().items_center().justify_center().child(card))
+            .child(div().flex_1().min_h_0().flex().child(hosts).child(self.form(window, cx)))
     }
 }
 
 impl ConnectView {
-    /// Hosts on the left: filter, This computer, ~/.ssh/config's hosts and their folders.
-    fn hosts_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let head = seam::hairline(h_flex()).gap_2().p_2().child(div().flex_1().child(Input::new(&self.filter).small())).child(gear("main", None, theme::CHROME, cx));
-        v_flex().w(px(330.)).flex_none().h(px(440.)).round_lg().border_1().border_color(alpha(theme::SIDEBAR, 0.5)).bg(hex(theme::WHITE)).child(head).child(self.host_list(cx))
+    /// Hosts on the left, all the room there is: filter, This computer, ~/.ssh/config's hosts and their folders.
+    fn hosts_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fit = Fit::new(window.viewport_size().width - FORM_W - px(22.)); // the list's own margins, and its scrollbar
+        let head = h_flex().flex_none().gap_2().p_2().bg(hex(theme::CARD)).child(div().flex_1().child(Input::new(&self.filter).small())).child(gear("main", None, theme::CHROME, cx));
+        v_flex().debug_selector(|| "hosts-panel".into()).flex_1().min_w_0().h_full().bg(hex(theme::WHITE)).child(head).child(self.host_list(fit, cx))
     }
 
     /// The form on the right: host, folder (with suggestions), Connect, progress, prompts, errors.
@@ -819,10 +857,16 @@ impl ConnectView {
         let folder_open = self.suggesting && self.folder.focus_handle(cx).is_focused(window);
         let hint = |t: &'static str| div().text_xs().text_color(hex(theme::SIDEBAR)).mb_3().child(t);
         let connect = Button::new("connect").debug_selector(|| "connect".into()).primary().w_full().label("Connect").loading(self.busy).disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)));
-        v_flex()
-            .flex_1()
-            .min_w_0()
+        // the folder's suggestions get what the rest of the form leaves
+        let list_h = (window.viewport_size().height - px(480.)).max(px(180.));
+        let form = v_flex()
+            .id("form")
+            .size_full()
+            .overflow_y_scroll()
+            .p_5()
             .gap_1()
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Connect"))
+            .child(div().text_sm().text_color(hex(theme::CHROME)).mb_4().child("Claude Code, a file tree and an editor, on any machine you can SSH to."))
             .child(field_label("Host"))
             .child(Input::new(&self.host))
             .child(hint("Empty with This computer picked: runs here"))
@@ -834,7 +878,7 @@ impl ConnectView {
                     .when(folder_open, |d| {
                         // on letting go, not on the press: the list pushes Connect down, and it
                         // mustn't move out from under a click on it
-                        d.child(self.suggestion_list(cx)).on_mouse_up_out(
+                        d.child(self.suggestion_list(list_h, cx)).on_mouse_up_out(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 this.suggest_task = None;
@@ -851,7 +895,9 @@ impl ConnectView {
             }))
             .when(!self.status.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(self.status.clone())))
             .children(self.prompt_panel(cx))
-            .when(!self.error.is_empty(), |d| d.child(div().id("connect-error").max_h(px(180.)).overflow_y_scroll().text_sm().text_color(hex(theme::DANGER)).child(theme::copyable("connect-error-text", self.error.clone()))))
+            .when(!self.error.is_empty(), |d| d.child(div().id("connect-error").max_h(px(180.)).overflow_y_scroll().text_sm().text_color(hex(theme::DANGER)).child(theme::copyable("connect-error-text", self.error.clone()))));
+        // under the hosts, which shade it
+        div().relative().flex_none().w(FORM_W).h_full().bg(hex(theme::CARD)).child(form).child(seam::shade(seam::From::Left))
     }
 }
 

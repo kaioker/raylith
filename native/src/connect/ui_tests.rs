@@ -133,3 +133,43 @@ fn a_click_outside_the_folder_suggestions_closes_them() {
     view.update(cx, |v, cx| v.close(cx));
     let _ = std::fs::remove_dir_all(&dir); // the daemon may still hold it open; temp anyway
 }
+
+#[test]
+fn folders_take_the_columns_there_is_room_for() {
+    use super::Fit;
+    let fit = |w: f32| Fit::new(gpui::px(w));
+    assert_eq!(fit(200.), Fit { beside: false, columns: 1 });
+    assert_eq!(fit(538.), Fit { beside: false, columns: 2 }, "the smallest window");
+    assert_eq!(fit(1078.), Fit { beside: true, columns: 3 }, "a new window");
+    assert_eq!(fit(1900.), Fit { beside: true, columns: 6 });
+}
+
+#[test]
+#[ignore]
+fn the_hosts_fill_the_window() {
+    let mut store = Store::default();
+    for i in 0..30 {
+        store.remember(Recent { mode: Mode::Local, host: String::new(), root: format!("/srv/site{i}"), at: 1 });
+    }
+    store.save();
+    let (_view, cx) = open();
+    let mut at = |w: f32, h: f32| {
+        cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+        assert!(settle(cx, |cx| cx.debug_bounds("mount--/srv/site0").is_some()), "no folders");
+        let mut b = |s: &'static str| cx.debug_bounds(s).unwrap_or_else(|| panic!("{s} isn't there"));
+        (b("hosts-panel"), b("host--true"), b("mount--/srv/site29"), b("mount--/srv/site28"), b("mount--/srv/site0"), b("connect"))
+    };
+    // the last one opened comes first
+    let (panel, host, first, second, last, connect) = at(1440., 900.);
+    assert_eq!(panel.bottom(), gpui::px(900.));
+    assert!(first.left() >= host.right() && first.top() < host.bottom(), "not beside its host: {first:?} {host:?}");
+    assert!(second.top() == first.top() && second.left() >= first.right(), "one folder a line");
+    assert!(last.bottom() < panel.bottom(), "30 folders still need scrolling");
+    assert!(connect.left() >= panel.right() && connect.right() <= gpui::px(1440.));
+    // the smallest window: under the host, two a line
+    let (panel, host, first, second, _, connect) = at(900., 560.);
+    assert_eq!(panel.bottom(), gpui::px(560.));
+    assert!(first.top() >= host.bottom());
+    assert!(second.top() == first.top() && second.right() <= panel.right());
+    assert!(connect.right() <= gpui::px(900.) && connect.bottom() <= gpui::px(560.), "Connect is out of sight");
+}

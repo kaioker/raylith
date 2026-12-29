@@ -36,10 +36,12 @@ pub fn path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("Raylith").join("state.json")
 }
 
-/// Tests never touch the real file: one of their own per test run.
+/// Tests never touch the real file, nor each other's: they run side by side, each on
+/// a thread of its own, so each thread has a folder (colors.json is in it too).
 #[cfg(test)]
 pub fn path() -> PathBuf {
-    std::env::temp_dir().join(format!("raylith-test-state-{}", std::process::id())).join("state.json")
+    let run = std::env::temp_dir().join(format!("raylith-test-state-{}", std::process::id()));
+    run.join(format!("{:?}", std::thread::current().id())).join("state.json")
 }
 
 impl Store {
@@ -87,4 +89,20 @@ pub fn trim_slash(s: &str) -> String {
 
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Store, path};
+
+    #[test]
+    fn a_test_keeps_its_files_when_another_deletes_its_own() {
+        Store { last_host: "mine".into(), ..Default::default() }.save();
+        let other = std::thread::spawn(|| {
+            Store { last_host: "other".into(), ..Default::default() }.save();
+            let _ = std::fs::remove_dir_all(path().parent().expect("dir"));
+        });
+        other.join().expect("the other test");
+        assert_eq!(Store::load().last_host, "mine");
+    }
 }

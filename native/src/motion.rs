@@ -18,6 +18,11 @@ const QUICK: Duration = Duration::from_millis(110);
 /// Things that move, open or appear.
 const SOFT: Duration = Duration::from_millis(180);
 
+/// Whether cards told to open or close at `start` may still be moving, by the clock they move by.
+pub fn settling(start: Instant, cx: &App) -> bool {
+    cx.background_executor().now().saturating_duration_since(start) < SOFT + QUICK
+}
+
 /// Moves the value kept under `key` to `target`. The first one is taken as it is.
 fn glide(key: impl Into<ElementId>, target: f32, window: &mut Window, cx: &mut App) -> f32 {
     transition(key.into(), target, Transition::new(SOFT), window, cx)

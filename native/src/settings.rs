@@ -114,6 +114,9 @@ pub struct Settings {
     /// where you last dragged the panels to; new windows open that way
     #[serde(skip_serializing_if = "is_default")]
     pub panels: Panels,
+    /// Claude's thinking is folded to a line, in every conversation: as you last left one
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thoughts_folded: bool,
     /// what Publish to GitHub starts with
     #[serde(skip_serializing_if = "is_default")]
     pub github: GithubDefaults,

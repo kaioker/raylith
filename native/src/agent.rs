@@ -448,7 +448,7 @@ enum Perm {
 enum Item {
     User { text: String, context: Vec<String>, n: i64, uuid: Option<String>, images: usize },
     Assistant { text: SharedString, live: bool },
-    Thinking { text: SharedString, secs: Option<f32>, start: Instant, live: bool, hidden: bool, open: bool },
+    Thinking { text: SharedString, secs: Option<f32>, start: Instant, live: bool, hidden: bool },
     Tool { name: String, summary: String, detail: String, result: Option<(String, bool)>, open: bool, file: Option<(String, bool)> },
     Permission { request_id: String, perm: Perm, resolved: Option<String>, review: Option<Box<EditReview>> },
     Note(String),
@@ -543,6 +543,12 @@ pub struct AgentPane {
     /// the conversation: row 0 is the setup notice or the empty screen, then a row per item
     log: ListState,
     arrivals: motion::Arrivals,
+    /// thinking shows its text, not a line of it: one setting for all of it
+    thoughts_open: bool,
+    /// when all the thinking was told to open or close, while it's moving
+    settling: Option<Instant>,
+    /// the row clicked to do that, and where it was: it stays there
+    pinned: Option<(usize, Pixels)>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -568,7 +574,14 @@ impl AgentPane {
         });
         // a conversation not started yet starts as the settings now say
         let settings = cx.observe_global::<crate::settings::Settings>(|this: &mut Self, cx| {
-            if this.current.is_none() {
+            let open = !crate::settings::get(cx).thoughts_folded;
+            if open != this.thoughts_open {
+                // only that: what's picked for a new conversation stays
+                this.thoughts_open = open;
+                this.settling = Some(cx.background_executor().now());
+                this.log.remeasure_items(0..this.log.item_count());
+                cx.notify();
+            } else if this.current.is_none() {
                 this.take_defaults(None, cx);
             }
         });
@@ -658,6 +671,9 @@ impl AgentPane {
             setup_not_now: false,
             setup_watch: None,
             menu_open: Default::default(),
+            thoughts_open: !crate::settings::get(cx).thoughts_folded,
+            settling: None,
+            pinned: None,
             past: None,
             log: log_state(),
             arrivals: motion::Arrivals::default(),
@@ -1919,7 +1935,7 @@ impl AgentPane {
 
     #[cfg(test)]
     pub(crate) fn pretend_thinking(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.items.push(Item::Thinking { text: text.to_string().into(), secs: Some(1.), start: Instant::now(), live: false, hidden: false, open: true });
+        self.items.push(Item::Thinking { text: text.to_string().into(), secs: Some(1.), start: Instant::now(), live: false, hidden: false });
         cx.notify();
     }
 
@@ -1928,7 +1944,8 @@ impl AgentPane {
     pub(crate) fn demo(&mut self, cx: &mut Context<Self>) {
         self.apply("agent.user", json!({ "text": "Why is the build slow?", "n": 1 }));
         let thinking = "The user wants to know why the build is slow. I should look at the timings first, then at the profile settings in Cargo.toml.";
-        self.items.push(Item::Thinking { text: thinking.into(), secs: Some(3.2), start: Instant::now(), live: false, hidden: false, open: false });
+        self.items.push(Item::Thinking { text: thinking.into(), secs: Some(3.2), start: Instant::now(), live: false, hidden: false });
+        self.items.push(Item::Assistant { text: "I'll time a build, then look at the profile.".into(), live: false });
         let bash = |cmd: &str, out: &str, open: bool| Item::Tool { name: "Bash".into(), summary: cmd.into(), detail: cmd.into(), result: Some((out.into(), false)), open, file: None };
         self.items.push(bash("cargo build --timings 2>&1 | tail -n 3 && echo \"done: $?\"", "   Compiling raylith v0.1.0\n    Finished `dev` profile in 41.2s\ndone: 0", true));
         self.items.push(bash("rg -n 'opt-level' Cargo.toml # any overrides?", "12:opt-level = 3", false));
@@ -2128,18 +2145,16 @@ impl AgentPane {
         if self.live_thinking.is_some() {
             return;
         }
-        self.items.push(Item::Thinking { text: "".into(), secs: None, start: Instant::now(), live: true, hidden: false, open: true });
+        self.items.push(Item::Thinking { text: "".into(), secs: None, start: Instant::now(), live: true, hidden: false });
         self.live_thinking = Some(self.items.len() - 1);
     }
 
-    /// The finished thinking block stays as it is: open, unless you closed it.
     fn finish_thinking(&mut self, text: Option<String>) {
         let live = self.live_thinking.take();
-        let (start, secs, open) = match live.and_then(|i| self.items.get(i)) {
-            Some(Item::Thinking { start, secs, open, .. }) => (*start, *secs, *open),
-            _ => (Instant::now(), None, true),
+        let (start, secs) = match live.and_then(|i| self.items.get(i)) {
+            Some(Item::Thinking { start, secs, .. }) => (*start, *secs),
+            _ => (Instant::now(), None),
         };
-        let open = open && text.is_some();
         if text.as_deref().is_some_and(|t| t.trim().is_empty()) {
             // this Claude Code doesn't share its thinking text
             if let Some(i) = live {
@@ -2149,7 +2164,7 @@ impl AgentPane {
             return;
         }
         let secs = if self.replaying || live.is_none() { None } else { Some(secs.unwrap_or_else(|| start.elapsed().as_secs_f32())) };
-        let item = Item::Thinking { hidden: text.is_none(), text: text.unwrap_or_default().into(), secs, start, live: false, open };
+        let item = Item::Thinking { hidden: text.is_none(), text: text.unwrap_or_default().into(), secs, start, live: false };
         match live {
             Some(i) => self.items[i] = item,
             None => self.items.push(item),
@@ -2547,12 +2562,20 @@ impl AgentPane {
                     )
                 })
                 .into_any_element(),
+            // what it says on the way to its answer: between the answer and its thinking
+            Item::Assistant { text, live: false } if self.is_aside(i) => theme::card(alpha(theme::SIDEBAR, 0.15))
+                .bg(alpha(theme::CARD, 0.65))
+                .px_3()
+                .py(px(10.))
+                .child(TextView::markdown(("msg", i), text.clone()).selectable(true))
+                .into_any_element(),
             Item::Assistant { text, live } => theme::card(hex(if *live { theme::TEAL } else { theme::CARD }))
                 .px_3()
                 .py(px(10.))
                 .child(TextView::markdown(("msg", i), text.clone()).selectable(true))
                 .into_any_element(),
-            Item::Thinking { text, secs, live, hidden, open, .. } => {
+            Item::Thinking { text, secs, live, hidden, .. } => {
+                let open = self.thoughts_open && !hidden;
                 let label = if *live {
                     "Thinking…".to_string()
                 } else if *hidden {
@@ -2564,8 +2587,8 @@ impl AgentPane {
                         None => "Thought".to_string(),
                     }
                 };
-                let turn = motion::chevron(self.row_key("think-turn", i), *open, window, cx);
-                let body = motion::reveal(self.row_key("think-open", i), *open && !text.is_empty(), window, cx, || div().debug_selector(|| "thinking-text".into()).child(TextView::markdown(("thinkmd", i), text.clone()).selectable(true)).into_any_element());
+                let turn = motion::chevron(self.row_key("think-turn", i), open, window, cx);
+                let body = motion::reveal(self.row_key("think-open", i), open && !text.is_empty(), window, cx, || div().debug_selector(|| "thinking-text".into()).child(TextView::markdown(("thinkmd", i), text.clone()).selectable(true)).into_any_element());
                 let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 theme::plain_card(if *live { hex(theme::TEAL) } else { alpha(theme::SIDEBAR, 0.25) })
                     .bg(alpha(theme::CARD, 0.35))
@@ -2576,21 +2599,15 @@ impl AgentPane {
                     .child(
                         h_flex()
                             .id(("think", i))
+                            .debug_selector(move || format!("think-{i}"))
                             .gap_2()
                             .py_0p5()
                             .min_w_0()
-                            .cursor_pointer()
                             .child(div().flex_none().child(turn))
                             .child(div().flex_none().child(label))
-                            .when(!*open, |d| d.child(div().flex_1().min_w_0().truncate().opacity(0.7).child(preview)))
-                            .when(*open && !*live && !text.is_empty(), |d| d.child(div().flex_1()).child(copy_button(("copy-thinking", i), text.clone())))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.hold_still();
-                                if let Some(Item::Thinking { open, .. }) = this.items.get_mut(i) {
-                                    *open = !*open;
-                                }
-                                cx.notify();
-                            })),
+                            .when(!open, |d| d.child(div().flex_1().min_w_0().truncate().opacity(0.7).child(preview)))
+                            .when(open && !*live && !text.is_empty(), |d| d.child(div().flex_1()).child(copy_button(("copy-thinking", i), text.clone())))
+                            .when(!*hidden, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.fold_thoughts(i, cx)))),
                     )
                     .children(body)
                     .into_any_element()
@@ -3094,6 +3111,37 @@ impl AgentPane {
         }
     }
 
+    /// Opens or folds all the thinking, here and in every other conversation, from
+    /// now on. The one clicked, item `i`, stays where it is while the others change.
+    fn fold_thoughts(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.hold_still();
+        self.pinned = self.log.bounds_for_item(i + 1).filter(|_| !self.log.is_following_tail()).map(|b| (i + 1, b.top()));
+        let fold = self.thoughts_open;
+        crate::settings::update(cx, |s| s.thoughts_folded = fold); // every pane hears of it
+    }
+
+    /// While the thinking opens or closes: keeps the row clicked in its place, and
+    /// has rows out of sight measured again once they've got their new height.
+    fn settle_thoughts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(start) = self.settling else { return };
+        if let Some((row, top)) = self.pinned
+            && let Some(now) = self.log.bounds_for_item(row) {
+                self.log.scroll_by(now.top() - top);
+            }
+        if motion::settling(start, cx) {
+            window.request_animation_frame();
+        } else {
+            (self.settling, self.pinned) = (None, None);
+            self.log.remeasure_items(0..self.log.item_count());
+        }
+    }
+
+    /// Something Claude said before going on with tools or thinking, not its answer.
+    fn is_aside(&self, i: usize) -> bool {
+        let next = self.items[i + 1..].iter().find(|it| matches!(it, Item::Tool { .. } | Item::Thinking { .. } | Item::User { .. } | Item::TurnEnd(_)));
+        matches!(next, Some(Item::Tool { .. } | Item::Thinking { .. }))
+    }
+
     /// Tells the list how many rows there are now. Rows on screen are measured
     /// every frame, so only the count has to be kept in step.
     fn sync_log(&mut self) {
@@ -3119,6 +3167,7 @@ impl Drop for AgentPane {
 impl Render for AgentPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_log();
+        self.settle_thoughts(window, cx);
         self.keep_time(cx);
         if self.hint_for != self.who() {
             let (who, host) = (self.who(), self.host.clone());
@@ -3419,7 +3468,7 @@ mod view {
 
         write(&pane, cx, "thinking", 60);
         pane.update(cx, |p, _| p.finish_thinking(Some("all of it".into())));
-        assert!(pane.read_with(cx, |p, _| matches!(p.items.last(), Some(Item::Thinking { open: true, live: false, .. }))));
+        assert!(pane.read_with(cx, |p, _| p.thoughts_open && matches!(p.items.last(), Some(Item::Thinking { live: false, .. }))));
 
         write(&pane, cx, "text", 60);
         assert!(following(cx), "follows while you leave it alone");
@@ -3432,6 +3481,74 @@ mod view {
         scroll(cx, -5000.);
         write(&pane, cx, "text", 5);
         assert!(following(cx), "back at the end, it follows again");
+    }
+
+    #[test]
+    #[ignore]
+    fn folding_a_thought_folds_them_all_and_stays() {
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-thoughts");
+        let mut open = || {
+            let (rpc, root) = (d.connected().rpc, d.target.root.clone());
+            cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx))
+        };
+        let (one, two) = (open(), open());
+        let (pane, other) = (one.root(&mut cx).expect("a pane"), two.root(&mut cx).expect("another"));
+        let cx = &mut VisualTestContext::from_window(one.into(), &cx);
+        // two thoughts with an aside between them, then the answer
+        let long = "a line of it\n\n".repeat(4);
+        pane.update(cx, |p, cx| {
+            let say = |t: &str| Item::Assistant { text: t.to_string().into(), live: false };
+            p.pretend_thinking(&long, cx);
+            p.items.push(say("I'll look."));
+            p.pretend_thinking(&long, cx);
+            p.items.push(say("Here it is."));
+            assert_eq!([1, 3].map(|i| p.is_aside(i)), [true, false]);
+        });
+        // draws until it's done moving
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..30 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(20));
+                pane.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+        };
+        settle(cx);
+        let height = |cx: &mut VisualTestContext, i: usize| pane.read_with(cx, |p, _| p.log.bounds_for_item(i + 1).expect("on screen").size.height);
+        let (was, header) = ([height(cx, 0), height(cx, 2)], cx.debug_bounds("think-2").expect("the second thought"));
+        cx.simulate_click(header.center(), gpui::Modifiers::none());
+        settle(cx);
+        for (i, was) in [(0, was[0]), (2, was[1])] {
+            assert!(height(cx, i) < was / 2., "thought {i} is still open: {:?}, was {was:?}, folded {:?}", height(cx, i), cx.update(|_, cx| crate::settings::get(cx).thoughts_folded));
+        }
+        assert!(other.read_with(cx, |p, _| !p.thoughts_open), "the other conversation's are still open");
+        assert!(cx.update(|_, cx| crate::settings::get(cx).thoughts_folded), "not remembered");
+        // new ones come folded, and one opened opens them all
+        pane.update(cx, |p, cx| p.pretend_thinking(&long, cx));
+        settle(cx);
+        assert!(height(cx, 4) < was[0] / 2., "a new thought came open");
+        let header = cx.debug_bounds("think-2").expect("the second thought");
+        cx.simulate_click(header.center(), gpui::Modifiers::none());
+        settle(cx);
+        assert_eq!([height(cx, 0), height(cx, 2)], was);
+        assert!(!cx.update(|_, cx| crate::settings::get(cx).thoughts_folded));
+        assert!(other.read_with(cx, |p, _| p.thoughts_open));
+        // in the middle of a long conversation, the one clicked doesn't move
+        pane.update(cx, |p, cx| (0..40).for_each(|_| p.pretend_thinking("short\n\nthought", cx)));
+        settle(cx);
+        scroll(cx, 700.);
+        settle(cx);
+        let seen: Vec<usize> = pane.read_with(cx, |p, _| (0..p.items.len()).filter(|i| p.log.bounds_for_item(i + 1).is_some_and(|b| b.top() > px(150.) && b.bottom() < px(500.))).collect());
+        let i = *seen.last().expect("thoughts on screen");
+        assert!(seen.len() > 2, "nothing above it to move it");
+        let name: &'static str = Box::leak(format!("think-{i}").into_boxed_str());
+        let at = cx.debug_bounds(name).expect("the thought");
+        for _ in 0..2 {
+            cx.simulate_click(at.center(), gpui::Modifiers::none());
+            settle(cx);
+            let now = cx.debug_bounds(name).expect("the thought, still there").top();
+            assert!((now - at.top()).abs() < px(1.), "it moved from {:?} to {now:?}", at.top());
+        }
     }
 }
 

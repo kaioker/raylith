@@ -13,10 +13,20 @@ fn shots_connect() {
         let mode = if host.is_empty() { Mode::Local } else { Mode::Ssh };
         store.remember(Recent { mode, host: host.into(), root: root.into(), at: 1 });
     }
+    // a host with a long list, as one that serves many sites has
+    for i in 0..30 {
+        store.remember(Recent { mode: Mode::Ssh, host: "webhost".into(), root: format!("/srv/www/{}{i}.example.com", ["shop", "blog", "intranet-of-the-company"][i % 3]), at: 1 });
+    }
     store.save();
     let mut cx = shots::app();
     let w = cx.open_window(gpui::size(gpui::px(1100.), gpui::px(700.)), |window, cx| gpui_kit::AppContext::new(cx, |cx| ConnectView::new(window, cx, Box::new(|_, _, _| {}), None))).expect("window");
     shots::save(&mut cx, w.into(), "connect");
+    for (name, width, height) in [("connect-large", 1440., 900.), ("connect-small", 900., 560.)] {
+        let w = cx.open_window(gpui::size(gpui::px(width), gpui::px(height)), |window, cx| gpui_kit::AppContext::new(cx, |cx| ConnectView::new(window, cx, Box::new(|_, _, _| {}), None))).expect("window");
+        shots::save(&mut cx, w.into(), name);
+        cx.update(|cx| w.update(cx, |v, _, cx| { v.hosts_scroll.scroll_to_bottom(); cx.notify() }).ok());
+        shots::save(&mut cx, w.into(), &format!("{name}-end"));
+    }
     cx.update(|cx| {
         cx.update_global::<crate::Prompts, _>(|p, _| {
             p.open.push(raylith_connect::askpass::Prompt { id: 1, prompt: "Confirm user presence for key ED25519-SK SHA256:abc".into(), kind: "none".into(), host: "CEDAR".into() })

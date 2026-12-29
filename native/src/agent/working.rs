@@ -1,4 +1,4 @@
-//! The sign in the message box's title while the agent is at work: that it is, what
+//! The sign in the message box's title while the agent is at work: a spinner, what
 //! it's doing and for how long; amber once it waits for you. It's where you look
 //! when you wonder, and it doesn't scroll away with the messages.
 
@@ -103,7 +103,6 @@ impl AgentPane {
             State::Busy => {
                 let time = self.current.as_ref().and_then(|sid| self.began.get(sid)).map(|t| clock(t.elapsed().as_secs()));
                 sign.child(motion::spinner(hex(theme::WHITE), px(14.)))
-                    .child(div().flex_none().font_weight(FontWeight::BOLD).child(format!("{} is working", self.who())))
                     .child(div().min_w_0().truncate().text_xs().child(self.doing()))
                     .children(time.map(|t| div().flex_none().text_xs().child(t)))
             }
