@@ -267,7 +267,7 @@ func (s *Server) fsCreate(c *Conn, raw json.RawMessage) (any, error) {
 	return nil, f.Close()
 }
 
-// fsTrash moves paths into .raylith/trash/<time>/, keeping their relative
+// fsTrash moves paths into trash/<time>/ in the project's .raylith, keeping their relative
 // layout, so a delete from the explorer can be undone by hand until trashgc.go
 // removes it for good.
 func (s *Server) fsTrash(c *Conn, raw json.RawMessage) (any, error) {
@@ -275,10 +275,10 @@ func (s *Server) fsTrash(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureRaylithDir(filepath.Join(s.root, ".raylith")); err != nil {
+	if err := s.makeKept("trash"); err != nil {
 		return nil, err
 	}
-	dest := filepath.Join(s.root, ".raylith", "trash", time.Now().Format(trashStamp))
+	dest := filepath.Join(s.kept, "trash", time.Now().Format(trashStamp))
 	moved := []string{}
 	for _, rel := range p.Paths {
 		abs, err := s.resolve(rel)

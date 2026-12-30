@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// stateInfo is what the app reads from <project>/.raylith/daemon.json to find
-// a daemon that is already running and connect to it instead of starting one.
+// stateInfo is what the app reads from the -state file to find a daemon that is
+// already running and connect to it instead of starting one (ownfolder.go).
 // Written as one line, mode 0600 (it holds the token).
 type stateInfo struct {
 	path  string
@@ -23,13 +23,10 @@ type stateInfo struct {
 }
 
 // ensureRaylithDir creates a project's .raylith folder with a "*" .gitignore,
-// so Raylith's own files (trash, state, log, the daemon) never show up as
-// changes in the user's repo. The SSH installer writes the same file; this
-// covers local mode and anything else that creates the folder first.
+// so what's in there (files you deleted or attached) never shows up as changes in
+// the user's repo.
 //
-// Only this account can open it: it holds the program that runs as you, its
-// token, and files you deleted or attached, and the project may be a website's
-// public folder.
+// Only this account can open it. (On your own computer; for a host, see sitefolder.go.)
 func ensureRaylithDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -51,9 +48,6 @@ func (s *Server) writeState() {
 		return
 	}
 	s.state.Busy = s.agent.AnyBusy() || s.termBusy.Load()
-	if dir := filepath.Dir(s.state.path); filepath.Base(dir) == ".raylith" {
-		ensureRaylithDir(dir)
-	}
 	b, _ := json.Marshal(s.state)
 	tmp := s.state.path + ".tmp"
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {

@@ -200,7 +200,7 @@ pub fn remote_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Installs raylithd into <root>/.raylith on `host` (see install.rs), starts
+/// Installs raylithd on `host` (install.rs says where), starts
 /// it detached (or reuses the one running there) and forwards its port.
 /// Blocks (an upload can take a while): call it off the UI thread.
 /// `remote_dir` holds the bundled raylithd builds; `progress` gets each step.

@@ -1530,6 +1530,13 @@ impl Render for Workspace {
                     d.child(sheet)
                 })
                 .when(self.lost, |d| {
+                let (what, then) = match self.rpc.stopped_by() {
+                    Some(why) => ("Raylith's helper stopped itself on the server.", {
+                        let mut c = why.chars();
+                        format!("{}{}.", c.next().map(|f| f.to_uppercase().to_string()).unwrap_or_default(), c.as_str())
+                    }),
+                    None => ("Connection lost.", "Claude keeps working on the host. Reconnect to pick up where it is.".into()),
+                };
                 let lost = div()
                         .absolute()
                         .inset_0()
@@ -1540,8 +1547,8 @@ impl Render for Workspace {
                         .justify_center()
                         .gap_3()
                         .text_color(hex(theme::CARD))
-                        .child("Connection lost.")
-                        .child(div().text_sm().child("Claude keeps working on the host. Reconnect to pick up where it is."))
+                        .child(what)
+                        .child(div().text_sm().max_w(px(560.)).text_center().child(theme::copyable("lost-why", then)))
                         .child(buttons::main("reconnect").label("Back to hosts").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))));
                 d.child(motion::fade(lost, "lost-in"))
             }),

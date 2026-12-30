@@ -2,7 +2,7 @@
 // code and exposes files, terminals, git and a headless Claude Code agent over
 // one token-protected WebSocket bound to 127.0.0.1.
 //
-// The Raylith app installs it in <project>/.raylith and starts it with -detach,
+// The Raylith app installs it in a folder of your account's own and starts it with -detach,
 // so it outlives the SSH session: a Claude turn keeps running after you
 // disconnect, and reconnecting picks up the conversation (see -state). It can
 // also run tied to its parent (-exit-on-stdin-close), as the local sidecar does.
@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -47,11 +48,16 @@ func main() {
 	idleExit := flag.Duration("idle-exit", 0, "exit after this long with no clients, no turn or terminal command running and no question waiting (0 = never; the app can change it live, 0 included); open conversations come back with the next daemon")
 	detach := flag.Bool("detach", false, "start in the background, detached from this terminal/SSH session; prints the ready line and returns")
 	flag.BoolVar(&keepClaudeVersions, "keep-claude-versions", false, "don't remove old Claude Code versions from ~/.local/share/claude/versions")
-	trashDays := flag.Int("trash-days", 30, "remove deleted files from .raylith/trash for good after this many days (0 = never by age)")
-	trashMB := flag.Int64("trash-mb", 200, "keep at most this many MB in .raylith/trash, not counting the last 24 hours (0 = no limit)")
+	trashDays := flag.Int("trash-days", 30, "remove deleted files from the trash for good after this many days (0 = never by age)")
+	trashMB := flag.Int64("trash-mb", 200, "keep at most this many MB in the trash, not counting the last 24 hours (0 = no limit)")
 	logFile := flag.String("log", "", "with -detach: file for the daemon's log (default: next to -state, else discarded)")
 	flag.Parse()
 
+	if *stateFile != "" {
+		if err := privateFolder(*stateFile); err != nil {
+			fatal(err)
+		}
+	}
 	if *detach {
 		runDetached(*logFile, *stateFile)
 		return
@@ -89,17 +95,24 @@ func main() {
 		AllowAPIKey: *allowAPIKey,
 	})
 	// the conversations the last daemon here had open, when it exited
-	srv.openPath = filepath.Join(absRoot, ".raylith", "open.json")
+	if *stateFile != "" {
+		srv.own = filepath.Dir(*stateFile)
+		srv.kept = filepath.Join(absRoot, ".raylith", loginName())
+		srv.activity = newActivityLog(absRoot, loginName())
+		srv.adoptKept()
+		srv.welcome()
+	}
+	srv.openPath = filepath.Join(srv.own, "open.json")
 	srv.agent.reopen(srv.openPath)
 	if bin, err := findClaude(*claudeBin); err == nil {
 		pruneClaudeSoon(bin) // old Claude Code versions are ~300 MB each
 	}
 
-	trash := &trashGC{
-		dir:    filepath.Join(absRoot, ".raylith", "trash"),
-		limits: trashLimits{maxAge: time.Duration(*trashDays) * 24 * time.Hour, maxBytes: *trashMB << 20},
+	limits := trashLimits{maxAge: time.Duration(*trashDays) * 24 * time.Hour, maxBytes: *trashMB << 20}
+	go (&trashGC{dir: filepath.Join(srv.kept, "trash"), limits: limits}).loop()
+	if *stateFile != "" {
+		go tidyOwnFolder(srv.own, limits)
 	}
-	go trash.loop()
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -124,10 +137,19 @@ func main() {
 		}
 	}
 
+	var once sync.Once
 	quit := func(why string) {
-		log.Printf("exiting: %s", why)
-		srv.Shutdown()
-		os.Exit(0)
+		once.Do(func() {
+			log.Printf("exiting: %s", why)
+			srv.Shutdown()
+			os.Exit(0)
+		})
+	}
+	if *stateFile != "" {
+		go guardOwnFolder(*stateFile, srv.closeKept, func(why string) {
+			srv.hangUp(why)
+			quit(why)
+		})
 	}
 	if *exitOnStdin {
 		go func() {
@@ -171,7 +193,7 @@ func runDetached(logPath, statePath string) {
 	}
 	var logOut *os.File
 	if logPath != "" {
-		trimLog(logPath, 2<<20, 512<<10)
+		trimLog(logPath, logMax, logKeep)
 		if logOut, err = os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err != nil {
 			fatal(err)
 		}

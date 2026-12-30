@@ -1,15 +1,24 @@
-//! Installs raylithd on an SSH host, next to the project it serves:
-//! connecting to /srv/site puts the daemon in /srv/site/.raylith/raylithd.
+//! Installs raylithd on an SSH host: in ~/.raylith of the account you log in as, the same
+//! on every host.
+//!
+//!   raylithd            the program, one copy for all projects (version: which build)
+//!   projects/<name>/    one per project: `folder` (which one), daemon.json (the running
+//!                       daemon's port and token), daemon.log, open.json
+//!
+//! No other account may open it, which is made sure of on every connect, and by raylithd
+//! every second; if it can't be, nothing runs. It can't be in the project, because a
+//! project's owner and permissions aren't ours to rely on: a site's are often reset by a
+//! script, which would hand the token and the program to the site's account. Nothing here
+//! grows. What can (deleted files, what you attach) is in <project>/.raylith, on the
+//! project's disk, with a log of what was done to it (daemon/sitefolder.go).
 //!
 //! The app bundles gzipped builds for each OS/arch (Resources/remote in the app, made by
-//! `cargo xtask daemon`). On connect we ask the host for its real path, `uname -sm`
-//! and the SHA-256 of the raylithd already in .raylith, and upload ours unless it's
-//! the same program. It's checked once more in the command that starts it, so what
-//! runs as you is what this app shipped. (.raylith/version is still written, for
-//! people to read; nothing decides by it.)
+//! `cargo xtask daemon`). On connect we ask the host for the project's real path,
+//! `uname -sm` and the SHA-256 of the raylithd it has, and upload ours unless it's the
+//! same program. It's checked once more in the command that starts it, so what runs as
+//! you is what this app shipped. (version is only there for people to read.)
 //!
-//! The folder is private to your account, and gets a `*` .gitignore so it never
-//! shows as a change in the user's repo; raylithd itself hides it from the file tree.
+//! Versions up to 26.53.18 kept all of it in <project>/.raylith: see `retire_old`.
 
 use std::hash::Hasher;
 use crate::wait;
@@ -18,12 +27,15 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 pub struct Installed {
-    pub root: String,    // the project folder as an absolute path on the host
-    pub daemon: String,  // <root>/.raylith/raylithd
+    pub root: String,    // the project folder on the host, links followed
+    pub named: String,   // the same as it was typed, which older versions went by
+    pub base: String,    // the account's folder of Raylith's, ~/.raylith
+    pub daemon: String,  // <base>/raylithd
+    pub dir: String,     // <base>/projects/<this one>
     pub sha: String,     // that file's SHA-256, also the running daemon's -tag
 }
 
-/// <root>/.raylith/daemon.json, written by a running raylithd (-state).
+/// A project's daemon.json, written by a running raylithd (-state).
 #[derive(serde::Deserialize, Debug)]
 struct DaemonState {
     pid: u32,
@@ -130,11 +142,12 @@ pub fn drop_master(host: &str) {
 #[cfg(not(unix))]
 pub fn drop_master(_host: &str) {}
 
-/// Runs a remote shell command, feeding it `input` on stdin; returns stdout.
+/// Runs a script in the host's plain `sh`, whatever shell the account logs in to,
+/// feeding it `input` on stdin; returns stdout.
 fn run(host: &str, script: &str, input: Option<Vec<u8>>) -> Result<String, String> {
     // an upload may take a while on a slow line
     let limit = if input.is_some() { Duration::from_secs(600) } else { QUICK };
-    let out = shared_output(host, script, input, limit)?;
+    let out = shared_output(host, &format!("exec sh -c {}", crate::remote_quote(script)), input, limit)?;
     if !out.status.success() {
         return Err(wait::last_line(&out.stderr).unwrap_or_else(|| "ssh failed".into()));
     }
@@ -185,7 +198,61 @@ const SHA_FN: &str = "sha() { [ -f \"$1\" ] || return 0; \
     elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -r \"$1\"; \
     else echo none; fi 2>/dev/null | cut -d' ' -f1; }";
 
-/// Stable id of a bundled build, written to .raylith/version on the host.
+/// Defines `private <folder>` in a remote script: makes the folder if it isn't there,
+/// closes it to other accounts, and fails unless that worked. A link, somebody else's
+/// folder and a disk that ignores permissions all fail.
+const PRIVATE_FN: &str = "private() { \
+    if [ ! -L \"$1\" ]; then \
+        [ -d \"$1\" ] || mkdir -m 700 \"$1\" || return 1; \
+        [ -O \"$1\" ] && chmod 700 \"$1\" && case \"$(ls -ld \"$1\")\" in drwx--[-S]---*) return 0;; esac; \
+    fi; \
+    [ -L \"$1\" ] || [ -O \"$1\" ] || { ls -ld \"$1\" | { read -r _ _ who _; echo \"$1 belongs to $who, not to $(id -un), so Raylith won't run from it\" >&2; }; return 1; }; \
+    echo \"$1 has to be a real folder that no other account can open, and it can't be made one, so Raylith won't run from it\" >&2; return 1; }";
+
+/// Defines `live <folder>`: prints @@running and its daemon.json when the raylithd it
+/// names is alive. Both have to be ours, and the file nobody else's to change: another
+/// account's daemon would be handed everything you type.
+const LIVE_FN: &str = "live() { ( cd \"$1\" 2>/dev/null && [ -f daemon.json ] && [ -O daemon.json ] \
+    && case \"$(ls -l daemon.json)\" in -rw-?--?--*) ;; *) false;; esac \
+    && pid=$(sed -n 's/.*\"pid\":\\([0-9]*\\).*/\\1/p' daemon.json) \
+    && [ -n \"$pid\" ] && kill -0 \"$pid\" 2>/dev/null && ps -p \"$pid\" -o args= 2>/dev/null | grep -q raylithd \
+    && [ \"$(ps -p \"$pid\" -o uid= | tr -d ' ')\" = \"$(id -u)\" ] && echo @@running && cat daemon.json ); }";
+
+/// What the folder says about itself, for whoever looks after the server.
+const ABOUT: &str = "Raylith (an editor) runs from here for this account, on every project it opens.\n\
+\n\
+raylithd    its helper. The app starts it over ssh; it listens on 127.0.0.1 only and stops when idle.\n\
+projects/   one folder per project, removed when nobody has opened it for 90 days:\n\
+\x20  folder        the project's folder\n\
+\x20  daemon.json   the running helper's port and token (gone when it stops)\n\
+\x20  daemon.log    what it did, at most 512 KB\n\
+\x20  open.json     conversations to reopen\n\
+\n\
+What was done to a project, and files deleted from it or attached, are in the project's own\n\
+.raylith folder. (If this home folder is itself opened as a project, that's this one.)\n\
+Only the account that owns this folder may open it. If that changes, raylithd puts it back or stops.\n\
+With no raylithd running, this folder can be deleted; Raylith makes it again when it next connects.\n";
+
+/// The name of the project at `root` under projects/: its path with + for / (srv+site),
+/// so a person can tell which it is. A hash is added when a character had to be replaced
+/// or the name cut, so no two projects share one.
+fn project_name(root: &str) -> String {
+    use sha2::Digest;
+    let path = root.trim_matches('/');
+    if path.is_empty() {
+        return "=root".into();
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+    let name: String = path.chars().take(100).map(|c| if c == '/' { '+' } else if plain(c) { c } else { '_' }).collect();
+    // . and .. are never a project's real path; -x and .x are fine as a folder's name here
+    if path.chars().all(plain) && path.len() <= 100 {
+        return name;
+    }
+    let id: String = sha2::Sha256::digest(root.as_bytes()).iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("{name}={id}")
+}
+
+/// Stable id of a bundled build, written to version on the host.
 fn version_of(bytes: &[u8]) -> String {
     #[allow(deprecated)] // SipHasher's fixed keys are exactly what we want: same bytes, same id
     let mut h = std::hash::SipHasher::new();
@@ -202,7 +269,8 @@ pub fn ensure(remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &s
     let probe = run(
         host,
         &format!(
-            "{SHA_FN}; cd {} 2>/dev/null || {{ echo @@nodir; exit 0; }}; echo @@raylith; pwd; uname -sm; sha .raylith/raylithd; echo",
+            "{SHA_FN}; cd {} 2>/dev/null || {{ echo @@nodir; exit 0; }}; echo @@raylith; pwd -P; pwd; uname -sm; \
+             b=$(cd && pwd -P) || exit 1; b=${{b%/}}/.raylith; echo \"$b\"; sha \"$b/raylithd\"; echo",
             crate::remote_quote(root)
         ),
         None,
@@ -210,13 +278,10 @@ pub fn ensure(remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &s
     if probe.lines().any(|l| l == "@@nodir") {
         return Err(format!("{root} doesn't exist on {host}."));
     }
-    let mut lines = probe.lines().skip_while(|l| *l != "@@raylith").skip(1);
-    let (abs, uname, installed) = (
-        lines.next().unwrap_or_default().to_string(),
-        lines.next().unwrap_or_default().to_string(),
-        lines.next().unwrap_or_default().trim().to_string(),
-    );
-    if !abs.starts_with('/') {
+    let mut lines = probe.lines().skip_while(|l| *l != "@@raylith").skip(1).map(str::to_string);
+    let mut next = || lines.next().unwrap_or_default();
+    let (abs, named, uname, base, installed) = (next(), next(), next(), next(), next());
+    if !abs.starts_with('/') || !base.starts_with('/') {
         return Err(format!("unexpected answer from {host}:\n{probe}"));
     }
     let asset = remote_asset(&uname).ok_or_else(|| format!("Raylith has no raylithd build for {uname} ({host})."))?;
@@ -224,28 +289,39 @@ pub fn ensure(remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &s
     let file = remote_dir.join(format!("raylithd-{asset}.gz"));
     let bytes = std::fs::read(&file).map_err(|e| format!("this build of Raylith is missing {} ({e}); run `cargo xtask daemon`", file.display()))?;
     let sha = sha_of(&bytes).map_err(|e| format!("{} is damaged ({e}); reinstall Raylith", file.display()))?;
-    let version = version_of(&bytes);
-    let q = crate::remote_quote(&abs);
 
     // a host that can't say what it has ("none") gets ours again
-    if installed != sha {
-        progress(format!("Installing raylithd in {abs}/.raylith on {host} ({} KB)…", bytes.len() / 1024));
-        // Unpack to a temp name and rename, so a running daemon keeps its file
-        // and an interrupted upload never leaves a broken binary behind. The folder
-        // is closed to other accounts first: nobody gets to change what's checked.
-        run(
-            host,
-            &format!(
-                "{SHA_FN}; cd {q} && mkdir -p .raylith && chmod 700 .raylith && printf '*\\n' > .raylith/.gitignore \
-                 && rm -f .raylith/raylithd.new && gzip -dc > .raylith/raylithd.new && chmod 755 .raylith/raylithd.new \
-                 && case \"$(sha .raylith/raylithd.new)\" in {sha}|none) ;; *) echo 'the upload arrived damaged' >&2; false;; esac \
-                 && mv -f .raylith/raylithd.new .raylith/raylithd && echo {version} > .raylith/version"
-            ),
-            Some(bytes),
-        )
-        .map_err(|e| format!("could not install raylithd in {abs}/.raylith on {host}: {e}"))?;
+    if installed.trim() != sha {
+        progress(format!("Installing raylithd in ~/.raylith on {host} ({} KB)…", bytes.len() / 1024));
+        upload(host, &base, &sha, bytes).map_err(|e| format!("could not install raylithd in ~/.raylith on {host}: {e}"))?;
     }
-    Ok(Installed { daemon: format!("{abs}/.raylith/raylithd"), root: abs, sha })
+    Ok(Installed { daemon: format!("{base}/raylithd"), dir: format!("{base}/projects/{}", project_name(&abs)), root: abs, named, base, sha })
+}
+
+/// Unpacks to a temp name and renames, so a running daemon keeps its file and an
+/// interrupted upload (or a full disk) leaves neither a broken program nor a piece of
+/// one. The folder is closed to other accounts first: nobody gets to change what's checked.
+fn upload(host: &str, base: &str, sha: &str, bytes: Vec<u8>) -> Result<(), String> {
+    let version = version_of(&bytes);
+    run(
+        host,
+        &format!(
+            "{SHA_FN}; {PRIVATE_FN}; umask 077; b={base}; private \"$b\" && cd \"$b\" || exit 1; true \
+             && printf '*\\n' > .gitignore && printf '%s' {about} > README \
+             && rm -f raylithd.new && gzip -dc > raylithd.new && chmod 700 raylithd.new \
+             && case \"$(sha raylithd.new)\" in {sha}|none) ;; *) echo 'the upload arrived damaged' >&2; false;; esac \
+             && mv -f raylithd.new raylithd && echo {version} > version || {{ rm -f raylithd.new; exit 1; }}",
+            base = crate::remote_quote(base),
+            about = crate::remote_quote(ABOUT),
+        ),
+        Some(bytes),
+    )
+    .map(|_| ())
+}
+
+/// The daemon.json after @@running in a script's answer.
+fn running_in(answer: &str) -> Option<DaemonState> {
+    answer.lines().skip_while(|l| *l != "@@running").nth(1).and_then(|l| serde_json::from_str(l).ok())
 }
 
 /// Connects to the raylithd already running for this project, or starts one.
@@ -255,48 +331,85 @@ pub fn ensure(remote_dir: &Path, progress: &dyn Fn(String), host: &str, root: &s
 /// in the same conversation. An outdated daemon is replaced only while it is
 /// idle; one that is mid-turn is kept until a later connect.
 pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> Result<Running, String> {
-    let dir = crate::remote_quote(&format!("{}/.raylith", i.root));
-    // Running = the pid in daemon.json is alive and really is a raylithd, and
-    // both are ours: another account's would be handed everything you type.
     let probe = run(
         host,
         &format!(
-            "cd {dir} 2>/dev/null && [ -f daemon.json ] && [ -O daemon.json ] && pid=$(sed -n 's/.*\"pid\":\\([0-9]*\\).*/\\1/p' daemon.json) \
-             && [ -n \"$pid\" ] && kill -0 \"$pid\" 2>/dev/null && ps -p \"$pid\" -o args= 2>/dev/null | grep -q raylithd \
-             && [ \"$(ps -p \"$pid\" -o uid= | tr -d ' ')\" = \"$(id -u)\" ] \
-             && {{ echo @@running; cat daemon.json; }} || echo @@none"
+            "{PRIVATE_FN}; {LIVE_FN}; b={base}; d={dir}; private \"$b\" && private \"$b/projects\" && private \"$d\" \
+             && printf '%s\\n' {root} > \"$d/folder\" || exit 1; live \"$d\"; true",
+            base = crate::remote_quote(&i.base),
+            dir = crate::remote_quote(&i.dir),
+            root = crate::remote_quote(&i.root),
         ),
         None,
-    )?;
-    let state = probe
-        .lines()
-        .skip_while(|l| *l != "@@running")
-        .nth(1)
-        .and_then(|l| serde_json::from_str::<DaemonState>(l).ok());
+    )
+    .map_err(|e| format!("could not use ~/.raylith on {host}: {e}"))?;
+    let reuse = |st: DaemonState| Running { addr: st.addr, token: st.token, root: i.root.clone() };
 
-    if let Some(st) = state {
+    if let Some(st) = running_in(&probe) {
         if st.tag == i.sha || st.busy {
             progress(if st.busy {
                 format!("Reattaching on {host}: something is still running there…")
             } else {
                 format!("Reattaching to raylithd on {host}…")
             });
-            return Ok(Running { addr: st.addr, token: st.token, root: i.root.clone() });
+            return Ok(reuse(st));
         }
         progress(format!("Restarting raylithd on {host} with the new version…"));
         run(host, &format!("kill {pid}; for n in 1 2 3 4 5 6 7 8 9 10; do kill -0 {pid} 2>/dev/null || break; sleep 0.3; done; true", pid = st.pid), None)?;
+    } else if let Some(st) = retire_old(host, i)? {
+        progress(format!("Reattaching on {host}: something is still running there…"));
+        return Ok(reuse(st));
     }
-
     progress(format!("Starting raylithd on {host}…"));
-    let root = crate::remote_quote(&i.root);
+    start(host, i)
+}
+
+/// Stops this account's other daemons for the project, and clears up after versions
+/// that kept everything in <project>/.raylith.
+///
+/// They're found by their command line, not by the pid in a file others may have
+/// written. An idle one is stopped. A busy one is kept, and returned to connect to if
+/// its daemon.json is still only ours; otherwise it finishes by itself and goes at a
+/// later connect, or once it's been idle for a day. When nobody has one running from the
+/// project, its program, version and state go; the log and the conversations to reopen
+/// move to ~/.raylith if they're still ours, as they're acted on. raylithd sees to the
+/// trash and attachments, which stay in the project.
+fn retire_old(host: &str, i: &Installed) -> Result<Option<DaemonState>, String> {
+    let answer = run(
+        host,
+        &format!(
+            "{LIVE_FN}; r={root}; n={named}; b={base}; d={dir}; o=${{r%/}}/.raylith; \
+             old() {{ ps -ww \"$@\" -o pid= -o args= 2>/dev/null | while read -r p a; do case \"$a\" in \
+                 *raylithd*\" -root $r \"*\" -state \"*|*raylithd*\" -root $n \"*\" -state \"*) s=${{a#* -state }}; echo \"$p ${{s%% -tag *}}\";; esac; done; }}; \
+             old -U \"$(id -u)\" | while read -r p s; do \
+                 if grep -q '\"busy\":true' \"$s\" 2>/dev/null; then live \"${{s%/*}}\"; continue; fi; \
+                 kill \"$p\"; for t in 1 2 3 4 5 6 7 8 9 10; do kill -0 \"$p\" 2>/dev/null || break; sleep 0.3; done; \
+             done; \
+             [ -d \"$o\" ] && [ ! -L \"$o\" ] && ! old -A | grep -q '/\\.raylith/daemon\\.json$' && cd \"$o\" || exit 0; \
+             rm -f daemon.json daemon.json.tmp; [ \"$o\" = \"$b\" ] || rm -f raylithd raylithd.new version; \
+             for f in open.json daemon.log; do [ -f $f ] && [ ! -L $f ] && [ -O $f ] && [ ! -e \"$d/$f\" ] && mv $f \"$d/\"; done; \
+             true",
+            root = crate::remote_quote(&i.root),
+            named = crate::remote_quote(&i.named),
+            base = crate::remote_quote(&i.base),
+            dir = crate::remote_quote(&i.dir),
+        ),
+        None,
+    )?;
+    Ok(running_in(&answer))
+}
+
+/// Starts the raylithd that `ensure` put there, if it still is that one.
+fn start(host: &str, i: &Installed) -> Result<Running, String> {
     let out = run(
         host,
         &format!(
             "{SHA_FN}; case \"$(sha {daemon})\" in {sha}|none) ;; *) echo 'the raylithd there is not the one Raylith installed: connect again to replace it' >&2; exit 1;; esac; \
-             {daemon} -root {root} -listen 127.0.0.1:0 -state {state} -tag {tag} -idle-exit 24h -detach",
+             {daemon} -root {root} -listen 127.0.0.1:0 -state {state} -tag {sha} -idle-exit 24h -detach; \
+             s=$?; [ $s != 126 ] || echo 'programs are not allowed to run from its folder there (the disk may be mounted noexec)' >&2; exit $s",
             daemon = crate::remote_quote(&i.daemon),
-            state = crate::remote_quote(&format!("{}/.raylith/daemon.json", i.root)),
-            tag = i.sha,
+            root = crate::remote_quote(&i.root),
+            state = crate::remote_quote(&format!("{}/daemon.json", i.dir)),
             sha = i.sha,
         ),
         None,
@@ -319,5 +432,19 @@ mod tests {
         assert_eq!(remote_asset("SunOS i86pc"), None);
         assert_eq!(version_of(b"abc"), version_of(b"abc"));
         assert_ne!(version_of(b"abc"), version_of(b"abd"));
+    }
+
+    #[test]
+    fn each_project_has_a_folder_of_its_own() {
+        assert_eq!(project_name("/srv/site"), "srv+site");
+        assert_eq!(project_name("/home/ann/my.site-2"), "home+ann+my.site-2");
+        assert_eq!(project_name("/"), "=root");
+        // where a character's replaced, the hash keeps them apart
+        assert!(project_name("/srv/my site").starts_with("srv+my_site="));
+        for (a, b) in [("/srv/my site", "/srv/my_site"), ("/srv/a+b", "/srv/a/b"), ("/srv/a b", "/srv/a'b"), ("/=root", "/"), ("/srv/é", "/srv/è")] {
+            assert_ne!(project_name(a), project_name(b));
+        }
+        let long = format!("/srv/{}", "x".repeat(300));
+        assert!(project_name(&long).len() < 120 && project_name(&long) != project_name(&format!("{long}y")));
     }
 }

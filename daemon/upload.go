@@ -14,6 +14,19 @@ import (
 // and the one with done renames it into place. Existing files are kept unless
 // overwrite is set.
 
+// uploadTo is where an upload to rel goes: .raylith/attachments/… is this login's part
+// of the project's .raylith.
+func (s *Server) uploadTo(rel string) (string, error) {
+	rest, own := strings.CutPrefix(rel, ".raylith/")
+	if !own {
+		return s.resolve(rel)
+	}
+	abs := filepath.Join(s.kept, filepath.FromSlash(rest))
+	if !within(filepath.Join(s.kept, "attachments"), abs) {
+		return "", errors.New("can't upload to " + rel)
+	}
+	return abs, s.makeKept("attachments")
+}
 
 func (s *Server) fsUpload(c *Conn, raw json.RawMessage) (any, error) {
 	p, err := decode[struct {
@@ -29,7 +42,7 @@ func (s *Server) fsUpload(c *Conn, raw json.RawMessage) (any, error) {
 	if p.Path == "" || strings.HasSuffix(p.Path, "/") {
 		return nil, errors.New("upload needs a file name")
 	}
-	abs, err := s.resolve(p.Path)
+	abs, err := s.uploadTo(filepath.ToSlash(p.Path))
 	if err != nil {
 		return nil, err
 	}
@@ -42,11 +55,6 @@ func (s *Server) fsUpload(c *Conn, raw json.RawMessage) (any, error) {
 			return nil, errors.New(p.Path + " is a folder")
 		}
 		return nil, errors.New(p.Path + " already exists")
-	}
-	if rel := filepath.ToSlash(p.Path); rel == ".raylith" || strings.HasPrefix(rel, ".raylith/") {
-		if err := ensureRaylithDir(filepath.Join(s.root, ".raylith")); err != nil { // keeps it out of git
-			return nil, err
-		}
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return nil, err

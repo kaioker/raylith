@@ -58,8 +58,8 @@ impl AgentPane {
         }));
     }
 
-    /// Images go in the message itself; anything else is put under .raylith/attachments
-    /// on the host, where the agent reads it.
+    /// Images go in the message itself; anything else is put in the
+    /// project's .raylith on the host, where the agent reads it.
     pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let (images, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| {
             image_type(p).is_some() && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= IMAGE_MAX)
@@ -103,6 +103,8 @@ impl AgentPane {
         cx.notify();
         let rpc = self.rpc.clone();
         self._tasks.push(cx.spawn(async move |this, cx| {
+            // your login's part of .raylith (an older daemon still running has one for all)
+            let kept = rpc.call("info", serde_json::json!({})).await.ok().and_then(|v| v["kept"].as_str().map(String::from));
             let mut failed = None;
             for (i, it) in items.iter().enumerate() {
                 let name = base(&it.remote).to_string();
@@ -123,7 +125,10 @@ impl AgentPane {
                 }
                 match failed {
                     Some(e) => this.error(format!("Upload stopped: {e}")),
-                    None => this.uploads.extend(names),
+                    None => {
+                        let kept = kept.unwrap_or_else(|| format!("{}/.raylith", this.root.trim_end_matches('/')));
+                        this.uploads.extend(names.iter().map(|n| format!("{kept}/{}", n.trim_start_matches(".raylith/"))));
+                    }
                 }
                 cx.notify();
             });
@@ -135,8 +140,7 @@ impl AgentPane {
         if self.uploads.is_empty() {
             return None;
         }
-        let root = self.root.trim_end_matches('/');
-        let list = self.uploads.iter().map(|p| format!("- {root}/{p}")).collect::<Vec<_>>().join("\n");
+        let list = self.uploads.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n");
         let names = self.uploads.drain(..).map(|p| base(&p).to_string()).collect();
         Some((format!("<ide_attached_files>The user attached these files to this message. Read them:\n{list}</ide_attached_files>"), names))
     }

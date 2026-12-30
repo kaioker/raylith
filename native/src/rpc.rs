@@ -38,6 +38,8 @@ struct Inner {
     closed: AtomicBool,
     /// what broke it, when it wasn't simply closed
     why: Mutex<String>,
+    /// `why` came from the daemon
+    said: AtomicBool,
 }
 
 impl Rpc {
@@ -91,6 +93,7 @@ impl Rpc {
             streams: Mutex::default(),
             closed: AtomicBool::new(false),
             why: Mutex::default(),
+            said: AtomicBool::new(false),
         });
         (Rpc(inner), out_rx)
     }
@@ -108,6 +111,11 @@ impl Rpc {
             return Err(self.0.disconnected());
         }
         rx.await.unwrap_or_else(|_| Err(self.0.disconnected()))
+    }
+
+    /// The daemon's own words as it stopped, if it said why.
+    pub fn stopped_by(&self) -> Option<String> {
+        self.0.said.load(Ordering::SeqCst).then(|| self.0.why.lock().unwrap().clone())
     }
 
     /// The socket has closed: every call from now on fails.
@@ -160,6 +168,10 @@ impl Inner {
                         if let Ok(v) = serde_json::from_str::<Value>(&t) {
                             self.dispatch(v);
                         }
+                    }
+                    Some(Ok(Message::Close(Some(f)))) if !f.reason.is_empty() => {
+                        self.said.store(true, Ordering::SeqCst);
+                        break f.reason.to_string();
                     }
                     Some(Ok(_)) => {}
                     Some(Err(e)) => break e.to_string(),
@@ -240,5 +252,26 @@ mod tests {
             assert_eq!(got, Ok(20 << 20));
             drop(server.await);
         });
+    }
+
+    /// raylithd says why it stops as it hangs up; one that's just gone has no reason.
+    #[test]
+    fn a_daemon_that_stops_says_why() {
+        for (said, want) in [(Some("its folder was removed"), Some("its folder was removed")), (None, None)] {
+            smol::block_on(async {
+                let listener = smol::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+                let url = format!("ws://{}/ws", listener.local_addr().expect("bound"));
+                let server = smol::spawn(async move {
+                    let (stream, _) = listener.accept().await.expect("a client");
+                    let mut ws = async_tungstenite::accept_async(stream).await.expect("a handshake");
+                    let frame = said.map(|why| async_tungstenite::tungstenite::protocol::CloseFrame { code: 1001.into(), reason: why.into() });
+                    let _ = ws.close(frame).await;
+                });
+                let rpc = Rpc::connect(&url, "t").await.expect("connected");
+                let _ = rpc.subscribe("_closed").recv().await;
+                assert_eq!(rpc.stopped_by().as_deref(), want);
+                server.await;
+            });
+        }
     }
 }

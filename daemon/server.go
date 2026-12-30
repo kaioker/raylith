@@ -7,7 +7,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,6 +48,9 @@ type handler func(c *Conn, params json.RawMessage) (any, error)
 
 type Server struct {
 	root     string
+	own      string       // where the daemon's own files are: beside -state (ownfolder.go)
+	kept     string       // where deleted and attached files go, in the project (sitefolder.go)
+	activity *activityLog // what's done to the project; nil on your own computer
 	token    string
 	agent    *Agents
 	watcher  *Watcher
@@ -92,7 +97,7 @@ var upgrader = websocket.Upgrader{
 }
 
 func NewServer(root, token string, ac AgentConfig) *Server {
-	s := &Server{root: root, token: token, conns: map[*Conn]struct{}{}}
+	s := &Server{root: root, own: filepath.Join(root, ".raylith"), kept: filepath.Join(root, ".raylith"), token: token, conns: map[*Conn]struct{}{}}
 	s.agent = NewAgents(s, ac)
 	s.watcher = StartWatcher(s, raiseFileLimit())
 	s.handlers = map[string]handler{
@@ -136,18 +141,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	s.mu.Lock()
 	s.conns[c] = struct{}{}
+	first := len(s.conns) == 1 // a window has several connections
 	s.mu.Unlock()
 	log.Printf("client connected (%s)", r.RemoteAddr)
+	if first {
+		s.activity.note("connected")
+	}
 
 	defer func() {
 		s.mu.Lock()
 		delete(s.conns, c)
+		last := len(s.conns) == 0
 		s.mu.Unlock()
 		c.gone.Store(true)
 		s.terms.detach(c) // its shells stay for the next window
 		s.logins.drop(c)
 		ws.Close()
 		log.Print("client disconnected")
+		if last {
+			s.activity.note("disconnected")
+		}
 	}()
 
 	for {
@@ -186,6 +199,9 @@ func (c *Conn) dispatch(req request) {
 		return
 	}
 	result, err := h(c, req.Params)
+	if err == nil || result != nil {
+		c.srv.activity.did(req.Method, req.Params, result)
+	}
 	if err != nil {
 		c.send(response{ID: req.ID, Error: err.Error()})
 		return
@@ -283,6 +299,19 @@ func (s *Server) broadcastAgent(ev event, sid string) {
 	}
 }
 
+// hangUp tells every window why the daemon is about to stop, and closes it.
+func (s *Server) hangUp(why string) {
+	if len(why) > 120 { // a close message has room for 123 bytes
+		why = strings.ToValidUTF8(why[:117], "") + "…"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msg := websocket.FormatCloseMessage(websocket.CloseGoingAway, why)
+	for c := range s.conns {
+		c.ws.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+	}
+}
+
 func (s *Server) Shutdown() {
 	s.removeState() // first, so a window connecting now starts a new daemon rather than this one
 	s.agent.saveOpen(s.openPath)
@@ -297,6 +326,7 @@ func (s *Server) handleInfo(c *Conn, _ json.RawMessage) (any, error) {
 		"os":       runtime.GOOS,
 		"hostname": host,
 		"version":  protocolVersion,
+		"kept":     filepath.ToSlash(s.kept),
 		"build":    s.state.Tag, // the app's id for this daemon's build: its hash
 	}, nil
 }

@@ -92,6 +92,8 @@ type Session struct {
 	handoffDue bool // the agent switched to hasn't been told what happened yet
 	histBase   int  // history events dropped from the front (guarded by Agents.hmu)
 
+	deeds deeds // what the agent is doing to the project (activity.go)
+
 	// guarded by a.hmu
 	history   []event
 	truncated bool
@@ -572,6 +574,7 @@ func (s *Session) onLine(cmd *exec.Cmd, line []byte) {
 	}
 	// Partial text deltas are only for live typing; the final message replaces them.
 	s.a.emit(s, "agent", map[string]any{"sid": s.ID, "m": lighten(line)}, head.Type != "stream_event")
+	s.a.srv.activity.agentDid(&s.deeds, "Claude", head.Type, line)
 	if statusChanged {
 		s.a.broadcastStatus(s)
 	}

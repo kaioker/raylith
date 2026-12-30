@@ -37,7 +37,7 @@ func (a *Agents) saveOpen(path string) {
 		os.Remove(path)
 		return
 	}
-	ensureRaylithDir(filepath.Dir(path))
+	os.MkdirAll(filepath.Dir(path), 0o700)
 	b, _ := json.Marshal(out)
 	if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
 		log.Printf("noting open conversations: %v", err)

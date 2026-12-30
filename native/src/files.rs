@@ -697,13 +697,13 @@ impl FileTree {
         }
     }
 
-    /// Asks once, then moves `paths` to .raylith/trash on the host.
+    /// Asks once, then moves `paths` to the trash in the project's .raylith on the host.
     fn confirm_trash(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let what = if paths.len() == 1 { base_name(&paths[0]).to_string() } else { format!("{} items", paths.len()) };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Move {what} to .raylith/trash?"),
-            Some("It goes to the project's .raylith/trash folder on the host, where you can get it back for at least a day (30 days if there's room)."),
+            &format!("Move {what} to Raylith's trash?"),
+            Some("It goes to the trash in this project's .raylith folder on the server, where you can get it back for at least a day (30 days if there's room)."),
             &["Move to Trash", "Cancel"],
             cx,
         );

@@ -104,6 +104,7 @@ func (ts *Terms) open(c *Conn, reqID int64, raw json.RawMessage) {
 		return
 	}
 	c.send(response{ID: reqID, Result: map[string]any{"id": t.id}})
+	c.srv.activity.note("opened a terminal")
 	go func() {
 		buf := make([]byte, 32<<10)
 		for {

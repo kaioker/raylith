@@ -24,3 +24,25 @@ func ownerOf(st os.FileInfo) (owner, group string, created int64) {
 	}
 	return owner, group, birthTime(sys)
 }
+
+// groupOf is a file's group, by number.
+func groupOf(st os.FileInfo) int {
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		return int(sys.Gid)
+	}
+	return -1
+}
+
+// links is how many names a file has.
+func links(st os.FileInfo) uint64 {
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		return uint64(sys.Nlink)
+	}
+	return 1
+}
+
+// isOurs: the file belongs to the account raylithd runs as.
+func isOurs(st os.FileInfo) bool {
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	return ok && int(sys.Uid) == os.Geteuid()
+}

@@ -304,7 +304,7 @@ func TestIdleExitWaitsForACommand(t *testing.T) {
 	}
 	root := filepath.Join(dir, "project")
 	os.MkdirAll(root, 0o755)
-	state := filepath.Join(root, ".raylith", "daemon.json")
+	state := filepath.Join(dir, "own", "daemon.json")
 	cmd := exec.Command(bin, "-root", root, "-state", state, "-idle-exit", "1s", "-claude", "no-claude", "-codex", "no-codex")
 	cmd.Env = append(os.Environ(), "HOME="+dir, "SHELL=/bin/sh")
 	out, _ := cmd.StdoutPipe()

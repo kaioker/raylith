@@ -34,8 +34,8 @@ func TestIdleExitAndReopen(t *testing.T) {
 	transcript := `{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"hello there"}}` + "\n" +
 		`{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}` + "\n"
 	os.WriteFile(filepath.Join(proj, id+".jsonl"), []byte(transcript), 0o644)
-	state := filepath.Join(root, ".raylith", "daemon.json")
-	open := filepath.Join(root, ".raylith", "open.json")
+	own := filepath.Join(dir, "own", "projects", "project")
+	state, open := filepath.Join(own, "daemon.json"), filepath.Join(own, "open.json")
 
 	start := func() (*exec.Cmd, chan struct{}, string, string) {
 		cmd := exec.Command(bin, "-root", root, "-state", state, "-idle-exit", "1s", "-claude", filepath.Join(dir, "no-claude"), "-codex", filepath.Join(dir, "no-codex"))

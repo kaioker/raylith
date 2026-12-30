@@ -307,6 +307,7 @@ func messages(a *Agents, s *Session) ([]string, []map[string]any) {
 
 func TestCodexTurn(t *testing.T) {
 	a, s := newCodexTest(t, "gpt-5-mini")
+	a.srv.activity = newActivityLog(a.srv.root, "ann")
 	if err := a.codexSend(s, "hi", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -360,6 +361,10 @@ func TestCodexTurn(t *testing.T) {
 	check(5, []string{"message", "content", "0", "is_error"}, false)
 	check(6, []string{"message", "content", "0", "input", "new_string"}, "fn a() { b() }")
 	check(11, []string{"is_error"}, nil)
+	b, _ := os.ReadFile(filepath.Join(a.srv.root, a.srv.activity.file))
+	if got := string(b); !strings.Contains(got, "  Codex changed a file outside this project\n") || !strings.HasSuffix(got, "  Codex ran 1 command\n") {
+		t.Errorf("activity: %q", got)
+	}
 }
 
 func TestCodexModeAndModel(t *testing.T) {

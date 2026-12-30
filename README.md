@@ -15,7 +15,7 @@ Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd
 ```
 Raylith Editor (Rust + GPUI)
   └─ ssh -L 127.0.0.1:LOCAL:127.0.0.1:REMOTE host …     your own ssh, your keys
-       └─ raylithd (Go, one static binary in <project>/.raylith/)
+       └─ raylithd (Go, one static binary in ~/.raylith/)
             ├─ files: list, read, write, search names (@), watch for changes
             ├─ terminal: a real PTY (openpty; ConPTY on Windows)
             ├─ git: changes, history, any file at any commit; gh for GitHub, glab for GitLab
@@ -26,7 +26,7 @@ Raylith Editor (Rust + GPUI)
 
 - **Your subscription, not the API.** raylithd runs the real `claude` CLI, logged in with your Pro or Max plan. It removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from Claude's environment so a stray key can't switch you to per-token billing (`-allow-api-key` turns that off). Raylith never reads or stores credentials.
 - **Nothing exposed.** The daemon listens on `127.0.0.1` only, with a random token per run, and runs as you (no root). The app reaches it through one ssh port forward per window.
-- **One daemon per project.** It lives in `<project>/.raylith/` (with a `*` `.gitignore`, so it never shows as a change, and the file tree hides it) and runs detached, so it outlives the window: see [Leaving and coming back](#leaving-and-coming-back).
+- **One daemon per project.** It runs from `~/.raylith`, never from the project ([What's on the server](#whats-on-the-server)), and detached, so it outlives the window: see [Leaving and coming back](#leaving-and-coming-back).
 
 ## Using Raylith
 
@@ -49,9 +49,43 @@ Host firewall
 
 Raylith lists it as **ssh only**, asks for no folder and installs nothing on it. Connecting opens a window with just a terminal, logged in with your own `ssh`, which asks for keys and passwords right there. When the login ends, any key starts it again.
 
-On connect, Raylith installs raylithd in the project (`/srv/site` → `/srv/site/.raylith/raylithd`), uploading its own build unless the one there has the same SHA-256, which is checked again right before it starts: a program somebody swapped in is replaced, never run. (`.raylith/version` is only there to read.) `.raylith` is private to your account. Hosts can be Linux, macOS or FreeBSD, amd64 or arm64; you need write access to the folder.
+On connect, Raylith installs raylithd if the server doesn't have this build of it yet. Hosts can be Linux, macOS or FreeBSD, amd64 or arm64.
 
 **Every server has its own color**, so a prompt doesn't go to the wrong one: it's the accent all over that server's windows, from the lines along the top and bottom to your messages, the message box, buttons and what's selected. The hosts screen and settings are Raylith's own, and teal. It's picked the first time you connect; click the server's name in the bottom-left corner to change it. Windows are titled after their server, e.g. `CEDAR - Raylith`.
+
+### What's on the server
+
+Two folders, the same on every server, with nothing to set up. `~/.raylith` is about Raylith; `.raylith` in the project is about the project:
+
+```
+~/.raylith/                 only your login can open it
+├── README                  says what this is
+├── raylithd                the helper: one copy for all projects (about 7.5 MB)
+└── projects/
+    └── srv+site/           /srv/site
+        ├── folder          the project's folder
+        ├── daemon.json     the running helper's port and token
+        ├── daemon.log      how the helper is doing (cut at 512 KB)
+        └── open.json       conversations to reopen
+
+/srv/site/.raylith/         in the project, on its own disk
+├── README                  says what this is
+└── ann/                    one per login that used it
+    ├── activity.log        what ann did to the project through Raylith (cut at 512 KB)
+    ├── trash/              what ann deleted in Raylith; only ann can open it
+    └── attachments/        what ann attached to conversations; only ann can open it
+```
+
+- **Why the helper isn't in the project:** its token is as good as a shell as your login, and a site's owner and permissions are often reset by scripts. Nothing in the project's `.raylith` is run or trusted.
+- **Why the rest isn't in your home folder:** it can get big, and home folders are often on a small system partition.
+- **What's in the activity log:** a line for each file saved, created, renamed, deleted, uploaded or attached, each commit and push, each file an agent changed (once a turn) and how many commands it ran, and when you connected, sent the agent a message or opened a terminal. Never what's in a file, a message or a command, as those can hold passwords, and not what's typed in a terminal. Whoever may use the project can read it; its owner can also change it, so it's a record, not proof.
+- **Several people:** each login has its own helper, token and conversations, also on the same project. People who share a login share all of it.
+- **It guards itself.** `~/.raylith` is checked on every connect and every second while raylithd runs. If its permissions were loosened they're put back, and logged. If other accounts could have read the token, or the folder was replaced or given to another account, raylithd stops, which ends what's running in it, and the window says why; the next connect has a new token.
+- **The program is the one the app shipped:** its SHA-256 is checked when you connect and again right before it starts, so one that somebody swapped in is replaced, never run.
+- **Older versions** (up to 26.53.18) ran from the project's `.raylith`. The first connect removes the program and token there, once nothing is running from it.
+- **To remove Raylith** from a server, stop raylithd and delete both.
+
+On your own computer raylithd ends with the window, and trash and the like are in the project's `.raylith`.
 
 ### The window
 
@@ -69,7 +103,7 @@ The conversation with Claude leads: it's the first tab, and files, diffs and mor
 
 - **Several conversations at once**, each its own `claude` process on the host. Clicking the title opens a menu that starts a new one and lists the open ones (a spinner for working, a dot for waiting for you) and **past conversations** in this folder, read from Claude Code's own session files. Closing a tab leaves its conversation running.
 - **You see where it is.** The strip under the tabs says what Claude is doing ("Running cargo test"), and the message box has a spinner and how long it's been at it. The conversation glides along as messages come in and fades out where it goes on behind the box. An answer stops moving once its first line is at the top, so you can read it from the start while the rest is written. Scroll up and it stays put; **Jump to current** takes you back.
-- **It sees what you see.** The file you last looked at and your selection in it go with your message, and so do files you select in the tree (chips above the box; click one to stop sharing it). `@` completes project files and folders, and you can paste images. **Attach** under the box opens a file browser for files on this computer, or drop them on the conversation: each is an "attached" chip (× takes it off). Images go in the message, anything else is uploaded to `.raylith/attachments/` and the agent is told where. Messages, thinking, warnings and what commands said can be selected and copied; errors also have a copy button. `Cmd/Ctrl+L` brings the tree's selection or the terminal's along.
+- **It sees what you see.** The file you last looked at and your selection in it go with your message, and so do files you select in the tree (chips above the box; click one to stop sharing it). `@` completes project files and folders, and you can paste images. **Attach** under the box opens a file browser for files on this computer, or drop them on the conversation: each is an "attached" chip (× takes it off). Images go in the message, anything else is uploaded to the project's `.raylith` and the agent is told where. Messages, thinking, warnings and what commands said can be selected and copied; errors also have a copy button. `Cmd/Ctrl+L` brings the tree's selection or the terminal's along.
 - **Permission prompts are cards**: Allow, Deny, or "Tell Claude instead…" to deny with your own words. In "Ask before edits" mode an edit opens as a diff you can change before **Accept**, or **Reject**.
 - **Plans and questions.** A plan arrives as a card: approve it into editing (automatic or with prompts) or keep planning with feedback. Multiple-choice questions are buttons.
 - **Tools at a glance.** Shell commands look like the terminal, dark with a `$` and the terminal's colors; click one to see all of it and what it said. That opens them all, in every conversation and from then on, until you fold one with the caret at its end. One that fails opens by itself. Edits show the lines that went and came, with how many of each; click one to fold it, and they all fold and stay that way until you open one. Thinking streams in; click its first line to fold it to the word "Thinking", and all of them fold, in every conversation and from then on, until you open one again. Code in a reply looks like the terminal too, with a button that copies it; a block of commands has another that puts it at the terminal's prompt, where Enter runs it (in another terminal if that one is busy). Your messages and Claude's replies are rounded cards; thinking and tool cards are square. What Claude says is the brightest; its other tools are a shade darker, and its thinking darker still.
@@ -97,7 +131,7 @@ A conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** under t
 
 ### Files and git
 
-- **Files.** A click selects (and shares the selection with your next message), another lets go, Shift extends, Cmd/Ctrl adds or removes; double-click or Enter opens. Open folders show indent guides. Right-click for **Open**, **Inspect** (size, lines, encoding, dates, permissions, symlink target, git status, last commit), **Copy Path** and **Copy Relative Path**, **Show in Finder** (File Explorer on Windows; projects on this computer), **Rename…** (F2), **Duplicate** (a copy beside it, named as Finder names them: `name copy.ext`, then `name copy 2.ext`; folders whole), **New File…**, **New Folder…** and **Delete** (Cmd+Backspace). Delete moves things to `.raylith/trash/<time>/`.
+- **Files.** A click selects (and shares the selection with your next message), another lets go, Shift extends, Cmd/Ctrl adds or removes; double-click or Enter opens. Open folders show indent guides. Right-click for **Open**, **Inspect** (size, lines, encoding, dates, permissions, symlink target, git status, last commit), **Copy Path** and **Copy Relative Path**, **Show in Finder** (File Explorer on Windows; projects on this computer), **Rename…** (F2), **Duplicate** (a copy beside it, named as Finder names them: `name copy.ext`, then `name copy 2.ext`; folders whole), **New File…**, **New Folder…** and **Delete** (Cmd+Backspace). Delete moves things to `trash/<time>/` in the project's `.raylith`.
 - **Uploads.** Drop files from your computer onto the tree to upload them: onto a folder, a file (its folder) or empty space (the project). Folders keep their structure, large files go up in 1 MB pieces with progress, and Raylith asks once before replacing anything.
 - **Live files.** Files changed on disk reload in their tabs; a tab with unsaved edits gets a ⚠ instead, and saving asks before overwriting.
 - **Unsaved files.** Closing a window, disconnecting or quitting asks first when files have unsaved changes. Quitting asks once for every window, naming the files.
@@ -125,12 +159,12 @@ The terminals come back too, with what they said and whatever is still running i
 
 Two settings decide the rest, for Raylith and per server (**When you leave**):
 
-- **Close the server's helper:** how long raylithd waits once no window is connected and nothing is running or waiting for you before it exits: right away, 15 minutes up to a week, or never (default 24 hours). Before exiting it notes the Claude conversations it had open (`.raylith/open.json`), and the next daemon reopens them, idle; the window layout goes with it.
+- **Close the server's helper:** how long raylithd waits once no window is connected and nothing is running or waiting for you before it exits: right away, 15 minutes up to a week, or never (default 24 hours). Before exiting it notes the Claude conversations it had open (`open.json`), and the next daemon reopens them, idle; the window layout goes with it.
 - **Prompts still running:** when you close or disconnect the last window on a project, **Leave them running** (default) or **Stop them**: questions are turned down and each turn interrupted, so Claude ends its commands.
 
-The daemon records itself in `.raylith/daemon.json` (pid, port, token, build, busy; mode 0600) so windows find and reuse it, and logs to `.raylith/daemon.log` (trimmed past 2 MB). A newer build replaces it only while it's idle. Replacing it ends any shell sitting at its prompt.
+The daemon records itself in `daemon.json` (pid, port, token, build, busy; mode 0600) so windows find and reuse it. A newer build replaces it only while it's idle. Replacing it ends any shell sitting at its prompt.
 
-**It cleans up after itself.** Claude Code keeps every version it installs (~300 MB each); raylithd removes old ones from `~/.local/share/claude/versions`, keeping the one in use, anything newer and anything running (`-keep-claude-versions` turns this off). It empties `.raylith/trash` of deletes older than 30 days and of whatever doesn't fit in 200 MB counting from the newest, always keeping the last 24 hours (`-trash-days`, `-trash-mb`; 0 means no limit).
+**It cleans up after itself.** A new version replaces the old program, so there's only ever one. Claude Code keeps every version it installs (~300 MB each); raylithd removes old ones from `~/.local/share/claude/versions`, keeping the one in use, anything newer and anything running (`-keep-claude-versions` turns this off). It empties the trash of deletes older than 30 days and of whatever doesn't fit in 200 MB counting from the newest, always keeping the last 24 hours (`-trash-days`, `-trash-mb`; 0 means no limit). Files you attached go after 90 days (they're copies), and so does what `~/.raylith` has on a project nobody opened for that long. It does this for all your projects on the server, whichever one you open.
 
 ## Requirements
 

@@ -33,6 +33,8 @@ func (s *Session) emitMsg(m map[string]any) {
 		return
 	}
 	s.a.emit(s, "agent", map[string]any{"sid": s.ID, "m": lighten(b)}, m["type"] != "stream_event")
+	kind, _ := m["type"].(string)
+	s.a.srv.activity.agentDid(&s.deeds, "Codex", kind, b)
 }
 
 func assistant(block map[string]any) map[string]any {
