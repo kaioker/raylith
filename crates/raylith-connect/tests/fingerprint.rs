@@ -152,19 +152,29 @@ fn only_the_shipped_daemon_runs_from_a_private_folder() {
     assert_eq!(start_or_reuse(&quiet, "web", &i).unwrap().token, "t");
     assert!(old.try_wait().unwrap().is_none(), "a busy daemon was stopped");
     assert_eq!(h.starts(), 1);
-    stop(&h.read("daemon.json"));
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    // idle: stopped, whoever its file belongs to; only what you deleted and attached is left in the project
+    // idle by the next connect: stopped and cleared up, and the new one's left alone
+    let clean = || {
+        let mut left: Vec<_> = std::fs::read_dir(h.project.join(".raylith")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [".gitignore", "attachments", "trash"]); // raylithd sees to these
+    };
     std::fs::write(&state, "{\"pid\":1,\"busy\":false}").unwrap();
     let reaper = std::thread::spawn(move || old.wait()); // or it stays as a zombie
     assert_eq!(start_or_reuse(&quiet, "web", &i).unwrap().token, "t");
     reaper.join().unwrap().unwrap();
-    let mut left: Vec<_> = std::fs::read_dir(h.project.join(".raylith")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    left.sort();
-    assert_eq!(left, [".gitignore", "attachments", "trash"]);
+    assert_eq!(h.starts(), 1, "the new one was stopped");
+    clean();
     for moved in ["daemon.log", "open.json"] {
         assert_eq!(h.read(moved), "old", "{moved} didn't move");
     }
+    stop(&h.read("daemon.json"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // an older version was used again, from another computer: the same, though there's a log by now
+    let mut old = h.old_install(false);
+    let reaper = std::thread::spawn(move || old.wait());
+    assert_eq!(start_or_reuse(&quiet, "web", &i).unwrap().token, "t");
+    reaper.join().unwrap().unwrap();
+    clean();
     assert_eq!(h.read("folder").trim(), h.project.to_str().unwrap());
 
     // the next connect finds it running

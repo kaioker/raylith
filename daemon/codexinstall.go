@@ -66,7 +66,7 @@ func (a *Agents) codexStatus() (codexStatus, error) {
 	if runtime.GOOS == "windows" {
 		return codexStatus{InstallCmd: codexInstallWindows()}, nil
 	}
-	script, err := writeCodexInstaller()
+	script, err := writeCodexInstaller(a.srv.own)
 	if err != nil {
 		return codexStatus{}, err
 	}
@@ -111,9 +111,13 @@ func withCodexNode(env []string) []string {
 }
 
 // writeCodexInstaller writes the install script where it can be read before it runs.
-func writeCodexInstaller() (string, error) {
+// On a host that's in ~/.raylith, with all that's Raylith's (own is a project's folder there).
+func writeCodexInstaller(own string) (string, error) {
 	pkg, node := codexDirs()
 	dir := filepath.Join(filepath.Dir(pkg), "raylith")
+	if projects := filepath.Dir(own); filepath.Base(projects) == "projects" {
+		dir = filepath.Dir(projects)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -122,6 +126,14 @@ func writeCodexInstaller() (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// dropOldInstaller removes it from where versions up to 26.53.19 had it on a host.
+func dropOldInstaller() {
+	pkg, _ := codexDirs()
+	dir := filepath.Join(filepath.Dir(pkg), "raylith")
+	os.Remove(filepath.Join(dir, "install-codex.sh"))
+	os.Remove(dir) // when empty
 }
 
 // codexInstaller is the script, for a host of this kind.

@@ -222,6 +222,7 @@ const LIVE_FN: &str = "live() { ( cd \"$1\" 2>/dev/null && [ -f daemon.json ] &&
 const ABOUT: &str = "Raylith (an editor) runs from here for this account, on every project it opens.\n\
 \n\
 raylithd    its helper. The app starts it over ssh; it listens on 127.0.0.1 only and stops when idle.\n\
+install-codex.sh  what Install Codex runs, if this account has no Codex\n\
 projects/   one folder per project, removed when nobody has opened it for 90 days:\n\
 \x20  folder        the project's folder\n\
 \x20  daemon.json   the running helper's port and token (gone when it stops)\n\
@@ -335,7 +336,9 @@ pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> R
         host,
         &format!(
             "{PRIVATE_FN}; {LIVE_FN}; b={base}; d={dir}; private \"$b\" && private \"$b/projects\" && private \"$d\" \
-             && printf '%s\\n' {root} > \"$d/folder\" || exit 1; live \"$d\"; true",
+             && printf '%s\\n' {root} > \"$d/folder\" || exit 1; live \"$d\"; \
+             o={root}; o=${{o%/}}/.raylith; [ \"$o\" = \"$b\" ] || for f in raylithd version daemon.json daemon.log open.json; do \
+                 [ ! -e \"$o/$f\" ] || {{ echo; echo @@old; break; }}; done; true",
             base = crate::remote_quote(&i.base),
             dir = crate::remote_quote(&i.dir),
             root = crate::remote_quote(&i.root),
@@ -346,6 +349,10 @@ pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> R
     let reuse = |st: DaemonState| Running { addr: st.addr, token: st.token, root: i.root.clone() };
 
     if let Some(st) = running_in(&probe) {
+        // an older version's daemon was busy when this one started: it may be done now
+        if probe.lines().any(|l| l == "@@old") {
+            let _ = retire_old(host, i, true); // only tidying: it's tried again at the next connect
+        }
         if st.tag == i.sha || st.busy {
             progress(if st.busy {
                 format!("Reattaching on {host}: something is still running there…")
@@ -356,7 +363,7 @@ pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> R
         }
         progress(format!("Restarting raylithd on {host} with the new version…"));
         run(host, &format!("kill {pid}; for n in 1 2 3 4 5 6 7 8 9 10; do kill -0 {pid} 2>/dev/null || break; sleep 0.3; done; true", pid = st.pid), None)?;
-    } else if let Some(st) = retire_old(host, i)? {
+    } else if let Some(st) = retire_old(host, i, false)? {
         progress(format!("Reattaching on {host}: something is still running there…"));
         return Ok(reuse(st));
     }
@@ -370,11 +377,12 @@ pub fn start_or_reuse(progress: &dyn Fn(String), host: &str, i: &Installed) -> R
 /// They're found by their command line, not by the pid in a file others may have
 /// written. An idle one is stopped. A busy one is kept, and returned to connect to if
 /// its daemon.json is still only ours; otherwise it finishes by itself and goes at a
-/// later connect, or once it's been idle for a day. When nobody has one running from the
-/// project, its program, version and state go; the log and the conversations to reopen
+/// later connect, or once it's been idle for a day. `keep_ours` leaves the one from
+/// ~/.raylith alone. When nobody has one running from the
+/// project, everything there goes, but the log and the conversations to reopen first
 /// move to ~/.raylith if they're still ours, as they're acted on. raylithd sees to the
 /// trash and attachments, which stay in the project.
-fn retire_old(host: &str, i: &Installed) -> Result<Option<DaemonState>, String> {
+fn retire_old(host: &str, i: &Installed, keep_ours: bool) -> Result<Option<DaemonState>, String> {
     let answer = run(
         host,
         &format!(
@@ -382,12 +390,13 @@ fn retire_old(host: &str, i: &Installed) -> Result<Option<DaemonState>, String> 
              old() {{ ps -ww \"$@\" -o pid= -o args= 2>/dev/null | while read -r p a; do case \"$a\" in \
                  *raylithd*\" -root $r \"*\" -state \"*|*raylithd*\" -root $n \"*\" -state \"*) s=${{a#* -state }}; echo \"$p ${{s%% -tag *}}\";; esac; done; }}; \
              old -U \"$(id -u)\" | while read -r p s; do \
+                 if {keep_ours} && [ \"$s\" = \"$d/daemon.json\" ]; then continue; fi; \
                  if grep -q '\"busy\":true' \"$s\" 2>/dev/null; then live \"${{s%/*}}\"; continue; fi; \
                  kill \"$p\"; for t in 1 2 3 4 5 6 7 8 9 10; do kill -0 \"$p\" 2>/dev/null || break; sleep 0.3; done; \
              done; \
              [ -d \"$o\" ] && [ ! -L \"$o\" ] && ! old -A | grep -q '/\\.raylith/daemon\\.json$' && cd \"$o\" || exit 0; \
              rm -f daemon.json daemon.json.tmp; [ \"$o\" = \"$b\" ] || rm -f raylithd raylithd.new version; \
-             for f in open.json daemon.log; do [ -f $f ] && [ ! -L $f ] && [ -O $f ] && [ ! -e \"$d/$f\" ] && mv $f \"$d/\"; done; \
+             for f in open.json daemon.log; do [ -f $f ] && [ ! -L $f ] && [ -O $f ] && [ ! -e \"$d/$f\" ] && mv $f \"$d/\"; rm -f $f; done; \
              true",
             root = crate::remote_quote(&i.root),
             named = crate::remote_quote(&i.named),

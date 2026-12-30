@@ -101,6 +101,7 @@ func main() {
 		srv.activity = newActivityLog(absRoot, loginName())
 		srv.adoptKept()
 		srv.welcome()
+		dropOldInstaller()
 	}
 	srv.openPath = filepath.Join(srv.own, "open.json")
 	srv.agent.reopen(srv.openPath)

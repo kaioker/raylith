@@ -176,7 +176,7 @@ func (s *Server) welcome() {
 		err = makeSite(root)
 	}
 	if err == nil {
-		err = errors.Join(openSite(root), writeReadme(root))
+		err = errors.Join(openSite(root), writeReadme(root), leftBehind(root))
 	}
 	if err != nil {
 		log.Printf("%s: %v", filepath.Join(s.root, ".raylith"), err)
@@ -219,27 +219,57 @@ func writeReadme(root *os.Root) error {
 	return err
 }
 
-// adoptKept moves the trash and attachments that versions up to 26.53.18 kept at the
-// top of the project's .raylith into this login's part.
+// adoptKept moves what versions up to 26.53.18 had in trash and attachments at the top
+// of the project's .raylith into this login's.
 func (s *Server) adoptKept() {
-	site := filepath.Join(s.root, ".raylith")
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return // said when it's needed
+	}
+	defer root.Close()
 	for _, name := range private {
-		from, to := filepath.Join(site, name), filepath.Join(s.kept, name)
-		if st, err := os.Lstat(from); err != nil || !st.IsDir() {
+		from := filepath.Join(".raylith", name)
+		if realDir(root, from) != nil {
 			continue
 		}
-		if _, err := os.Lstat(to); err == nil {
-			continue
-		}
-		err := s.makeKept(name)
-		if err == nil {
-			os.Remove(to) // the empty one just made, for the old one to take its place
-			err = errors.Join(os.Chmod(from, 0o700), os.Rename(from, to))
-		}
-		if err != nil {
+		if err := s.adopt(root, from, name); err != nil {
 			log.Printf("moving %s: %v", from, err)
 		}
 	}
+}
+
+func (s *Server) adopt(root *os.Root, from, name string) error {
+	if err := s.makeKept(name); err != nil {
+		return err
+	}
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(from))
+	if err != nil {
+		return err
+	}
+	to := filepath.Join(".raylith", filepath.Base(s.kept), name)
+	for _, e := range entries {
+		if _, err := root.Lstat(filepath.Join(to, e.Name())); err == nil {
+			continue
+		}
+		if err := root.Rename(filepath.Join(from, e.Name()), filepath.Join(to, e.Name())); err != nil {
+			return err
+		}
+	}
+	return root.Remove(from)
+}
+
+// leftBehind are an older version's files that this login wasn't allowed to remove.
+func leftBehind(root *os.Root) error {
+	var left []string
+	for _, name := range []string{"raylithd", "raylithd.new", "version", "daemon.json", "daemon.log", "open.json"} {
+		if _, err := root.Lstat(filepath.Join(".raylith", name)); err == nil {
+			left = append(left, name)
+		}
+	}
+	if left == nil {
+		return nil
+	}
+	return fmt.Errorf("an older Raylith left %s there: not ours to remove, or one of its helpers still runs", strings.Join(left, ", "))
 }
 
 // tidyKept removes this login's old deletes and attachments in the project at root.

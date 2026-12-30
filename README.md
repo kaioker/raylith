@@ -61,6 +61,7 @@ Two folders, the same on every server, with nothing to set up. `~/.raylith` is a
 ~/.raylith/                 only your login can open it
 ├── README                  says what this is
 ├── raylithd                the helper: one copy for all projects (about 7.5 MB)
+├── install-codex.sh        what Install Codex runs, on a server without it
 └── projects/
     └── srv+site/           /srv/site
         ├── folder          the project's folder
@@ -82,7 +83,7 @@ Two folders, the same on every server, with nothing to set up. `~/.raylith` is a
 - **Several people:** each login has its own helper, token and conversations, also on the same project. People who share a login share all of it.
 - **It guards itself.** `~/.raylith` is checked on every connect and every second while raylithd runs. If its permissions were loosened they're put back, and logged. If other accounts could have read the token, or the folder was replaced or given to another account, raylithd stops, which ends what's running in it, and the window says why; the next connect has a new token.
 - **The program is the one the app shipped:** its SHA-256 is checked when you connect and again right before it starts, so one that somebody swapped in is replaced, never run.
-- **Older versions** (up to 26.53.18) ran from the project's `.raylith`. The first connect removes the program and token there, once nothing is running from it.
+- **Older versions** (up to 26.53.18) ran from the project's `.raylith`. The first connect to each project moves what you deleted and attached to your folder there and removes the rest, or a later one if something is still running from it. What your login isn't allowed to remove stays, and `daemon.log` says so.
 - **To remove Raylith** from a server, stop raylithd and delete both.
 
 On your own computer raylithd ends with the window, and trash and the like are in the project's `.raylith`.
@@ -119,7 +120,7 @@ The conversation with Claude leads: it's the first tab, and files, diffs and mor
 
 A conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** under the box before the first message, or **New Codex** from the tab bar. raylithd runs [codex-acp](https://github.com/agentclientprotocol/codex-acp) and speaks the [Agent Client Protocol](https://agentclientprotocol.com) to it, turning what Codex sends into the same messages Claude's are drawn from, so thinking, tools, diffs, permission prompts, the to-do list, Stop and running on after you disconnect all work the same.
 
-- **Install:** **Install Codex** writes `~/.local/share/raylith/install-codex.sh` and runs it in the terminal: codex-acp (about 390 MB, Codex included), plus Node in `~/.local/share/raylith-node` (about 200 MB, checksum-verified) if the host has no npm. There's no Codex for FreeBSD. By hand:
+- **Install:** **Install Codex** writes `~/.raylith/install-codex.sh` (on your own computer, `~/.local/share/raylith/`) and runs it in the terminal: codex-acp (about 390 MB, Codex included), plus Node in `~/.local/share/raylith-node` (about 200 MB, checksum-verified) if the host has no npm. There's no Codex for FreeBSD. By hand:
   ```sh
   npm install --prefix ~/.local/share/codex-acp --ignore-scripts @agentclientprotocol/codex-acp
   ln -s ~/.local/share/codex-acp/node_modules/.bin/codex-acp ~/.local/bin/codex-acp

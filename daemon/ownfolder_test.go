@@ -318,3 +318,56 @@ func TestHomeAsProject(t *testing.T) {
 		t.Errorf("treated as a site: %v %o", err, perm(t, base))
 	}
 }
+
+// An older version used again after this one: its trash joins what's there already, and
+// what can't be removed is said.
+func TestAdoptMore(t *testing.T) {
+	s := NewServer(t.TempDir(), "t", AgentConfig{})
+	site := filepath.Join(s.root, ".raylith")
+	s.own, s.kept = filepath.Join(s.root, "own"), filepath.Join(site, loginName())
+	for _, f := range []string{"trash/1/a", "trash/2/b", "attachments/3/c", loginName() + "/trash/2/mine", "raylithd"} {
+		path := filepath.Join(site, f)
+		os.MkdirAll(filepath.Dir(path), 0o775)
+		os.WriteFile(path, nil, 0o600)
+	}
+	s.adoptKept()
+	for _, f := range []string{"trash/1/a", "trash/2/mine", "attachments/3/c"} {
+		if _, err := os.Stat(filepath.Join(s.kept, f)); err != nil {
+			t.Error(err)
+		}
+	}
+	// the one whose name was taken is still where it was: nothing's lost
+	if _, err := os.Stat(filepath.Join(site, "trash", "2", "b")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(site, "attachments")); !os.IsNotExist(err) {
+		t.Errorf("attachments stayed: %v", err)
+	}
+	if perm(t, filepath.Join(s.kept, "trash")) != 0o700 {
+		t.Error("the trash is open to others")
+	}
+	root, _ := os.OpenRoot(s.root)
+	defer root.Close()
+	if err := leftBehind(root); err == nil || !strings.Contains(err.Error(), "raylithd") {
+		t.Errorf("said %v", err)
+	}
+}
+
+// All that's Raylith's in the home folder is in ~/.raylith, the installer too.
+func TestInstallerPlace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	local, err := writeCodexInstaller(filepath.Join(home, "site", ".raylith"))
+	if err != nil || local != filepath.Join(home, ".local", "share", "raylith", "install-codex.sh") {
+		t.Fatalf("on your own computer: %s %v", local, err)
+	}
+	dropOldInstaller()
+	if _, err := os.Stat(filepath.Dir(local)); !os.IsNotExist(err) {
+		t.Errorf("left %s", filepath.Dir(local))
+	}
+	base := filepath.Join(home, ".raylith")
+	os.MkdirAll(base, 0o700)
+	if got, err := writeCodexInstaller(filepath.Join(base, "projects", "srv+site")); err != nil || got != filepath.Join(base, "install-codex.sh") {
+		t.Errorf("on a host: %s %v", got, err)
+	}
+}
