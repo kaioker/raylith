@@ -8,6 +8,8 @@
 //!   build [--debug]  a numbered build of the native app, bundled with its
 //!                    daemons: on macOS dist/Raylith Editor.app and a .dmg,
 //!                    elsewhere a folder and a .tar.gz (.zip on Windows)
+//!   release          puts the last build on GitHub, where install.sh gets it; what it
+//!                    was built from has to be committed and pushed
 //!   notices          THIRD_PARTY_NOTICES.txt in dist/: the licenses of the libraries
 //!                    in a build, which `build` puts in the bundle
 //!   version          the version the next build gets
@@ -21,6 +23,7 @@
 //! with another installed one of the same version, set RUSTUP_TOOLCHAIN.
 
 mod notices;
+mod release;
 
 use chrono::{Datelike, Local, NaiveDate};
 use flate2::{Compression, GzBuilder};
@@ -51,13 +54,14 @@ fn main() -> ExitCode {
     let res = match args.first().map(String::as_str) {
         Some("daemon") => daemon().map(|_| ()),
         Some("build") => build(args.iter().any(|a| a == "--debug")),
+        Some("release") => release::publish(),
         Some("notices") => notices().map(|p| println!("wrote {}", p.display())),
         Some("version") => {
             println!("v{}", next_version(&last_version(), Local::now().date_naive()));
             Ok(())
         }
         _ => {
-            eprintln!("usage: cargo xtask <daemon | build [--debug] | notices | version>");
+            eprintln!("usage: cargo xtask <daemon | build [--debug] | release | notices | version>");
             return ExitCode::from(2);
         }
     };

@@ -6,9 +6,24 @@ Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd
 
 > Work in progress: see [Status](#status).
 
+- [Install](#install)
 - [How it works](#how-it-works)
 - [Using Raylith](#using-raylith): connecting · the window · Claude · Codex · files and git · settings · leaving and coming back
 - [Requirements](#requirements) · [Build, run and test](#build-run-and-test) · [Layout](#layout) · [Keys](#keys) · [Status](#status) · [Credits](#credits) · [License](#license)
+
+## Install
+
+On a Mac with Apple silicon, with the [GitHub CLI](https://cli.github.com) signed in (`brew install gh`, then `gh auth login`):
+
+```bash
+gh api repos/kaioker/raylith/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+```
+
+It puts the newest [release](https://github.com/kaioker/raylith/releases/latest) in Applications. Run it again to update.
+
+You can also download the `.dmg` from the release and drag Raylith Editor to Applications. It isn't notarized by Apple, so the first time macOS won't open it: go to System Settings > Privacy & Security and press **Open Anyway**.
+
+On Linux, Windows or an Intel Mac, [build it](#build-run-and-test).
 
 ## How it works
 
@@ -184,6 +199,7 @@ The daemon records itself in `daemon.json` (pid, port, token, build, busy; mode 
 cargo xtask daemon      # raylithd: this computer's, plus gzipped builds for hosts in dist/daemon/
 cd native && cargo run  # run the app (shows its version as "dev")
 cargo xtask build       # a numbered release: Raylith Editor.app + .dmg on macOS, a folder + .tar.gz/.zip elsewhere
+cargo xtask release     # puts that build on GitHub, for install.sh (once it's committed and pushed)
 ```
 
 `cargo xtask daemon` cross-builds raylithd (`CGO_ENABLED=0`) for Linux, macOS, FreeBSD and Windows on amd64 and arm64.
@@ -211,7 +227,8 @@ UI tests run headless: nothing opens on your screen.
 | `daemon/` | raylithd. `server.go` (WebSocket RPC), `state.go` (daemon.json, idle exit), `layout.go` (the window's layout), `reopen.go` (conversations across restarts); files: `fs.go`, `fsbytes.go`, `find.go`, `inspect.go`, `duplicate.go`, `watch.go`, `upload.go`, `trashgc.go`; `term.go` (terminals; `termhistory.go` what's replayed); `git.go`, `commit.go`, `github.go`, `forge.go` (GitLab, other remotes); Claude: `agent.go`, `sessions.go`, `titles.go`, `claude.go`, `claudeprune.go`; Codex: `acp.go`, `codex.go`, `codexstream.go`, `codexoptions.go`, `codexlimits.go`, `codexinstall.go`; `login.go` (signing in to Claude, GitHub and GitLab); `switch.go` (handing a conversation between agents) |
 | `native/src/` | The app. `main.rs` (windows), `connect.rs` (hosts and folders), `workspace.rs` (the window; `workspace/tabs.rs` tab bar and dragging, `carry.rs` tabs between windows, `naming.rs` renaming, `prefs.rs` the settings sheet, `layout.rs` restoring the window, `leave.rs` leaving a server, `shells.rs` the terminals), `agent.rs` (a conversation; `agent/attach.rs` what goes along with a message, `agent/codex.rs`, `agent/models.rs`, `agent/working.rs` what says it's working, `agent/edits.rs` edits, `agent/code.rs` code in a reply, `agent/follow.rs` keeping to the end, `agent/prompts.rs` going back to your prompts), `review.rs` (edit review), `files.rs`, `upload.rs`, `inspect.rs`, `terminal.rs` (alacritty_terminal), `ssh.rs` (SSH-only hosts), `scrollbars.rs`, `git.rs`, `diffview.rs`, `preview.rs`, `settings.rs`, `store.rs` (saved folders), `servers.rs` (server colors), `signin.rs` (the sign-in card), `rpc.rs`, `theme.rs` (Azule), `buttons.rs` (every button), `seam.rs`, `motion.rs` (animation, stacked tabs), `popup.rs` (menus Raylith draws), `menus.rs` (the menu bar), `workspace/commands.rs` (what its items do), `wheel.rs`, `icons.rs`, `design_tests.rs`, `testkit.rs` |
 | `crates/raylith-connect/` | ssh and the daemon: `~/.ssh/config` and its includes, installing raylithd, starting or reattaching to it, port forwarding, ssh's prompts (askpass), your login shell's PATH |
-| `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles |
+| `install.sh` | installs the newest release on a Mac, or updates to it |
+| `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles, releases |
 | `docs/` | `design.md`, the rules the interface follows (read it before changing how anything looks); `vscode-extensions.md`, older notes on VS Code extensions Raylith could learn from |
 
 ## Keys
