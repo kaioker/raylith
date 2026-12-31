@@ -312,6 +312,9 @@ func TestCodexTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the permission prompt", func() bool { return s.Info().Waiting })
+	if got := s.Info().Unread; got != nil {
+		t.Fatalf("asking about message %v, and it's still unread", got)
+	}
 	if err := a.codexSend(s, "again", "", nil, nil); err == nil {
 		t.Fatal("took a second message mid-turn")
 	}

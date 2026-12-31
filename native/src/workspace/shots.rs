@@ -97,11 +97,12 @@ fn shots_workspace() {
     turn(&mut cx, crate::agent::State::Busy);
     cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_command("cargo test --workspace -- --include-ignored", cx))));
     shots::save(&mut cx, w.into(), "working");
-    // sent but not read, not arrived, and not sent
+    // sent and not picked up, on its way, and not arrived
     cx.update(|cx| {
         w.update(cx, |ws, window, cx| {
             ws.agent.pane.clone().update(cx, |p, cx| {
-                p.pretend_queue(&["Run the whole test suite.", "Then tell me which one is the slowest."], std::time::Duration::from_secs(754), cx);
+                p.pretend_queue(&["Run the whole test suite.", "Then tell me which one is the slowest."], 1, std::time::Duration::from_secs(754), cx);
+                p.pretend_sending("Leave the snapshots alone.", cx);
                 p.pretend_unsent("And commit it.", "no space left on device", cx);
                 p.pretend_typed("Leave the docs for later", window, cx);
             });

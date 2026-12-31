@@ -112,7 +112,9 @@ type UserMsg struct {
 	UUID    string   `json:"uuid,omitempty"`
 	ForkAt  string   `json:"forkAt,omitempty"`
 
-	queued bool // sent while claude was on another, and not started on yet (Session.mu)
+	// guarded by Session.mu
+	queued bool // sent while claude was on another, and not started on yet
+	seen   bool // claude has answered to it, echoed or not
 }
 
 type Image struct {
@@ -149,7 +151,7 @@ type SessionInfo struct {
 	Models   []Choice      `json:"models,omitempty"`
 	Switched bool          `json:"switched,omitempty"` // has talked to more than one agent
 	BusyMs   int64         `json:"busyMs,omitempty"`   // how long this turn has been going (no clock is shared)
-	Unread   []int         `json:"unread,omitempty"`   // your messages (UserMsg.N) claude hasn't got to
+	Unread   []int         `json:"unread,omitempty"`   // your messages (UserMsg.N) the agent hasn't picked up
 }
 
 const maxHistory = 20000 // events per session; partial-text deltas are not kept
@@ -330,6 +332,35 @@ func (s *Session) beginLocked() bool {
 	return true
 }
 
+// unreadLocked lists your messages the agent hasn't given any sign of yet.
+func (s *Session) unreadLocked() []int {
+	if s.codexOn.Load() {
+		if s.codex.unread > 0 {
+			return []int{s.codex.unread}
+		}
+		return nil
+	}
+	var out []int
+	for _, m := range s.unpaired {
+		if !m.seen {
+			out = append(out, m.N)
+		}
+	}
+	return out
+}
+
+// answeredLocked: claude is saying something, so it has the message its turn
+// began with, even one it never echoed. True when that's news.
+func (s *Session) answeredLocked() bool {
+	news := false
+	for _, m := range s.unpaired {
+		if !m.queued && !m.seen {
+			m.seen, news = true, true
+		}
+	}
+	return news
+}
+
 func (s *Session) Info() SessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -341,11 +372,7 @@ func (s *Session) Info() SessionInfo {
 	}
 	if s.busy {
 		info.BusyMs = max(1, time.Since(s.began).Milliseconds())
-	}
-	for _, m := range s.unpaired {
-		if m.queued {
-			info.Unread = append(info.Unread, m.N)
-		}
+		info.Unread = s.unreadLocked()
 	}
 	if s.codexOn.Load() {
 		info.Agent, info.Modes, info.Models = agentCodex, s.codex.modes, s.codex.models
@@ -557,17 +584,24 @@ func (s *Session) onLine(cmd *exec.Cmd, line []byte) {
 		if head.ParentToolUseID == nil && head.UUID != "" {
 			s.lastAsst = head.UUID
 		}
+		if head.ParentToolUseID == nil {
+			statusChanged = s.answeredLocked()
+		}
 	case "user":
 		if head.IsReplay && head.ParentToolUseID == nil && len(s.unpaired) > 0 {
 			// the echo of a message you sent: it becomes a rewind point
 			paired = s.unpaired[0]
 			s.unpaired = s.unpaired[1:]
-			// one that waited has its turn now
-			statusChanged = s.beginLocked() || paired.queued
+			began := s.beginLocked()
+			for _, m := range s.unpaired {
+				m.queued = m.queued || began // this turn is the echoed one's
+			}
+			statusChanged = began || !paired.seen
 		}
 	case "stream_event":
 		if head.ParentToolUseID == nil {
-			statusChanged = s.beginLocked() // a turn of its own accord, say after a background task
+			began := s.beginLocked() // a turn of its own accord, say after a background task
+			statusChanged = s.answeredLocked() || began
 		}
 	case "result":
 		s.busy = false

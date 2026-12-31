@@ -29,6 +29,9 @@ impl AgentPane {
     /// A conversation's news.
     pub(super) fn take_session(&mut self, s: SessionInfo) {
         self.note_turn(&s);
+        if self.current.as_ref() == Some(&s.sid) {
+            self.landing = None; // it says which are unread
+        }
         self.sessions.insert(s.sid.clone(), s);
     }
 
@@ -92,14 +95,14 @@ impl AgentPane {
         self.on_event("agent.status".into(), json!({ "sid": "pretend", "busy": state != State::Idle, "waiting": state == State::Waiting }), cx);
     }
 
-    /// You said `texts`, and the agent is on the first of them.
+    /// You said `texts`, and the agent has picked up the first `read` of them.
     #[cfg(test)]
-    pub fn pretend_queue(&mut self, texts: &[&str], ran: Duration, cx: &mut Context<Self>) {
+    pub fn pretend_queue(&mut self, texts: &[&str], read: usize, ran: Duration, cx: &mut Context<Self>) {
         self.pretend_turn(State::Busy, cx);
         for (n, text) in texts.iter().enumerate() {
             self.apply("agent.user", json!({ "text": text, "n": n + 100 }));
         }
-        let unread: Vec<usize> = (1..texts.len()).map(|n| n + 100).collect();
+        let unread: Vec<usize> = (read..texts.len()).map(|n| n + 100).collect();
         self.on_event("agent.status".into(), json!({ "sid": self.current, "busy": true, "busyMs": ran.as_millis() as u64, "unread": unread }), cx);
         cx.notify();
     }

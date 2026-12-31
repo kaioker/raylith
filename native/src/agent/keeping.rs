@@ -136,7 +136,7 @@ impl AgentPane {
     }
 
     /// The conversation shown, or on its way to be.
-    fn bound_for(&self) -> Option<&str> {
+    pub(super) fn bound_for(&self) -> Option<&str> {
         match &self.begin {
             Some(Begin::This(b)) if b.sid.is_some() => b.sid.as_deref(),
             _ if self.opening => self.aim.as_deref(),

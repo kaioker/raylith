@@ -517,6 +517,10 @@ pub struct AgentPane {
     sent: u64,
     /// there's something in the box, as last told to the window around
     drafting: bool,
+    /// your message (its number) that the host just took: unread until it says
+    landing: Option<i64>,
+    /// the row coming in was drawn already, on its way
+    landed: bool,
     /// the box as it's kept on this computer (keeping.rs): its file, and the wait to write it
     kept: Option<String>,
     /// the conversation being opened
@@ -709,6 +713,8 @@ impl AgentPane {
             outbox: Vec::new(),
             sent: 0,
             drafting: false,
+            landing: None,
+            landed: false,
             kept: None,
             aim: None,
             keeping: None,
@@ -1356,6 +1362,7 @@ impl AgentPane {
                         this.apply(&name, data);
                     }
                 }
+                this.landing = None; // the host has said since what's unread
                 // only edits still waiting for an answer get a diff
                 let perms = this.perms.clone();
                 this.to_review.retain(|(id, _, _)| perms.contains_key(id));
@@ -2161,6 +2168,7 @@ impl AgentPane {
             "agent.user" => {
                 let context = data["context"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
                 self.suggestion = None;
+                self.has_landed(&data);
                 self.items.push(Item::User {
                     text: data["text"].as_str().unwrap_or_default().to_string(),
                     context,
@@ -2753,36 +2761,14 @@ impl AgentPane {
         let mono = cx.theme().mono_font_family.clone();
         match item {
             Item::User { text, context, uuid, images, n } => {
-                // one the agent hasn't read is only an outline: it isn't part of the conversation yet
-                let unread = self.is_unread(*n);
-                let color = crate::servers::color(&self.server, cx);
-                let chip = if unread { alpha(color, 0.12) } else { alpha(theme::WHITE, 0.2) };
+                let sign = self.is_unread(*n).then(|| self.unread_line());
+                let context: Vec<&str> = context.iter().map(String::as_str).collect();
                 v_flex()
                 .group("user-msg")
                 .items_end()
                 .gap_0p5()
-                .child(
-                    v_flex()
-                        .max_w(relative(0.88))
-                        .gap_1()
-                        .px_3()
-                        .py(px(10.))
-                        .round_lg()
-                        .border_2()
-                        .border_color(hex(color))
-                        .map(|d| if unread { d.border_dashed().bg(hex(theme::WHITE)).text_color(hex(theme::INK)) } else { d.bg(hex(color)).text_color(hex(theme::WHITE)) })
-                        .when(!context.is_empty() || *images > 0, |d| {
-                            d.child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .gap_1()
-                                    .children(context.iter().map(|c| div().text_xs().px_1p5().round_sm().bg(chip).child(c.clone())))
-                                    .when(*images > 0, |d| d.child(div().text_xs().px_1p5().round_sm().bg(chip).child(if *images == 1 { "1 image".to_string() } else { format!("{images} images") }))),
-                            )
-                        })
-                        .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", i), text.clone()).selectable(true))),
-                )
-                .when(unread, |d| d.child(self.unread_line()))
+                .child(self.bubble(("user", i), text, &context, *images, sign.is_some(), cx))
+                .children(sign)
                 .when(uuid.is_some() && !self.current_session().is_some_and(|s| s.switched || s.agent == CODEX), |d| {
                     d.child(
                         div()
@@ -3331,7 +3317,7 @@ impl AgentPane {
                             .text_color(hex(theme::WHITE))
                             .child(div().flex_none().max_w(relative(0.6)).truncate().font_weight(FontWeight::BOLD).child(self.host.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_xs().child(self.root.clone()))
-                            .children(self.draft_sign(cx))
+                            .children(self.hold_sign(cx))
                             .children(self.working_sign()),
                     )
                     .child(div().rounded_b(theme::inner_radius(2.)).bg(hex(theme::WHITE)).child(theme::field(Textarea::new(&self.composer).appearance(false).p_2()))),
@@ -3373,8 +3359,9 @@ impl AgentPane {
     fn log_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let last = ix == self.items.len();
         let row = v_flex().w_full().max_w(px(900.)).mx_auto().px_3().gap_2().pb(px(if last { 12. } else { 8. }));
+        let going = if last { self.on_its_way(cx) } else { Vec::new() };
         let Some(i) = ix.checked_sub(1) else {
-            return div().w_full().child(self.log_top(row, cx)).into_any_element();
+            return div().w_full().child(self.log_top(row, going, cx)).into_any_element();
         };
         let Some(item) = self.items.get(i) else {
             return div().into_any_element(); // removed since the last frame
@@ -3382,15 +3369,16 @@ impl AgentPane {
         let item = self.render_item(i, item, window, cx);
         let rewind = self.rewind.as_ref().filter(|r| r.at == i).map(|r| self.rewind_card(r, cx));
         let come = self.arrivals.progress(ix, window, cx);
-        div().w_full().opacity(come).top(px(10. * (1. - come))).child(row.child(item).children(rewind)).into_any_element()
+        let item = v_flex().gap_2().opacity(come).top(px(10. * (1. - come))).child(item).children(rewind);
+        div().w_full().child(row.child(item).children(going)).into_any_element()
     }
 
     /// Above the first message: the setup notice, and what an empty conversation shows.
-    fn log_top(&self, row: Div, cx: &mut Context<Self>) -> Div {
+    fn log_top(&self, row: Div, going: Vec<AnyElement>, cx: &mut Context<Self>) -> Div {
         let setup = self.setup_notice(cx);
-        let empty = self.items.is_empty() && self.current.is_none();
-        let bare = setup.is_none() && !empty;
-        row.pt_3().when(bare, |d| d.pb_0()).children(setup).when(empty, |d| {
+        let empty = self.items.is_empty() && self.current.is_none() && going.is_empty();
+        let bare = setup.is_none() && !empty && going.is_empty();
+        row.pt_3().when(bare, |d| d.pb_0()).children(setup).children(going).when(empty, |d| {
             d.child(
                 v_flex()
                     .pt(px(80.))
@@ -3480,7 +3468,8 @@ impl AgentPane {
         let kept = had.min(now);
         if had != now {
             self.log.splice(kept..had, now - kept);
-            if now > had {
+            // your message was on screen already, on its way
+            if now > had && !std::mem::take(&mut self.landed) {
                 self.arrivals.add(had);
             }
             // a guess for rows never shown; with none, a fast scroll up lands at the very top

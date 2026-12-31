@@ -1134,7 +1134,7 @@ fn a_working_agent_says_so_in_the_message_boxs_title() {
 
 #[test]
 #[ignore]
-fn whats_not_sent_or_not_read_says_so() {
+fn whats_sent_is_an_outline_until_its_picked_up() {
     use crate::agent::State;
     let (_d, ws, cx) = open("ui-unsent");
     let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
@@ -1143,18 +1143,24 @@ fn whats_not_sent_or_not_read_says_so() {
         cx.run_until_parked();
         cx.debug_bounds(what).is_some()
     };
-    let title = cx.debug_bounds("composer-server").expect("the box").size;
-    assert!(!shows(cx, "draft-sign") && !shows(cx, "tab-draft-0"), "nothing's typed yet");
     agent.update_in(cx, |a, window, cx| a.focus(window, cx));
     cx.simulate_input("make it quicker");
-    assert!(shows(cx, "draft-sign") && shows(cx, "tab-draft-0"), "what's typed doesn't say it isn't sent");
-    assert_eq!(cx.debug_bounds("composer-server").map(|b| b.size), Some(title), "the title moved");
+    assert!(!["sending", "unread", "hold-sign"].into_iter().any(|s| shows(cx, s)), "it isn't sent yet");
+    // from Send until the agent has it, whatever the host has said so far
+    agent.update(cx, |a, cx| a.pretend_turn(State::Idle, cx));
+    agent.update(cx, |a, cx| a.pretend_sending("make it quicker", cx));
+    assert!(shows(cx, "sending") && !shows(cx, "unread"), "sent, and nothing shows it");
+    let at = cx.debug_bounds("sending").expect("on its way");
+    agent.update(cx, |a, cx| a.pretend_landed("make it quicker", 1, cx));
+    assert!(!shows(cx, "sending") && shows(cx, "unread"), "the host has it, the agent doesn't");
+    let line = cx.debug_bounds("unread").expect("its sign");
+    assert!((line.bottom() - at.bottom()).abs() < super::px(3.), "it jumped: {at:?} {line:?}");
     agent.update(cx, |a, cx| a.pretend_turn(State::Busy, cx));
-    assert!(shows(cx, "draft-sign") && shows(cx, "working"), "both at once");
+    assert!(!shows(cx, "unread"), "it's been picked up");
     let (stop, box_) = (cx.debug_bounds("stop2").expect("Stop"), cx.debug_bounds("composer-server").expect("the box"));
     assert!(stop.right() <= box_.right() + super::px(3.), "Stop sticks out: {stop:?} {box_:?}");
     // a window opened now has the turn's clock from the host, and keeps it
-    agent.update(cx, |a, cx| a.pretend_queue(&["one", "two"], std::time::Duration::from_secs(75), cx));
+    agent.update(cx, |a, cx| a.pretend_queue(&["one", "two"], 1, std::time::Duration::from_secs(75), cx));
     assert!(shows(cx, "unread"), "the second isn't read yet");
     let ran = |cx: &mut VisualTestContext| agent.read_with(cx, |a, _| a.ran()).map(|d| d.as_secs());
     assert!(ran(cx).is_some_and(|s| (75..80).contains(&s)), "{:?}", ran(cx));

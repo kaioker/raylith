@@ -44,6 +44,7 @@ type codexState struct {
 	modelOpt  string // the config option that picks the model
 	perms     map[string]codexPerm
 	turnStart time.Time
+	unread    int    // the message (UserMsg.N) Codex hasn't answered to yet, 0 for none
 	quiet     bool   // replaying an old conversation: show none of it
 	wantMode  string // picked before Codex started; set once it has
 	wantModel string
@@ -462,6 +463,7 @@ func (a *Agents) codexSend(s *Session, text, prelude string, context []string, i
 		s.title = titleFrom(text)
 	}
 	s.beginLocked()
+	s.codex.unread = msg.N
 	s.updated = time.Now()
 	s.mu.Unlock()
 	a.emit(s, "agent.user", msg, true)
@@ -682,6 +684,17 @@ func (h *codexHandler) notify(method string, params json.RawMessage) {
 	h.update(p.Update)
 }
 
+// codexAnswered: Codex is saying or doing something, so it has your message.
+func (s *Session) codexAnswered() {
+	s.mu.Lock()
+	news := s.codex.unread > 0
+	s.codex.unread = 0
+	s.mu.Unlock()
+	if news {
+		s.a.broadcastStatus(s)
+	}
+}
+
 func (h *codexHandler) update(raw json.RawMessage) {
 	s := h.s
 	var u struct {
@@ -718,6 +731,10 @@ func (h *codexHandler) update(raw json.RawMessage) {
 	}
 	if quiet {
 		return
+	}
+	switch u.Kind {
+	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan":
+		s.codexAnswered()
 	}
 	switch u.Kind {
 	case "agent_message_chunk":
@@ -793,6 +810,7 @@ func (h *codexHandler) elicit(id json.RawMessage, params json.RawMessage) {
 }
 
 func (h *codexHandler) permission(id json.RawMessage, params json.RawMessage) {
+	h.s.codexAnswered()
 	s := h.s
 	var p struct {
 		ToolCall json.RawMessage `json:"toolCall"`
