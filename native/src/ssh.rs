@@ -112,7 +112,7 @@ mod tests {
         let gone = left.clone();
         let target = raylith_connect::Target { url: String::new(), token: String::new(), root: String::new() };
         let link = Rc::new(Link(Arc::new(raylith_connect::Session::default())));
-        let conn = Connected { rpc, target, link, server: "firewall".into(), open_file: None, tab: None, ssh_only: true };
+        let conn = Connected { rpc, target, link, server: "firewall".into(), open_file: None, tab: None, back: None, ssh_only: true };
         let w = cx.add_window(|window, cx| SshView::new(conn, window, cx, Box::new(move |_, _| gone.set(true))));
         let cx = gpui::VisualTestContext::from_window(w.into(), &cx).into_mut();
         let asked_for = |m: &str| asked.lock().unwrap().iter().find(|(method, _)| method == m).map(|(_, p)| p.clone());

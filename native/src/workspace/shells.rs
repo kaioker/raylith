@@ -47,13 +47,14 @@ impl Workspace {
 
     /// Takes over the shells no window shows any more, oldest first, each in a
     /// terminal; with none (or a raylithd that ends them with their window), the
-    /// first terminal starts its own.
-    pub(super) fn take_shells(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// first terminal starts its own. After a lost connection it's `own` only: another
+    /// window that lost it too comes back for the rest.
+    pub(super) fn take_shells(&mut self, own: Option<Vec<u64>>, window: &mut Window, cx: &mut Context<Self>) {
         let first = self.terminal().clone();
         let rpc = self.rpc.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let left = rpc.call("term.list", json!({})).await.unwrap_or_default();
-            let ids: Vec<u64> = left["terminals"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_u64()).collect();
+            let ids: Vec<u64> = left["terminals"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_u64()).filter(|id| own.as_ref().is_none_or(|o| o.contains(id))).collect();
             // a window that closed meanwhile takes none
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some((id, more)) = ids.split_first() else {

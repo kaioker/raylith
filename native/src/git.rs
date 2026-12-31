@@ -960,7 +960,7 @@ impl GitPanel {
                     .child(start("git-page-gitlab", "Publish to GitLab…", Target::GitLab))
                     .child(start("git-page-remote", "Add a remote…", Target::Remote)),
             )
-            .child(dim("GitHub and GitLab go through their own command-line tools (gh, glab) on this host. The steps open in the Changes tab.".into()))
+            .child(dim("GitHub and GitLab go through their own command-line tools (gh, glab) on this host. The steps open in the Changes tab.".into()).pt_2())
             .into_any_element()
     }
 

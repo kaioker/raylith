@@ -116,7 +116,8 @@ struct Claude {
     _sub: Rc<Subscription>,
 }
 
-type OnDisconnect = Box<dyn Fn(&mut Window, &mut App)>;
+/// Where the window goes from here: on to a connection made again, or back to the hosts.
+type Leave = Box<dyn Fn(Option<Connected>, &mut Window, &mut App)>;
 
 pub struct Workspace {
     rpc: Rpc,
@@ -136,10 +137,7 @@ pub struct Workspace {
     changes: usize,
     /// the plan-usage popover over the status bar
     usage_open: crate::popup::Popup,
-    /// the settings sheet, and which page of it, while it's open
-    settings_page: Option<prefs::Page>,
-    /// the page it showed last, to open on again
-    settings_last: prefs::Page,
+    settings: prefs::Sheet,
     /// the conversation used last: the status bar's, and where files are mentioned.
     /// Its tab may be closed (or never opened); showing Claude then opens one.
     agent: Claude,
@@ -157,7 +155,11 @@ pub struct Workspace {
     drag: Option<tabs::Drag>,
     message: SharedString,
     focus: FocusHandle,
-    on_disconnect: Option<OnDisconnect>,
+    leave: Option<Leave>,
+    /// not one a tab was pulled out into: it keeps the project's layout (layout.rs)
+    whole: bool,
+    /// connecting again after losing the connection
+    again: Option<again::Again>,
     /// the idle exit last sent to the daemon (leave.rs)
     idle_sent: Option<String>,
     lost: bool,
@@ -244,8 +246,9 @@ fn pretty_language(lang: &str) -> &'static str {
 }
 
 impl Workspace {
-    pub fn new(conn: Connected, window: &mut Window, cx: &mut Context<Self>, on_disconnect: OnDisconnect) -> Self {
-        let Connected { rpc, target, link, server, open_file, tab, .. } = conn;
+    pub fn new(conn: Connected, window: &mut Window, cx: &mut Context<Self>, leave: Leave) -> Self {
+        let Connected { rpc, target, link, server, open_file, tab, back, .. } = conn;
+        let whole = back.as_ref().map_or(tab.is_none(), |b| b.whole);
         let tree = cx.new(|cx| {
             let mut t = FileTree::new(rpc.clone(), target.root.clone(), cx);
             t.local = server.is_empty();
@@ -293,8 +296,7 @@ impl Workspace {
             menus: crate::menus::Strip::new(cx),
             changes: 0,
             usage_open: Default::default(),
-            settings_page: None,
-            settings_last: prefs::Page::Raylith,
+            settings: prefs::Sheet::new(cx),
             agent,
             terms: Vec::new(),
             term_last: 0,
@@ -305,7 +307,9 @@ impl Workspace {
             drag: None,
             message: "".into(),
             focus,
-            on_disconnect: Some(on_disconnect),
+            leave: Some(leave),
+            whole,
+            again: None,
             idle_sent: None,
             lost: false,
             untitled_count: 0,
@@ -322,13 +326,20 @@ impl Workspace {
         this.send_idle_exit(cx);
         // the shells left running here come back to a window of its own, not to a tab's
         this.add_terminal(tab.is_none(), window, cx);
+        let (layout, unsaved, shells) = match back {
+            Some(b) => {
+                this.untitled_count = b.untitled;
+                (Some(b.layout), b.unsaved, Some(b.shells))
+            }
+            None => (None, Vec::new(), None),
+        };
         if tab.is_none() {
-            this.take_shells(window, cx);
+            this.take_shells(shells, window, cx);
         }
         // a window of its own opens as the last one here was left, and keeps the
         // daemon told (layout.rs); a tab pulled out into a window leaves that alone
         if tab.is_none() {
-            let kept = this.keep_layout(open_file.is_none(), window, cx);
+            let kept = this.keep_layout(open_file.is_none(), layout, window, cx);
             this._tasks.push(kept);
         }
         match tab {
@@ -337,6 +348,11 @@ impl Workspace {
                 let here = this.adopt(t, 0, window, cx);
                 debug_assert!(here, "nothing is open yet that could be in its way");
             }
+        }
+        // before anything is read from the server: they're nowhere else
+        for f in unsaved {
+            let here = this.adopt(Carried::File(Box::new(f)), this.tabs.len(), window, cx);
+            debug_assert!(here, "a file is open once in a window");
         }
         // the connect screen's gear: the ssh config, open and ready to edit
         if let Some(f) = open_file {
@@ -411,7 +427,7 @@ impl Workspace {
             GitEvent::RunInTerminal(cmd) => self.run_in_terminal(cmd, cx),
             GitEvent::Published => cx.notify(),
             GitEvent::ShowPublish => {
-                self.close_settings(cx);
+                self.close_settings(window, cx);
                 self.show_side(true, cx);
             }
         }
@@ -893,8 +909,9 @@ impl Workspace {
         }
         self.rpc.close();
         self.link = None; // windows pulled out of this one keep it up
-        if let Some(go) = self.on_disconnect.take() {
-            go(window, cx);
+        self.stop_connecting(cx);
+        if let Some(leave) = self.leave.take() {
+            leave(None, window, cx);
         }
     }
 
@@ -1523,36 +1540,14 @@ impl Render for Workspace {
                         )),
                 )
                 .when(self.usage_open.is_open(), |d| d.child(motion::rise(self.usage_popover(cx), "usage-in")))
-                .when_some(self.settings_page, |d, page| {
+                .when_some(self.settings.page, |d, page| {
                     // Raylith's own, so teal
                     theme::use_accent(theme::TEAL, cx);
                     let sheet = theme::teal(motion::fade(self.settings_sheet(page, cx), "settings-in"));
                     theme::use_accent(color, cx);
                     d.child(sheet)
                 })
-                .when(self.lost, |d| {
-                let (what, then) = match self.rpc.stopped_by() {
-                    Some(why) => ("Raylith's helper stopped itself on the server.", {
-                        let mut c = why.chars();
-                        format!("{}{}.", c.next().map(|f| f.to_uppercase().to_string()).unwrap_or_default(), c.as_str())
-                    }),
-                    None => ("Connection lost.", "Claude keeps working on the host. Reconnect to pick up where it is.".into()),
-                };
-                let lost = div()
-                        .absolute()
-                        .inset_0()
-                        .bg(theme::alpha(theme::INK, 0.6))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .text_color(hex(theme::CARD))
-                        .child(what)
-                        .child(div().text_sm().max_w(px(560.)).text_center().child(theme::copyable("lost-why", then)))
-                        .child(buttons::main("reconnect").label("Back to hosts").on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))));
-                d.child(motion::fade(lost, "lost-in"))
-            }),
+                .when(self.lost, |d| d.child(self.lost_notice(cx))),
             )
             .child(seam::accent(color).debug_selector(|| "accent-bottom".into()))
             .child(self.status_bar(cx))
@@ -1565,16 +1560,19 @@ impl Drop for Workspace {
     }
 }
 
+mod again;
 mod carry;
 mod commands;
 mod layout;
 mod leave;
+mod miniature;
 mod naming;
 mod prefs;
 mod quit;
 mod shells;
 mod tabs;
 
+pub use again::Back;
 pub use carry::Carried;
 
 #[cfg(test)]

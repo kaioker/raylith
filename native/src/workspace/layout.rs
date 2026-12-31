@@ -59,23 +59,29 @@ impl Workspace {
     }
 
     /// Asks the daemon what this project's window had open, opens it, then keeps
-    /// it told. Only for a window that opens on its own (not a tab pulled out).
-    pub(super) fn keep_layout(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+    /// it told. Only for a window that opens on its own (not a tab pulled out, which
+    /// comes back to its own tabs and tells nobody). `had`: what this window had open
+    /// when it lost its connection, which goes before what the daemon last heard.
+    pub(super) fn keep_layout(&mut self, restore: bool, had: Option<Layout>, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let rpc = self.rpc.clone();
         let first = self.agent.pane.clone();
+        let whole = self.whole;
         if restore {
             first.update(cx, |p, cx| p.hold_drafts(true, cx));
         }
         cx.spawn_in(window, async move |this, cx| {
-            if restore
-                && let Ok(v) = rpc.call("layout.get", json!({})).await
-                && let Ok(l) = serde_json::from_value::<Layout>(v["layout"].clone())
-                && l != Layout::default()
-            {
+            let kept = match had {
+                None if restore => rpc.call("layout.get", json!({})).await.ok().and_then(|v| serde_json::from_value::<Layout>(v["layout"].clone()).ok()),
+                had => had,
+            };
+            if let Some(l) = kept.filter(|l| *l != Layout::default()) {
                 restore_layout(&this, &rpc, l, cx).await;
             }
             if restore {
                 restore_drafts(&this, first, cx).await;
+            }
+            if !whole {
+                return;
             }
             let mut sent: Option<Layout> = None;
             loop {
@@ -182,7 +188,13 @@ async fn restore_layout(this: &WeakEntity<Workspace>, rpc: &Rpc, l: Layout, cx: 
                     // a file deleted since is left out, quietly
                     let res = rpc.call("fs.read", json!({ "path": path })).await;
                     let path = path.clone();
-                    this.update_in(cx, |this, window, cx| match res {
+                    this.update_in(cx, |this, window, cx| {
+                        // brought along with changes not saved (again.rs): the file may have changed too
+                        if let Some(t) = this.tabs.iter_mut().find(|t| t.is_file() && t.path == path) {
+                            t.conflict |= res.is_ok_and(|v| v["content"].as_str().is_some_and(|now| now != t.saved));
+                            return Some(t.id);
+                        }
+                        match res {
                         Ok(v) if v["binary"].as_bool() == Some(true) => {
                             this.open_preview(path, crate::preview::Kind::Other, window, cx);
                             this.tabs.last().map(|t| t.id)
@@ -192,6 +204,7 @@ async fn restore_layout(this: &WeakEntity<Workspace>, rpc: &Rpc, l: Layout, cx: 
                             this.tabs.last().map_or(0, |t| t.id)
                         }),
                         Err(_) => None,
+                        }
                     })
                     .ok()
                     .flatten()

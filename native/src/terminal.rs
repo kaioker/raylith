@@ -229,6 +229,11 @@ impl TerminalView {
         }
     }
 
+    /// The shell it shows, by the server's number.
+    pub fn shell(&self) -> Option<u64> {
+        self.id
+    }
+
     /// Takes over shell `id`, left running by a window that's gone: what it printed
     /// is played back. Should it be gone too, a new one starts.
     pub fn attach(&mut self, id: u64, cx: &mut Context<Self>) {

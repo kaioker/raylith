@@ -6,11 +6,15 @@ use crate::testkit::{self, shots};
 use gpui_kit::{AppContext as _, Entity};
 
 fn open(cx: &mut gpui::HeadlessAppContext, d: &testkit::Daemon) -> (gpui::WindowHandle<Workspace>, Entity<Workspace>) {
+    open_at(cx, d, 1300., 820.)
+}
+
+fn open_at(cx: &mut gpui::HeadlessAppContext, d: &testkit::Daemon, width: f32, height: f32) -> (gpui::WindowHandle<Workspace>, Entity<Workspace>) {
     let conn = crate::connect::Connected { server: "CEDAR".into(), ..d.connected() };
     let mut ws = None;
     let w = cx
-        .open_window(gpui::size(gpui::px(1300.), gpui::px(820.)), |window, cx| {
-            let e = cx.new(|cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+        .open_window(gpui::size(gpui::px(width), gpui::px(height)), |window, cx| {
+            let e = cx.new(|cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})));
             ws = Some(e.clone());
             e
         })
@@ -101,6 +105,7 @@ fn shots_workspace() {
     cx.update(|cx| {
         w.update(cx, |ws, window, cx| {
             ws.agent.pane.clone().update(cx, |p, cx| {
+                crate::settings::update(cx, |s| s.waiting_shown = true);
                 p.pretend_queue(&["Run the whole test suite.", "Then tell me which one is the slowest."], 1, std::time::Duration::from_secs(754), cx);
                 p.pretend_sending("Leave the snapshots alone.", cx);
                 p.pretend_unsent("And commit it.", "no space left on device", cx);
@@ -197,12 +202,49 @@ fn shots_workspace() {
     shots::save(&mut cx, w.into(), "changes-commit");
     cx.update(|cx| ws.update(cx, |w, cx| w.git.update(cx, |g, cx| g.cancel_commit(cx))));
     cx.update(|cx| ws.update(cx, |w, cx| w.show_side(false, cx)));
-    for page in [super::prefs::Page::Raylith, super::prefs::Page::Here, super::prefs::Page::Github] {
-        cx.update(|cx| ws.update(cx, |w, cx| {
-            w.settings_page = Some(page);
-            cx.notify();
-        }));
-        shots::save(&mut cx, w.into(), &format!("settings-{page:?}").to_lowercase());
+}
+
+/// Every page of the settings, at the usual size and in the smallest window, and how the
+/// window in small follows what's picked.
+#[test]
+#[ignore]
+fn shots_settings() {
+    use super::prefs::Page;
+    use crate::settings::{self, Pick};
+    let d = testkit::local_daemon("shots-settings");
+    let mut cx = shots::app();
+    for (size, (width, height)) in [("", (1300., 820.)), ("-small", (900., 560.))] {
+        let (w, ws) = open_at(&mut cx, &d, width, height);
+        cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| {
+            p.pretend_agents(true, true, cx);
+            p.pretend_codex_offer(&[("read-only", "Read only"), ("agent", "Agent")], &[("gpt-a", "GPT A"), ("gpt-b", "GPT B")], cx);
+        })));
+        let mut picture = |name: &str, page: Page, own: bool, picks: &[(Pick, &str)]| {
+            cx.update(|cx| {
+                settings::update(cx, |s| {
+                    *s = Default::default();
+                    for (p, v) in picks {
+                        s.set(own.then_some("CEDAR"), *p, Some(v.to_string()));
+                    }
+                });
+                ws.update(cx, |w, cx| {
+                    w.show_page(page, cx);
+                    w.show_own(own, cx);
+                });
+            });
+            shots::run(&mut cx, 300);
+            shots::save(&mut cx, w.into(), &format!("settings-{name}{size}"));
+        };
+        picture("agents", Page::Agents, false, &[]);
+        picture("leaving", Page::Leaving, false, &[]);
+        picture("look", Page::Look, false, &[]);
+        picture("git", Page::Git, false, &[]);
+        if size.is_empty() {
+            picture("ask", Page::Agents, true, &[(Pick::ClaudeMode, "default"), (Pick::ClaudeModel, "opus")]);
+            picture("plan", Page::Agents, false, &[(Pick::ClaudeMode, "plan")]);
+            picture("codex", Page::Agents, false, &[(Pick::Agent, "codex"), (Pick::CodexMode, "agent")]);
+            picture("stop", Page::Leaving, true, &[(Pick::OnClose, "stop"), (Pick::IdleExit, "0s")]);
+        }
     }
 }
 
@@ -253,4 +295,6 @@ fn shots_buttons() {
         })
     });
     shots::save(&mut cx, w.into(), "lost");
+    let _ = w.update(&mut cx, |w, window, cx| w.pretend_again("ssh to CEDAR failed: connect to host 192.0.2.7 port 22: Operation timed out", window, cx));
+    shots::save(&mut cx, w.into(), "lost-again");
 }

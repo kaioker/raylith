@@ -108,6 +108,24 @@ Something that fills a card takes `theme::inner_radius(outline)`, so the two cur
 
 The accent is the server's colour in its windows and teal in Raylith's own (hosts, settings); the buttons take it by themselves. Icons on the dark bars are `bar_button()`.
 
+## Choices
+
+In the settings you see what you can choose; it isn't in a menu. `choices.rs` draws it:
+
+| Use | For |
+|---|---|
+| `card()` | a choice that takes a few words: an icon, its name, what it does |
+| `chip()` | a word or two: a model, a time |
+| `swatch()` | a colour |
+| the toolkit's `Switch` | on or off |
+
+- **The one picked is outlined and tinted in the accent, with a tick,** so colour isn't all that says so.
+- **What you can't have stays in sight,** faded, and says why: `missing()`.
+- **A name says what you get.** Never "Default" alone: say whose.
+- **One question to a section** (`section()`), in plain words, with a line under it at most. What a choice does goes on the choice.
+- **You see what it does.** `workspace/miniature.rs` acts out every setting. A new one needs its scene there.
+- **The keyboard gets everywhere:** Tab, then Enter or Space.
+
 ## Type
 
 `text_xs`, `text_sm` (most of the interface), `text_base`, `text_lg` and `text_xl`. Code, diffs and the terminal are the mono font at `CODE_SIZE`. `BADGE_SIZE` is for history badges and nothing longer.

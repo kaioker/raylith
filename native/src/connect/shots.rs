@@ -72,7 +72,7 @@ fn shots_connect() {
     let rpc = crate::testkit::stand_in(|_, _| Ok(serde_json::json!({ "id": 1 })));
     let target = raylith_connect::Target { url: String::new(), token: String::new(), root: String::new() };
     let link = std::rc::Rc::new(super::Link(std::sync::Arc::new(raylith_connect::Session::default())));
-    let conn = super::Connected { rpc, target, link, server: "firewall".into(), open_file: None, tab: None, ssh_only: true };
+    let conn = super::Connected { rpc, target, link, server: "firewall".into(), open_file: None, tab: None, back: None, ssh_only: true };
     let w = cx.open_window(gpui::size(gpui::px(1100.), gpui::px(700.)), |window, cx| gpui_kit::AppContext::new(cx, |cx| crate::ssh::SshView::new(conn, window, cx, Box::new(|_, _| {})))).expect("window");
     shots::save(&mut cx, w.into(), "ssh-only");
     let _ = std::fs::remove_dir_all(crate::store::path().parent().expect("dir")); // the test's own store

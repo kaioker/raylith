@@ -5,6 +5,7 @@
 
 mod agent;
 mod buttons;
+mod choices;
 mod connect;
 #[cfg(test)]
 mod design_tests;
@@ -122,7 +123,11 @@ impl Shell {
     }
 
     fn workspace(conn: connect::Connected, window: &mut Window, cx: &mut Context<Self>) -> Entity<workspace::Workspace> {
-        let leave = Self::leaver(cx);
+        let (hosts, shell) = (Self::leaver(cx), cx.entity().downgrade());
+        let leave = Box::new(move |again, window: &mut Window, cx: &mut App| match again {
+            Some(conn) => drop(shell.update(cx, |shell, cx| shell.open_workspace(conn, window, cx))),
+            None => hosts(window, cx),
+        });
         cx.new(|cx| workspace::Workspace::new(conn, window, cx, leave))
     }
 }

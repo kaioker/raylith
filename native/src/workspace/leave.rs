@@ -1,4 +1,4 @@
-//! Leaving a server, as the settings say (settings::LEAVING): the daemon's idle
+//! Leaving a server, as the settings say (Pick::IdleExit, Pick::OnClose): the daemon's idle
 //! exit, sent when the window connects and again whenever it changes; and the
 //! prompts (and the terminals' commands) still running, stopped when the last window on the project closes or
 //! disconnects, if that's the setting.

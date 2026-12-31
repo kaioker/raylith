@@ -10,7 +10,7 @@ use crate::seam;
 use crate::store::{self, Mode, Recent, Store};
 use crate::theme::{self, Corners as _, alpha, hex};
 use crate::wheel::ScrollBox;
-use crate::workspace::Carried;
+use crate::workspace::{Back, Carried};
 use crate::Prompts;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -37,6 +37,8 @@ pub struct Connected {
     pub open_file: Option<String>,
     /// a tab pulled out of another window: what this one starts with
     pub tab: Option<Carried>,
+    /// this window had lost its connection: what it brings along
+    pub back: Option<Box<Back>>,
     /// a host marked `# raylith-exempt`: ssh.rs, not a workspace
     pub ssh_only: bool,
 }
@@ -148,6 +150,8 @@ pub struct ConnectView {
     listing: bool,
     tab_waits: bool,
     on_connected: Option<OnConnected>,
+    /// only how the connect goes, in a window that lost its connection
+    bare: bool,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
     suggest_task: Option<Task<()>>,
@@ -234,6 +238,7 @@ impl ConnectView {
             listing: false,
             tab_waits: false,
             on_connected: Some(on_connected),
+            bare: false,
             _subs: subs,
             _tasks: Vec::new(),
             suggest_task: None,
@@ -259,6 +264,29 @@ impl ConnectView {
             });
         }
         this
+    }
+
+    /// Connects a window again that lost its connection. It shows how that goes, and
+    /// what ssh asks; the rest is the window's (workspace/again.rs).
+    pub fn again(window: &mut Window, cx: &mut Context<Self>, on_connected: OnConnected, start: Start) -> Self {
+        Self { bare: true, ..Self::new(window, cx, on_connected, Some(start)) }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    #[cfg(test)]
+    pub fn pretend_failed(&mut self, error: &str, cx: &mut Context<Self>) {
+        self.error = error.to_string().into();
+        cx.notify();
+    }
+
+    /// The window stops waiting for it.
+    pub fn give_up(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.close(cx);
+        }
     }
 
     /// Typing a host leaves This computer; the folder box suggests folders and
@@ -626,7 +654,7 @@ impl ConnectView {
             self.store.save();
         }
         if let Some(done) = self.on_connected.take() {
-            done(Connected { rpc, target, link: Rc::new(Link(session)), server, open_file, tab: None, ssh_only }, window, cx);
+            done(Connected { rpc, target, link: Rc::new(Link(session)), server, open_file, tab: None, back: None, ssh_only }, window, cx);
         }
     }
 
@@ -1126,6 +1154,9 @@ impl Fit {
 
 impl Render for ConnectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.bare {
+            return self.how_it_goes(cx);
+        }
         theme::use_accent(theme::TEAL, cx);
         let hosts = self.hosts_panel(window, cx).into_any_element();
         v_flex()
@@ -1137,6 +1168,15 @@ impl Render for ConnectView {
 }
 
 impl ConnectView {
+    /// The step it's at, what ssh asks, and what went wrong.
+    fn how_it_goes(&self, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .gap_1()
+            .when(!self.status.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(self.status.clone())))
+            .children(self.prompt_panel(cx))
+            .when(!self.error.is_empty(), |d| d.child(div().debug_selector(|| "connect-error".into()).text_sm().text_color(hex(theme::DANGER)).child(ScrollBox::new("connect-error", px(180.), theme::copyable("connect-error-text", self.error.clone())))))
+    }
+
     /// Hosts on the left, all the room there is: filter, This computer, ~/.ssh/config's hosts and their folders.
     fn hosts_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fit = Fit::new(window.viewport_size().width - FORM_W - px(22.)); // the list's own margins, and its scrollbar
@@ -1187,9 +1227,7 @@ impl ConnectView {
             .child(h_flex().gap_2().child(div().flex_1().child(connect)).when(self.busy && self.prompt.is_none(), |d| {
                 d.child(buttons::other("connect-close", cx).with_size(gpui_kit::component::Size::Medium).label("Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
             }))
-            .when(!self.status.is_empty(), |d| d.child(div().text_xs().text_color(hex(theme::CHROME)).child(self.status.clone())))
-            .children(self.prompt_panel(cx))
-            .when(!self.error.is_empty(), |d| d.child(div().text_sm().text_color(hex(theme::DANGER)).child(ScrollBox::new("connect-error", px(180.), theme::copyable("connect-error-text", self.error.clone())))));
+            .child(self.how_it_goes(cx));
         // under the hosts, which shade it
         div().relative().flex_none().w(FORM_W).h_full().bg(hex(theme::CARD)).child(form).child(seam::shade(seam::From::Left))
     }

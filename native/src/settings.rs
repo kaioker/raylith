@@ -27,11 +27,6 @@ pub enum Pick {
     OnClose,
 }
 
-/// What a new conversation starts with.
-pub const PICKS: [Pick; 5] = [Pick::Agent, Pick::ClaudeModel, Pick::ClaudeMode, Pick::CodexModel, Pick::CodexMode];
-/// What happens when you leave a server.
-pub const LEAVING: [Pick; 2] = [Pick::IdleExit, Pick::OnClose];
-
 pub const STOP: &str = "stop";
 
 impl Pick {
@@ -123,6 +118,9 @@ pub struct Settings {
     /// edits don't show what they changed, in any conversation: as you last left one
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub edits_folded: bool,
+    /// a message you've sent says so while the agent hasn't picked it up
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_shown: bool,
     /// what Publish to GitHub starts with
     #[serde(skip_serializing_if = "is_default")]
     pub github: GithubDefaults,

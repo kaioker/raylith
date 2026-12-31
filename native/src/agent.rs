@@ -639,6 +639,7 @@ impl AgentPane {
         // a conversation not started yet starts as the settings now say
         let settings = cx.observe_global::<crate::settings::Settings>(|this: &mut Self, cx| {
             let s = crate::settings::get(cx);
+            cx.notify(); // whether a message waiting for the agent says so
             let (thoughts, outputs, edits) = (!s.thoughts_folded, s.outputs_shown, !s.edits_folded);
             if (thoughts, outputs, edits) != (this.thoughts_open, this.outputs_open, this.edits_open) {
                 // only that: what's picked for a new conversation stays
@@ -840,6 +841,14 @@ impl AgentPane {
     /// Whether Claude and Codex are on this host, once it's said.
     pub fn agents_here(&self) -> (Option<bool>, Option<bool>) {
         (self.claude.as_ref().map(|s| s.installed), self.codex_status.as_ref().map(|s| s.installed && s.unsupported.is_empty()))
+    }
+
+    /// Has Codex offer these modes and models: (id, name).
+    #[cfg(test)]
+    pub fn pretend_codex_offer(&mut self, modes: &[(&str, &str)], models: &[(&str, &str)], cx: &mut Context<Self>) {
+        let list = |l: &[(&str, &str)]| l.iter().map(|(id, name)| Choice { id: id.to_string(), name: name.to_string() }).collect();
+        self.codex_offer = Some(CodexOffer { modes: list(modes), models: list(models), ..Default::default() });
+        cx.notify();
     }
 
     /// Puts these agents on the host, whatever the computer running the tests has. For
@@ -2781,7 +2790,7 @@ impl AgentPane {
         let mono = cx.theme().mono_font_family.clone();
         match item {
             Item::User { text, context, uuid, images, n } => {
-                let sign = self.is_unread(*n).then(|| self.unread_line());
+                let sign = self.is_unread(*n, cx).then(|| self.unread_line());
                 let context: Vec<&str> = context.iter().map(String::as_str).collect();
                 v_flex()
                 .group("user-msg")

@@ -934,8 +934,9 @@ impl RowLook {
             }
             RowKind::Entry(e) => self.entry(base, e),
         };
-        // a line down from each folder this row is in, under the folder's icon
-        let guides = (0..depth).map(|k| div().absolute().top_0().bottom_0().left(px(4. + 4. + 12. * k as f32 + 7.)).w(px(1.)).bg(theme::alpha(theme::CARD, 0.3)));
+        // a line down from each folder this row is in, from the left edge of the folder's
+        // icon (drawn half a pixel into its box)
+        let guides = (0..depth).map(|k| div().absolute().top_0().bottom_0().left(px(4. + 4. + 12. * k as f32 + 0.5)).w(px(1.)).bg(theme::alpha(theme::CARD, 0.3)));
         div().relative().w_full().px_1().opacity(come).top(px(-6. * (1. - come))).children(guides).child(row).into_any_element()
     }
 

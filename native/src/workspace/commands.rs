@@ -188,8 +188,8 @@ impl Workspace {
         let d = on(d, self.terminal().read(cx).running(), cx, |this, _: &menus::ClearTerminal, _, cx| this.terminal().clone().update(cx, |t, cx| t.wipe(cx)));
         let d = on(d, true, cx, |this, _: &menus::SplitTerminal, window, cx| this.split_terminal(window, cx));
         let d = on(d, self.terminal_open, cx, |this, _: &menus::CloseTerminal, window, cx| this.close_terminal(this.term_last, window, cx));
-        let d = on(d, true, cx, |this, _: &menus::ServerSettings, _, cx| this.show_page(prefs::Page::Here, cx));
-        on(d, true, cx, |this, _: &menus::GitSettings, _, cx| this.show_page(prefs::Page::Github, cx))
+        let d = on(d, true, cx, |this, _: &menus::ServerSettings, window, cx| this.open_settings_at(prefs::Page::Agents, true, window, cx));
+        on(d, true, cx, |this, _: &menus::GitSettings, window, cx| this.open_settings_at(prefs::Page::Git, false, window, cx))
     }
 
     /// Hides or shows the explorer.

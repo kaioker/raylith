@@ -1,6 +1,7 @@
-//! What you sent and the agent hasn't picked up yet, and says so: from the moment you press
-//! Send a message is only an outline, until the agent has it. One that didn't make it is
-//! above the box.
+//! What you sent and the agent hasn't picked up yet. With the setting for it on
+//! (settings::waiting_shown) a message says so: from the moment you press Send it's only an
+//! outline, until the agent has it. Off, only one that's slow to reach the host is. One that
+//! didn't make it is above the box.
 
 use super::*;
 use std::time::Duration;
@@ -68,9 +69,11 @@ impl AgentPane {
         }
     }
 
-    /// The agent hasn't picked this one up: it's starting, or still on an earlier one.
-    pub(super) fn is_unread(&self, n: i64) -> bool {
-        self.landing == Some(n) || self.current_session().is_some_and(|s| s.unread.contains(&n))
+    /// The agent hasn't picked this one up (it's starting, or still on an earlier one), and
+    /// you want to know.
+    pub(super) fn is_unread(&self, n: i64, cx: &App) -> bool {
+        let unread = self.landing == Some(n) || self.current_session().is_some_and(|s| s.unread.contains(&n));
+        unread && crate::settings::get(cx).waiting_shown
     }
 
     /// `agent.user`: a message is in the conversation. One of ours isn't on its way any more.
@@ -213,17 +216,19 @@ impl AgentPane {
 
     /// At the end of the conversation: what you've just sent, until the host has it.
     pub(super) fn on_its_way(&self, cx: &App) -> Vec<AnyElement> {
+        let shown = crate::settings::get(cx).waiting_shown;
         let going = self.outbox.iter().filter(|m| m.is_going() && m.sid.as_deref() == self.bound_for());
         going
             .map(|m| {
                 let context: Vec<&str> = m.out["context"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                 let images = m.out["images"].as_array().map_or(0, Vec::len);
+                let sign = (shown || m.slow).then(|| waiting_line(motion::spinner(hex(theme::WARNING_STRONG), px(12.)), "Sending…".into()).debug_selector(|| "sending-sign".into()));
                 v_flex()
                     .debug_selector(|| "sending".into())
                     .items_end()
                     .gap_0p5()
-                    .child(self.bubble(("sending", m.id), m.text(), &context, images, true, cx))
-                    .child(waiting_line(motion::spinner(hex(theme::WARNING_STRONG), px(12.)), "Sending…".into()))
+                    .child(self.bubble(("sending", m.id), m.text(), &context, images, sign.is_some(), cx))
+                    .children(sign)
                     .into_any_element()
             })
             .collect()

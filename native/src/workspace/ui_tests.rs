@@ -13,7 +13,7 @@ fn open(name: &str) -> (crate::testkit::Daemon, Entity<Workspace>, &'static mut 
     let mut cx = crate::testkit::ui_app();
     let d = crate::testkit::local_daemon(name);
     let conn = d.connected();
-    let handle = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+    let handle = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})));
     let ws = handle.root(&mut cx).expect("workspace window");
     let vcx = VisualTestContext::from_window(handle.into(), &cx).into_mut();
     // the test context lives as long as the test process; leaking it keeps the window alive
@@ -28,7 +28,7 @@ fn open_rooted(name: &str) -> (crate::testkit::Daemon, Entity<Workspace>, &'stat
     let conn = d.connected();
     let mut ws = None;
     let handle = cx.add_window(|window, cx| {
-        let view = cx.new(|cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+        let view = cx.new(|cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})));
         ws = Some(view.clone());
         gpui_kit::base::Root::new(view, window, cx)
     });
@@ -522,12 +522,13 @@ fn settings_say_what_new_conversations_start_with() {
     let picks = |pane: &Entity<crate::agent::AgentPane>, cx: &mut VisualTestContext| pane.read_with(cx, |a, _| a.mode_and_model());
     cx.simulate_keystrokes("cmd-,");
     assert!(cx.debug_bounds("settings").is_some(), "no settings sheet");
-    // Raylith's page: Opus, the second of Claude's models; the conversation not started yet takes it
-    pick_from(cx, "set-claude-model", 2);
+    // everywhere: Opus; the conversation not started yet takes it
+    click(cx, "set-claude-model-opus", Modifiers::none());
     assert_eq!(picks(&blank, cx), ("auto".into(), "opus".into()));
-    // this connection's own: Haiku, after "Default"
+    // this connection's own: Haiku, and everywhere says that there is one
     click(cx, "settings-here", Modifiers::none());
-    pick_from(cx, "set-claude-model", 5);
+    assert!(cx.debug_bounds("own-claude-model").is_none(), "nothing to reset yet");
+    click(cx, "set-claude-model-haiku", Modifiers::none());
     assert_eq!(picks(&blank, cx).1, "haiku", "the connection's own goes first");
     cx.simulate_keystrokes("escape");
     assert!(cx.debug_bounds("settings").is_none(), "Escape closes it");
@@ -535,12 +536,65 @@ fn settings_say_what_new_conversations_start_with() {
     let fresh = ws.read_with(cx, |w, _| w.tabs.last().and_then(|t| t.claude.as_ref()).map(|c| c.pane.clone())).expect("a new conversation");
     only_claude_here(&fresh, cx);
     assert_eq!(picks(&fresh, cx).1, "haiku");
-    // back to Raylith's: the page it was left on opens again
+    // back to everywhere's: the page it was left on opens again
     cx.simulate_keystrokes("cmd-,");
-    pick_from(cx, "set-claude-model", 1);
+    click(cx, "settings-everywhere", Modifiers::none());
+    click(cx, "own-claude-model", Modifiers::none()); // "has its own", which goes there
+    click(cx, "own-claude-model", Modifiers::none()); // Reset
     assert_eq!(picks(&fresh, cx).1, "opus");
     click(cx, "settings-close", Modifiers::none());
     assert!(cx.debug_bounds("settings").is_none());
+}
+
+#[test]
+#[ignore]
+fn settings_show_what_you_pick() {
+    use crate::settings::{self, Pick};
+    let (_d, ws, cx) = open_rooted("ui-settings-keys");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    only_claude_here(&agent, cx);
+    agent.update_in(cx, |a, window, cx| a.focus(window, cx));
+    cx.simulate_keystrokes("cmd-,");
+    let small = cx.debug_bounds("miniature").expect("the window in small");
+    // everywhere, an agent this server hasn't got can be picked; on its own side it can't
+    click(cx, "set-agent-codex", Modifiers::none());
+    let picked = |cx: &mut VisualTestContext| cx.update(|_, cx| settings::get(cx).raylith_value(Pick::Agent));
+    assert_eq!(picked(cx), "codex");
+    click(cx, "set-agent-default", Modifiers::none());
+    click(cx, "settings-here", Modifiers::none());
+    click(cx, "set-agent-codex", Modifiers::none());
+    let own = |cx: &mut VisualTestContext, p: Pick| cx.update(|_, cx| settings::get(cx).own("", p).map(str::to_string));
+    assert_eq!((picked(cx).as_str(), own(cx, Pick::Agent)), ("", None), "it isn't on this server");
+    // its own mode: from there it can be reset, and everywhere's is untouched
+    click(cx, "set-claude-mode-plan", Modifiers::none());
+    assert_eq!(own(cx, Pick::ClaudeMode).as_deref(), Some("plan"));
+    assert_eq!(cx.update(|_, cx| settings::get(cx).raylith_value(Pick::ClaudeMode)), "auto");
+    click(cx, "own-claude-mode", Modifiers::none());
+    assert_eq!(own(cx, Pick::ClaudeMode), None);
+    // the window in small stays where it is, page after page
+    for page in ["settings-git", "settings-leaving", "settings-agents"] {
+        click(cx, page, Modifiers::none());
+        assert_eq!(cx.debug_bounds("miniature").map(|b| b.left()), Some(small.left()), "{page}");
+    }
+    // Tab goes through what you can pick, Enter picks it, and nothing typed gets behind the sheet
+    cx.simulate_keystrokes("escape cmd-,");
+    let mut steps = 0;
+    while cx.update(|_, cx| settings::get(cx).own("", Pick::ClaudeModel).is_none()) && steps < 30 {
+        cx.simulate_keystrokes("tab enter");
+        // it's letting go of Enter that picks
+        cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: gpui_kit::Keystroke::parse("enter").expect("a key") });
+        cx.run_until_parked();
+        steps += 1;
+    }
+    assert!(steps < 30, "the keyboard never got to the models");
+    // closed, you're back where you were typing
+    if cx.debug_bounds("settings").is_some() {
+        cx.simulate_keystrokes("escape");
+    }
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings").is_none());
+    cx.simulate_input("hello");
+    assert_eq!(agent.read_with(cx, |a, cx| a.typed(cx)), "hello");
 }
 
 #[test]
@@ -572,7 +626,7 @@ fn servers_have_their_own_colors() {
     let d = crate::testkit::local_daemon("ui-servers");
     let mut open = |server: &str| {
         let conn = crate::connect::Connected { server: server.to_string(), ..d.connected() };
-        cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})))
+        cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})))
     };
     let (a, b) = (open("color-a"), open("color-b"));
     let colors = |cx: &gpui::TestAppContext| cx.read(|cx| (servers::color("color-a", cx), servers::color("color-b", cx)));
@@ -590,7 +644,7 @@ fn servers_have_their_own_colors() {
         for (w, color) in [(a, was_a), (b, was_b)] {
             let vcx = VisualTestContext::from_window(w.into(), &cx).into_mut();
             w.update(vcx, |ws, _, cx| {
-                ws.settings_page = ws.settings_page.is_none().then_some(super::prefs::Page::Raylith);
+                ws.settings.page = ws.settings.page.is_none().then_some(super::prefs::Page::Agents);
                 cx.notify();
             })
             .expect("window");
@@ -907,7 +961,7 @@ fn connecting_again_opens_what_was_open() {
     std::fs::write(repo.join("lib/deep/x.rs"), "fn x() {}\n").expect("write");
     let mut open = || {
         let conn = d.connected();
-        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})));
         let ws = w.root(&mut cx).expect("workspace window");
         (ws, VisualTestContext::from_window(w.into(), &cx).into_mut())
     };
@@ -1146,10 +1200,22 @@ fn whats_sent_is_an_outline_until_its_picked_up() {
     agent.update_in(cx, |a, window, cx| a.focus(window, cx));
     cx.simulate_input("make it quicker");
     assert!(!["sending", "unread", "hold-sign"].into_iter().any(|s| shows(cx, s)), "it isn't sent yet");
+    // off, as it starts, it's a message like any other
+    agent.update(cx, |a, cx| a.pretend_turn(State::Idle, cx));
+    agent.update(cx, |a, cx| a.pretend_sending("first", cx));
+    assert!(shows(cx, "sending") && !shows(cx, "sending-sign"), "it's there, and says nothing");
+    agent.update(cx, |a, cx| a.pretend_landed("first", 9, cx));
+    assert!(!shows(cx, "sending") && !shows(cx, "unread"));
+    // turned on in the settings, it's there at once, on what's waiting already too
+    cx.simulate_keystrokes("cmd-,");
+    click(cx, "settings-look", Modifiers::none());
+    click(cx, "set-waiting", Modifiers::none());
+    cx.simulate_keystrokes("escape");
+    assert!(shows(cx, "unread"), "turned on, and nothing says so");
     // from Send until the agent has it, whatever the host has said so far
     agent.update(cx, |a, cx| a.pretend_turn(State::Idle, cx));
     agent.update(cx, |a, cx| a.pretend_sending("make it quicker", cx));
-    assert!(shows(cx, "sending") && !shows(cx, "unread"), "sent, and nothing shows it");
+    assert!(shows(cx, "sending-sign") && !shows(cx, "unread"), "sent, and nothing shows it");
     let at = cx.debug_bounds("sending").expect("on its way");
     agent.update(cx, |a, cx| a.pretend_landed("make it quicker", 1, cx));
     assert!(!shows(cx, "sending") && shows(cx, "unread"), "the host has it, the agent doesn't");
@@ -1184,8 +1250,8 @@ fn whats_not_sent_is_there_when_the_window_opens_again() {
     let up = d.connected().link; // the helper stays up between the windows
     let mut open = || {
         // its own, as in the app: a window closes its connection as it goes
-        let conn = crate::connect::Connected { rpc: d.rpc.another(), target: d.target.clone(), link: up.clone(), server: String::new(), open_file: None, tab: None, ssh_only: false };
-        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+        let conn = crate::connect::Connected { rpc: d.rpc.another(), target: d.target.clone(), link: up.clone(), server: String::new(), open_file: None, tab: None, back: None, ssh_only: false };
+        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})));
         let ws = w.root(&mut cx).expect("workspace window");
         (ws, VisualTestContext::from_window(w.into(), &cx).into_mut())
     };
@@ -1270,7 +1336,7 @@ fn quitting_right_after_typing_loses_nothing() {
     let mut cx = crate::testkit::ui_app();
     let d = crate::testkit::local_daemon("ui-quit-typed");
     let conn = d.connected();
-    let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+    let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})));
     let pane = w.root(&mut cx).expect("workspace window").read_with(&cx, |w, _| w.agent.pane.clone());
     let kept = |cx: &gpui::TestAppContext| cx.read(|cx| crate::drafts::waiting("", &d.target.root, cx).len());
     w.update(&mut cx, |_, window, cx| pane.update(cx, |p, cx| p.pretend_typed("half a thought", window, cx))).expect("window");
@@ -1291,7 +1357,7 @@ fn links_open_and_look_like_links() {
         std::os::unix::fs::symlink(to, repo.join(name)).expect("link");
     }
     let conn = d.connected();
-    let handle = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+    let handle = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})));
     let ws = handle.root(&mut cx).expect("workspace window");
     let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
     assert!(settle(cx, |cx| cx.debug_bounds("link-elsewhere.txt").is_some() && cx.debug_bounds("link-gone.txt").is_some()), "links look like files");
@@ -1619,7 +1685,7 @@ fn terminals_come_back_with_the_next_window() {
         // each with a connection of its own, as separate windows have
         let conn = crate::connect::Connected { rpc: d.rpc.another(), ..d.connected() };
         let rpc = conn.rpc.clone();
-        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})));
         let ws = w.root(&mut cx).expect("workspace window");
         (ws, rpc, VisualTestContext::from_window(w.into(), &cx).into_mut())
     };
@@ -1659,4 +1725,106 @@ fn terminals_come_back_with_the_next_window() {
     third.update(vcx3, |w, cx| w.run_in_terminal("echo own-$((40+2))", cx));
     let own = views(&third, vcx3);
     assert!(own.len() == 1 && settle(vcx3, |cx| screen(&own[0], cx).contains("own-42")));
+}
+
+/// The workspace a whole window (main.rs) shows.
+fn shown_in(shell: &Entity<crate::Shell>, cx: &mut VisualTestContext) -> Entity<Workspace> {
+    shell.read_with(cx, |s, _| match &s.screen {
+        crate::Screen::Workspace(w) => w.clone(),
+        _ => panic!("no workspace in the window"),
+    })
+}
+
+#[test]
+#[ignore]
+fn reconnect_brings_the_window_back_as_it_was() {
+    let mut cx = crate::testkit::ui_app();
+    let d = crate::testkit::local_daemon("ui-again");
+    let repo = d.repo().expect("local").to_path_buf();
+    let conn = crate::connect::Connected { rpc: d.rpc.another(), ..d.connected() };
+    let handle = cx.add_window(|window, cx| crate::Shell::connected(conn, window, cx));
+    let shell = handle.root(&mut cx).expect("the window");
+    let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+    let ws = shown_in(&shell, cx);
+    let pane = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    assert!(settle(cx, |cx| pane.read_with(cx, |p, _| p.has_settled())));
+    pane.update_in(cx, |p, window, cx| p.pretend_typed("half a thought", window, cx));
+    open_file(&ws, cx, "README.md");
+    let i = open_file(&ws, cx, "a.txt");
+    let write = |cx: &mut VisualTestContext, i: usize, text: &'static str| {
+        let editor = ws.read_with(cx, |w, _| w.tabs[i].editor.clone());
+        editor.update_in(cx, |e, window, cx| e.replace_all(text, window, cx));
+        assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.tabs[i].dirty)));
+    };
+    write(cx, i, "mine\n");
+    ws.update_in(cx, |w, window, cx| w.new_document(window, cx));
+    let new = ws.read_with(cx, |w, _| w.active.expect("the new document"));
+    write(cx, new, "nowhere else\n");
+
+    ws.read_with(cx, |w, _| w.rpc.clone()).close();
+    assert!(settle(cx, |cx| cx.debug_bounds("reconnect").is_some()), "nothing says it's lost");
+    assert!(cx.debug_bounds("to-hosts").is_some());
+    // it can't, the folder's away: it says why, and the window keeps everything
+    let away = repo.with_extension("away");
+    std::fs::rename(&repo, &away).expect("rename");
+    click(cx, "reconnect", Modifiers::none());
+    assert!(settle(cx, |cx| cx.debug_bounds("connect-error").is_some()), "it doesn't say it didn't work");
+    assert_eq!(shown_in(&shell, cx), ws);
+    assert_eq!(text_of(&ws, cx, i), "mine\n");
+    std::fs::rename(&away, &repo).expect("rename");
+
+    // meanwhile the agent went on
+    std::fs::write(repo.join("a.txt"), "theirs\n").expect("write");
+    std::fs::write(repo.join("README.md"), "newer\n").expect("write");
+    click(cx, "reconnect", Modifiers::none());
+    assert!(settle(cx, |cx| shown_in(&shell, cx) != ws), "it didn't connect");
+    let old = ws.downgrade();
+    drop((ws, pane));
+    let ws = shown_in(&shell, cx);
+    let done = |cx: &mut VisualTestContext| {
+        let at = |cx: &mut VisualTestContext, path: &str| tab_of(&ws, cx, path);
+        let (Some(a), Some(r)) = (at(cx, "a.txt"), at(cx, "README.md")) else { return false };
+        ws.read_with(cx, |w, _| w.tabs[a].dirty && w.tabs[a].conflict && !w.tabs[r].dirty) && text_of(&ws, cx, a) == "mine\n" && text_of(&ws, cx, r) == "newer\n"
+    };
+    assert!(settle(cx, done), "{:?}", titles(&ws, cx));
+    let new = ws.read_with(cx, |w, _| w.tabs.iter().position(|t| t.untitled.is_some())).expect("the new document is gone");
+    assert_eq!(text_of(&ws, cx, new), "nowhere else\n");
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.iter().filter(|t| t.is_file()).count()), 3, "a file is there twice");
+    let typed = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.panes().iter().any(|p| p.read(cx).typed(cx) == "half a thought"));
+    assert!(settle(cx, typed), "the message is gone");
+    assert!(cx.debug_bounds("lost").is_none() && old.upgrade().is_none(), "the old one is still about");
+}
+
+#[test]
+#[ignore]
+fn reconnect_takes_back_only_its_own_shells() {
+    let mut cx = crate::testkit::ui_app();
+    let d = crate::testkit::local_daemon("ui-again-shells");
+    let mut open = |back: Option<super::Back>| {
+        let conn = crate::connect::Connected { rpc: d.rpc.another(), back: back.map(Box::new), ..d.connected() };
+        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _, _| {})));
+        (w.root(&mut cx).expect("workspace window"), VisualTestContext::from_window(w.into(), &cx).into_mut())
+    };
+    let view = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.terms[0].view.clone());
+    let mut backs = Vec::new();
+    for mark in ["one", "two"] {
+        let (ws, vcx) = open(None);
+        ws.update(vcx, |w, cx| w.run_in_terminal(&format!("mark={mark}; echo $mark-$((40+2))"), cx));
+        let t = view(&ws, vcx);
+        assert!(settle(vcx, |cx| screen(&t, cx).contains(&format!("{mark}-42"))), "{}", screen(&t, vcx));
+        backs.push((mark, ws, vcx));
+    }
+    let backs: Vec<_> = backs
+        .into_iter()
+        .map(|(mark, ws, vcx)| {
+            ws.read_with(vcx, |w, _| w.rpc.clone()).close();
+            (mark, ws.read_with(vcx, |w, cx| w.back(cx)))
+        })
+        .collect();
+    // the second to lose it comes back first
+    for (mark, back) in backs.into_iter().rev() {
+        let (ws, vcx) = open(Some(back));
+        assert!(settle(vcx, |cx| screen(&view(&ws, cx), cx).contains(&format!("{mark}-42"))), "{mark}: {}", screen(&view(&ws, vcx), vcx));
+        assert_eq!(ws.read_with(vcx, |w, _| w.terms.len()), 1, "it took the other window's");
+    }
 }

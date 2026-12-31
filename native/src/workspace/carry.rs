@@ -70,7 +70,7 @@ struct Landing {
 
 impl Workspace {
     /// Tab `i` as it is now, for another window; None for a review, which stays with its conversation.
-    fn carry(&self, i: usize, cx: &App) -> Option<Carried> {
+    pub(super) fn carry(&self, i: usize, cx: &App) -> Option<Carried> {
         let t = &self.tabs[i];
         if let Some(c) = &t.claude {
             return Some(Carried::Claude(Box::new(c.pane.read(cx).draft(cx))));
@@ -161,7 +161,7 @@ impl Workspace {
             return;
         }
         let Some(link) = self.link.clone().filter(|_| self.tabs.len() > 1 && !self.lost) else { return };
-        let conn = Connected { rpc: self.rpc.another(), target: self.target.clone(), link, server: self.server.clone(), open_file: None, tab: Some(tab), ssh_only: false };
+        let conn = Connected { rpc: self.rpc.another(), target: self.target.clone(), link, server: self.server.clone(), open_file: None, tab: Some(tab), back: None, ssh_only: false };
         // its tab comes out under the pointer; from the menu, a step down and right
         let origin = match at {
             Some((p, grab)) => p - self.strip.borrow().origin - point(grab, px(TAB_BAR_H / 2.)),

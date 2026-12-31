@@ -58,14 +58,14 @@ impl AgentPane {
         let back = buttons::quiet("prompt-up")
             .debug_selector(|| "prompt-up".into())
             .icon(IconName::ArrowUp)
-            .label("Your prompt")
+            .label("Prompt")
             .tooltip(format!("Back to what you asked; again for the one before ({up})"))
             .disabled(self.prompt_above().is_none())
             .on_click(cx.listener(|this, _, _, cx| this.previous_prompt(cx)));
         let on = buttons::quiet("prompt-down")
             .debug_selector(|| "prompt-down".into())
             .icon(IconName::ArrowDown)
-            .tooltip(format!("Your next prompt, then the end ({down})"))
+            .tooltip(format!("Next prompt, then the end ({down})"))
             .disabled(self.prompt_below().is_none() && seam::list_left(&self.log) <= px(1.))
             .on_click(cx.listener(|this, _, _, cx| this.next_prompt(cx)));
         Some(h_flex().flex_none().child(back).child(on))
