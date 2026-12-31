@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -288,14 +289,20 @@ func (s *Server) fsTrash(c *Conn, raw json.RawMessage) (any, error) {
 		if abs == s.root {
 			return map[string]any{"moved": moved}, errors.New("can't delete the project folder")
 		}
-		if within(filepath.Join(s.root, ".raylith"), abs) {
+		place := abs // where it really is: a link may lead back into .raylith
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+			place = filepath.Join(dir, filepath.Base(abs))
+		}
+		if within(filepath.Join(s.root, ".raylith"), place) {
 			return map[string]any{"moved": moved}, fmt.Errorf("can't delete %s: it's in Raylith's folder, where deleted files go. Old ones are cleared by themselves", rel)
 		}
 		to := filepath.Join(dest, filepath.FromSlash(s.wirePath(abs)))
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 			return map[string]any{"moved": moved}, err
 		}
-		if err := os.Rename(abs, to); err != nil {
+		if err := os.Rename(abs, to); errors.Is(err, syscall.EXDEV) {
+			return map[string]any{"moved": moved}, fmt.Errorf("can't move %s to the trash: it's on another disk than the project. Delete it in the terminal", rel)
+		} else if err != nil {
 			return map[string]any{"moved": moved}, err
 		}
 		moved = append(moved, s.wirePath(abs))

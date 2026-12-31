@@ -43,6 +43,9 @@ fn shots_workspace() {
     git(&["commit", "-qm", "Pictures"]);
     std::fs::write(repo.join("logo.png"), picture([124, 58, 237], true)).expect("write");
     std::fs::write(repo.join("data.bin"), vec![7u8; 5000]).expect("write");
+    for (name, to) in [("config.php", "a.txt"), ("current", "src"), ("old.log", "nowhere")] {
+        std::os::unix::fs::symlink(to, repo.join(name)).expect("link");
+    }
     let mut cx = shots::app();
     let (w, ws) = open(&mut cx, &d);
     let tree = cx.update(|cx| ws.read(cx).tree.clone());
@@ -94,6 +97,20 @@ fn shots_workspace() {
     turn(&mut cx, crate::agent::State::Busy);
     cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_command("cargo test --workspace -- --include-ignored", cx))));
     shots::save(&mut cx, w.into(), "working");
+    // sent but not read, not arrived, and not sent
+    cx.update(|cx| {
+        w.update(cx, |ws, window, cx| {
+            ws.agent.pane.clone().update(cx, |p, cx| {
+                p.pretend_queue(&["Run the whole test suite.", "Then tell me which one is the slowest."], std::time::Duration::from_secs(754), cx);
+                p.pretend_unsent("And commit it.", "no space left on device", cx);
+                p.pretend_typed("Leave the docs for later", window, cx);
+            });
+        })
+        .expect("window");
+    });
+    shots::run(&mut cx, 800);
+    shots::save(&mut cx, w.into(), "unsent");
+    cx.update(|cx| w.update(cx, |ws, window, cx| ws.agent.pane.clone().update(cx, |p, cx| p.pretend_typed("", window, cx))).expect("window"));
     turn(&mut cx, crate::agent::State::Waiting);
     cx.update(|cx| {
         ws.update(cx, |w, cx| {

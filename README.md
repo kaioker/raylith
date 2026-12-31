@@ -134,6 +134,8 @@ A conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** under t
 
 ### Files and git
 
+- **Not sent yet.** A message in the box says **Not sent** in the box's title, and its tab has a pencil. Sent while Claude is working, it's an outline until Claude reads it. One that didn't arrive stays above the box with why, to send again or edit.
+- **Links.** A symlink has an arrow on its icon (a red cross when what it leads to isn't there) and opens like anything else, in the project or not. Saving writes what it leads to; renaming and deleting are the link's own. A file outside the project isn't watched for changes.
 - **Files.** A click selects (and shares the selection with your next message), another lets go, Shift extends, Cmd/Ctrl adds or removes; double-click or Enter opens. Open folders show indent guides. Right-click for **Open**, **Inspect** (size, lines, encoding, dates, permissions, symlink target, git status, last commit), **Copy Path** and **Copy Relative Path**, **Show in Finder** (File Explorer on Windows; projects on this computer), **Rename…** (F2), **Duplicate** (a copy beside it, named as Finder names them: `name copy.ext`, then `name copy 2.ext`; folders whole), **New File…**, **New Folder…** and **Delete** (Cmd+Backspace). Delete moves things to `trash/<time>/` in the project's `.raylith`.
 - **Uploads.** Drop files from your computer onto the tree to upload them: onto a folder, a file (its folder) or empty space (the project). Folders keep their structure, large files go up in 1 MB pieces with progress, and Raylith asks once before replacing anything.
 - **Live files.** Files changed on disk reload in their tabs; a tab with unsaved edits gets a ⚠ instead, and saving asks before overwriting.

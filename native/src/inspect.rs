@@ -256,6 +256,7 @@ fn grid(lines: Vec<Line>, mono: SharedString) -> Div {
 fn header(s: &Stat) -> Div {
     let name = s.path.rsplit('/').next().filter(|n| !n.is_empty()).or_else(|| s.abs.rsplit('/').next()).unwrap_or_default().to_string();
     let icon = if s.dir { icons::folder_icon(false) } else { icons::file_icon(&name) };
+    let icon = if s.link.is_empty() { icon } else { icons::linked(icon, &s.path, &s.link, false) };
     let place = if s.path.is_empty() { "Project folder".to_string() } else { s.path.clone() };
     h_flex()
         .gap_3()

@@ -461,7 +461,8 @@ func (a *Agents) codexSend(s *Session, text, prelude string, context []string, i
 	if s.title == "" {
 		s.title = titleFrom(text)
 	}
-	s.busy, s.updated = true, time.Now()
+	s.beginLocked()
+	s.updated = time.Now()
 	s.mu.Unlock()
 	a.emit(s, "agent.user", msg, true)
 	a.broadcastStatus(s)

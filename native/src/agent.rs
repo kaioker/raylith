@@ -36,10 +36,12 @@ mod models;
 mod edits;
 mod follow;
 mod prompts;
+mod unsent;
 mod working;
 
 use attach::Attachment;
 use codex::{CodexOffer, CodexStatus};
+use unsent::{Along, Outgoing};
 
 /// New conversations start in Auto: Claude decides what needs asking.
 pub const DEFAULT_MODE: &str = "auto";
@@ -136,6 +138,10 @@ pub struct SessionInfo {
     pub models: Vec<Choice>,
     /// has talked to more than one agent: no rewinding then
     pub switched: bool,
+    /// how long the turn has been going; 0 from an older daemon
+    pub busy_ms: u64,
+    /// your messages (their `n`) the agent hasn't got to
+    pub unread: Vec<i64>,
 }
 
 /// A mode or model the agent offers.
@@ -493,6 +499,11 @@ pub struct AgentPane {
     turn_start: Option<Instant>,
     /// when each working conversation's turn began (working.rs)
     began: HashMap<String, Instant>,
+    /// messages the host hasn't said it has, and how many have gone (unsent.rs)
+    outbox: Vec<Outgoing>,
+    sent: u64,
+    /// there's something in the box, as last told to the window around
+    drafting: bool,
     /// the next second of the working bar's clock
     tick: Option<Task<()>>,
     replaying: bool,
@@ -626,7 +637,10 @@ impl AgentPane {
         });
         let subs = vec![crate::servers::watch(cx), settings, cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.submit(window, cx),
-            InputEvent::Change => this.update_menu(cx),
+            InputEvent::Change => {
+                this.note_draft(cx);
+                this.update_menu(cx);
+            }
             InputEvent::Blur
                 if this.menu.take().is_some() => {
                     cx.notify();
@@ -668,6 +682,9 @@ impl AgentPane {
             last_text: String::new(),
             turn_start: None,
             began: HashMap::new(),
+            outbox: Vec::new(),
+            sent: 0,
+            drafting: false,
             tick: None,
             replaying: false,
             composer,
@@ -1225,7 +1242,7 @@ impl AgentPane {
             return;
         };
         for s in list.into_iter().filter_map(|v| serde_json::from_value::<SessionInfo>(v).ok()) {
-            self.sessions.insert(s.sid.clone(), s);
+            self.take_session(s);
         }
         match self.begin.take() {
             Some(Begin::This(d)) => {
@@ -1281,7 +1298,7 @@ impl AgentPane {
                 if let Ok(s) = serde_json::from_value::<SessionInfo>(v["session"].clone()) {
                     this.mode = s.mode.clone();
                     this.model = s.model.clone();
-                    this.sessions.insert(s.sid.clone(), s);
+                    this.take_session(s);
                 }
                 this.current = Some(sid.clone());
                 this.clear();
@@ -1396,7 +1413,7 @@ impl AgentPane {
             let _ = this.update(cx, |this, cx| match res {
                 Ok(s) => {
                     let sid = s.sid.clone();
-                    this.sessions.insert(sid.clone(), s);
+                    this.take_session(s);
                     this.open(sid, cx);
                 }
                 Err(e) => {
@@ -1463,6 +1480,9 @@ impl AgentPane {
         if self.uploading.is_some() || (text.is_empty() && !self.has_attached()) {
             return; // an upload still going would miss its message
         }
+        if self.must_wait() {
+            return; // it stays in the box, which says so
+        }
         self.menu = None;
         if let Some(rest) = text.strip_prefix('/') {
             let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
@@ -1491,6 +1511,7 @@ impl AgentPane {
             prelude.push(format!("<ide_selected_files>The user selected these in the file explorer:\n{list}\n\nThis may or may not be related to the current task.</ide_selected_files>"));
             labels.push(tree_label(&sel));
         }
+        let along = Along { images: self.images.clone(), snippets: self.snippets.clone(), uploads: self.uploads.clone() };
         for (label, body) in self.snippets.drain(..) {
             prelude.push(format!("<ide_attachment label=\"{label}\">\n{body}\n</ide_attachment>"));
             labels.push(label);
@@ -1509,45 +1530,8 @@ impl AgentPane {
             out["prelude"] = json!(prelude.join("\n\n"));
             out["context"] = json!(labels);
         }
-        self.send(out, cx);
-    }
-
-    fn send(&mut self, out: Value, cx: &mut Context<Self>) {
-        let rpc = self.rpc.clone();
-        let current = self.current.clone();
-        let (agent, mode, model) = (self.agent.clone(), self.mode.clone(), self.model.clone());
-        let title = if current.is_none() { self.pending_title.take() } else { None };
-        self.follow();
-        self._tasks.push(cx.spawn(async move |this, cx| {
-            let sid = match current {
-                Some(sid) => sid,
-                None => match rpc.get::<SessionInfo>("agent.new", json!({ "agent": agent, "mode": mode, "model": model, "title": title })).await {
-                    Ok(s) => {
-                        let sid = s.sid.clone();
-                        let _ = this.update(cx, |this, cx| {
-                            this.sessions.insert(sid.clone(), s);
-                            this.open(sid.clone(), cx);
-                        });
-                        sid
-                    }
-                    Err(e) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.error(e);
-                            cx.notify();
-                        });
-                        return;
-                    }
-                },
-            };
-            let mut params = out;
-            params["sid"] = json!(sid);
-            if let Err(e) = rpc.call("agent.send", params).await {
-                let _ = this.update(cx, |this, cx| {
-                    this.error(e);
-                    cx.notify();
-                });
-            }
-        }));
+        self.send(out, along, cx);
+        self.note_draft(cx);
     }
 
     /// /clear, /plan, /model, /help, /resume: true when handled here (the rest go to Claude).
@@ -1962,8 +1946,7 @@ impl AgentPane {
                         self.mode = s.mode.clone();
                         self.model = s.model.clone();
                     }
-                    self.note_turn(&s);
-                    self.sessions.insert(s.sid.clone(), s);
+                    self.take_session(s);
                     cx.emit(AgentEvent::State);
                 }
             }
@@ -2728,7 +2711,12 @@ impl AgentPane {
     fn render_item(&self, i: usize, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mono = cx.theme().mono_font_family.clone();
         match item {
-            Item::User { text, context, uuid, images, .. } => v_flex()
+            Item::User { text, context, uuid, images, n } => {
+                // one the agent hasn't read is only an outline: it isn't part of the conversation yet
+                let unread = self.is_unread(*n);
+                let color = crate::servers::color(&self.server, cx);
+                let chip = if unread { alpha(color, 0.12) } else { alpha(theme::WHITE, 0.2) };
+                v_flex()
                 .group("user-msg")
                 .items_end()
                 .gap_0p5()
@@ -2738,20 +2726,22 @@ impl AgentPane {
                         .gap_1()
                         .px_3()
                         .py(px(10.))
-                        .bg(hex(crate::servers::color(&self.server, cx)))
                         .round_lg()
-                        .text_color(hex(theme::WHITE))
+                        .border_2()
+                        .border_color(hex(color))
+                        .map(|d| if unread { d.border_dashed().bg(hex(theme::WHITE)).text_color(hex(theme::INK)) } else { d.bg(hex(color)).text_color(hex(theme::WHITE)) })
                         .when(!context.is_empty() || *images > 0, |d| {
                             d.child(
                                 h_flex()
                                     .flex_wrap()
                                     .gap_1()
-                                    .children(context.iter().map(|c| div().text_xs().px_1p5().round_sm().bg(alpha(theme::WHITE, 0.2)).child(c.clone())))
-                                    .when(*images > 0, |d| d.child(div().text_xs().px_1p5().round_sm().bg(alpha(theme::WHITE, 0.2)).child(if *images == 1 { "1 image".to_string() } else { format!("{images} images") }))),
+                                    .children(context.iter().map(|c| div().text_xs().px_1p5().round_sm().bg(chip).child(c.clone())))
+                                    .when(*images > 0, |d| d.child(div().text_xs().px_1p5().round_sm().bg(chip).child(if *images == 1 { "1 image".to_string() } else { format!("{images} images") }))),
                             )
                         })
                         .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", i), text.clone()).selectable(true))),
                 )
+                .when(unread, |d| d.child(self.unread_line()))
                 .when(uuid.is_some() && !self.current_session().is_some_and(|s| s.switched || s.agent == CODEX), |d| {
                     d.child(
                         div()
@@ -2768,7 +2758,8 @@ impl AgentPane {
                             .on_click(cx.listener(move |this, _, _, cx| this.start_rewind(i, cx))),
                     )
                 })
-                .into_any_element(),
+                .into_any_element()
+            }
             Item::Assistant { text, live } => theme::card(hex(if *live { theme::accent() } else { theme::CARD }))
                 .px_3()
                 .py(px(10.))
@@ -3193,6 +3184,7 @@ impl AgentPane {
         let modes = self.picker("mode", if self.is_codex() { "Mode" } else { "Permission mode" }, mode_list, &self.mode, cx);
         let models = self.model_menu(cx);
         let busy = state_of(self.current_session()) != State::Idle;
+        let send_next = busy && !self.must_wait() && self.has_draft(cx);
         let suggested = self.menu.is_none() && self.suggested().is_some() && self.composer.read(cx).value().is_empty();
         let color = crate::servers::color(&self.server, cx);
         // the file you're looking at (and your selection) goes along; click to stop sharing it
@@ -3261,6 +3253,7 @@ impl AgentPane {
             .px_3()
             .pb_3()
             .pt_2()
+            .children(self.outbox_cards(cx))
             .children(self.completion_menu(cx))
             .when(tree_chip.is_some() || context.is_some() || self.has_attached() || self.uploading.is_some(), |d| {
                 let mut row = h_flex().flex_wrap().gap_1p5().children(tree_chip).children(context);
@@ -3297,6 +3290,7 @@ impl AgentPane {
                             .text_color(hex(theme::WHITE))
                             .child(div().flex_none().max_w(relative(0.6)).truncate().font_weight(FontWeight::BOLD).child(self.host.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_xs().child(self.root.clone()))
+                            .children(self.draft_sign(cx))
                             .children(self.working_sign()),
                     )
                     .child(div().rounded_b(theme::inner_radius(2.)).bg(hex(theme::WHITE)).child(theme::field(Textarea::new(&self.composer).appearance(false).p_2()))),
@@ -3309,11 +3303,17 @@ impl AgentPane {
                     .child(modes)
                     .child(models)
                     .child(div().flex_1())
-                    .child(div().text_xs().text_color(hex(theme::CHROME)).child(if suggested { "Tab to use the suggestion" } else { "Enter to send · Shift+Enter for a new line" }))
+                    // the first to make room
+                    .child(div().debug_selector(|| "send-hint".into()).min_w_0().truncate().text_xs().text_color(hex(theme::CHROME)).child(if suggested { "Tab to use the suggestion" } else { "Enter to send · Shift+Enter for a new line" }))
+                    // while it works too: Claude reads it when it gets there
+                    .when(send_next, |d| {
+                        d.child(buttons::main("send-next").flex_none().label("Send").disabled(self.uploading.is_some()).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
+                    })
                     .child(if busy {
-                        buttons::main("stop2").label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
+                        let stop = if send_next { buttons::other("stop2", cx) } else { buttons::main("stop2") };
+                        stop.debug_selector(|| "stop2".into()).flex_none().label("Stop").on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
                     } else {
-                        buttons::main("send").label(format!("Send to {}", crate::servers::short(&self.host))).disabled(self.uploading.is_some()).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                        buttons::main("send").flex_none().label(format!("Send to {}", crate::servers::short(&self.host))).disabled(self.uploading.is_some()).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                     }),
             )
     }
@@ -4032,6 +4032,59 @@ mod view {
         // gone once you've said something
         say(cx, "agent.user", json!({"text": "hi", "n": 0}));
         assert_eq!(shown(cx), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn a_message_that_didnt_arrive_isnt_lost() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        static UP: AtomicBool = AtomicBool::new(false);
+        static GOT: AtomicUsize = AtomicUsize::new(0);
+        let mut cx = crate::testkit::ui_app();
+        let rpc = crate::testkit::stand_in(|method, _| match method {
+            "agent.attach" => Ok(json!({ "sessions": [{ "sid": "s1" }] })),
+            "agent.open" => Ok(json!({ "session": { "sid": "s1" }, "events": [] })),
+            "agent.send" if !UP.load(Ordering::SeqCst) => Err("no room on the server".into()),
+            "agent.send" => {
+                GOT.fetch_add(1, Ordering::SeqCst);
+                Ok(json!(null))
+            }
+            _ => Ok(json!({})),
+        });
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, "/srv/app".into(), String::new(), Begin::Latest, window, cx));
+        let pane = handle.root(&mut cx).expect("a pane");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        use crate::testkit::settle;
+        pane.update(cx, |p, cx| p.pretend_turn(super::State::Idle, cx));
+        let say = |cx: &mut VisualTestContext, text: &str| {
+            pane.update_in(cx, |p, window, cx| {
+                p.composer.update(cx, |c, cx| c.set_value(text.to_string(), window, cx));
+                p.snippets.push(("terminal".into(), "make: ***".into()));
+                p.submit(window, cx);
+            });
+            assert!(settle(cx, |cx| cx.debug_bounds("unsent").is_some()), "it went missing without a word");
+        };
+        say(cx, "fix the build");
+        assert_eq!(pane.read_with(cx, |p, cx| p.typed(cx)), "");
+        // back in the box, with what went along
+        let id = pane.read_with(cx, |p, _| p.sent);
+        pane.update_in(cx, |p, window, cx| p.put_back(id, window, cx));
+        assert_eq!(pane.read_with(cx, |p, cx| (p.typed(cx), p.snippets.len(), p.outbox.len())), ("fix the build".into(), 1, 0));
+        pane.update(cx, |p, _| p.snippets.clear());
+        say(cx, "fix the build");
+        UP.store(true, Ordering::SeqCst);
+        let id = pane.read_with(cx, |p, _| p.sent);
+        pane.update(cx, |p, cx| p.send_again(id, cx));
+        assert!(settle(cx, |cx| pane.read_with(cx, |p, _| p.outbox.is_empty())), "still not sent");
+        assert_eq!(GOT.load(Ordering::SeqCst), 1, "sent more than once");
+        // Codex takes one at a time: the next stays in the box
+        pane.update_in(cx, |p, window, cx| {
+            p.agent = super::CODEX.into();
+            p.sessions.values_mut().for_each(|s| (s.agent, s.busy) = (super::CODEX.into(), true));
+            p.composer.update(cx, |c, cx| c.set_value("and then", window, cx));
+            p.submit(window, cx);
+        });
+        assert_eq!(pane.read_with(cx, |p, cx| (p.typed(cx), p.outbox.len())), ("and then".into(), 0));
     }
 
     #[test]

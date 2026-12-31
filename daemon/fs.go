@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,28 +33,14 @@ func registerFS(s *Server) {
 	registerFSBytes(s)
 }
 
-// resolve maps a wire path to an absolute path, refusing anything that
-// escapes the root (including through symlinks).
+// resolve maps a wire path to an absolute path in the project. A link in it leads where it
+// leads, outside the project too, as in the terminal beside it: this keeps a path from
+// climbing out by mistake, not a login from its own files.
 func (s *Server) resolve(rel string) (string, error) {
 	rel = strings.TrimPrefix(filepath.ToSlash(rel), "/")
 	abs := filepath.Join(s.root, filepath.FromSlash(rel))
 	if !within(s.root, abs) {
 		return "", errors.New("path outside project")
-	}
-	// Check the real location of the deepest existing ancestor.
-	probe := abs
-	for {
-		if real, err := filepath.EvalSymlinks(probe); err == nil {
-			if !within(s.root, real) {
-				return "", errors.New("path resolves outside project")
-			}
-			break
-		}
-		parent := filepath.Dir(probe)
-		if parent == probe {
-			break
-		}
-		probe = parent
 	}
 	return abs, nil
 }
@@ -75,6 +62,8 @@ type entry struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Dir  bool   `json:"dir"`
+	Link string `json:"link,omitempty"`   // where a symlink leads, as it's written
+	Gone bool   `json:"broken,omitempty"` // and there's nothing there
 }
 
 func (s *Server) fsList(c *Conn, raw json.RawMessage) (any, error) {
@@ -96,13 +85,13 @@ func (s *Server) fsList(c *Conn, raw json.RawMessage) (any, error) {
 			continue
 		}
 		full := filepath.Join(abs, de.Name())
-		isDir := de.IsDir()
+		e := entry{Name: de.Name(), Path: s.wirePath(full), Dir: de.IsDir()}
 		if de.Type()&os.ModeSymlink != 0 {
-			if st, err := os.Stat(full); err == nil {
-				isDir = st.IsDir()
-			}
+			e.Link, _ = os.Readlink(full)
+			st, err := os.Stat(full)
+			e.Dir, e.Gone = err == nil && st.IsDir(), err != nil
 		}
-		out = append(out, entry{Name: de.Name(), Path: s.wirePath(full), Dir: isDir})
+		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Dir != out[j].Dir {
@@ -170,6 +159,12 @@ func (s *Server) fsWrite(c *Conn, raw json.RawMessage) (any, error) {
 	abs, err := s.resolve(p.Path)
 	if err != nil {
 		return nil, err
+	}
+	// A link stays one: what it leads to is what's written.
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	} else if st, err := os.Lstat(abs); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is a link to something that isn't there", p.Path)
 	}
 	mode := os.FileMode(0o644)
 	if st, err := os.Stat(abs); err == nil {

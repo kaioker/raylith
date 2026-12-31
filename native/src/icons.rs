@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [GitBranch, GitCommitHorizontal, FilePlus, FolderPlus, Pencil, Trash, Image, Terminal, RotateCcw, Upload, Clipboard, MessageSquarePlus, SquarePen, Settings, Film, Music, FileText, FileQuestionMark, ExternalLink, Paperclip, House, AppWindow, Columns2]
+    [GitBranch, GitCommitHorizontal, FilePlus, FolderPlus, Pencil, Trash, Image, Terminal, RotateCcw, Upload, Clipboard, MessageSquarePlus, SquarePen, Settings, Film, Music, FileText, FileQuestionMark, ExternalLink, Paperclip, House, AppWindow, Columns2, Clock, ArrowUpRight, X]
 );
 
 /// gpui-kit's component icons plus [`ExtraIcons`].
@@ -153,6 +153,37 @@ pub fn file_icon(name: &str) -> AnyElement {
             .into_any_element(),
         None => Icon::new(IconName::File).small().text_color(theme_color(0xd0d6da)).into_any_element(),
     }
+}
+
+/// `icon` for the symlink at `path`: with an arrow in its corner, as the Finder marks an
+/// alias, or a red cross when what it leads to isn't there.
+pub fn linked(icon: AnyElement, path: &str, to: &str, broken: bool) -> AnyElement {
+    use crate::theme::{self, hex};
+    let (sign, color, tip) = if broken {
+        (gpui_kit::assets::IconName::X, theme::DANGER, format!("Broken link: there's no {to}"))
+    } else {
+        (gpui_kit::assets::IconName::ArrowUpRight, theme::INK, format!("Link to {to}"))
+    };
+    let badge = div()
+        .absolute()
+        .right(px(-6.)) // in the gap before the name, clear of the type's letters
+        .bottom(px(-3.))
+        .size(px(11.))
+        .rounded_full()
+        .bg(hex(theme::WHITE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(extra(sign).size(px(9.)).text_color(hex(color)));
+    div()
+        .id(ElementId::Name(format!("link-{path}").into()))
+        .debug_selector(|| format!("link-{path}"))
+        .relative()
+        .flex_none()
+        .child(icon)
+        .child(badge)
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .into_any_element()
 }
 
 pub fn folder_icon(open: bool) -> AnyElement {

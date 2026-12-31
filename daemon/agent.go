@@ -82,6 +82,7 @@ type Session struct {
 	context      *ContextUsage
 	lastAsst     string     // uuid of the latest top-level assistant message (a fork point)
 	unpaired     []*UserMsg // sent messages claude hasn't echoed yet (FIFO)
+	began        time.Time  // when the turn did, while busy
 	userCount    int
 
 	codex      *codexState // Codex's side, once the conversation has talked to Codex
@@ -110,6 +111,8 @@ type UserMsg struct {
 	Images  []Image  `json:"images,omitempty"`
 	UUID    string   `json:"uuid,omitempty"`
 	ForkAt  string   `json:"forkAt,omitempty"`
+
+	queued bool // sent while claude was on another, and not started on yet (Session.mu)
 }
 
 type Image struct {
@@ -145,6 +148,8 @@ type SessionInfo struct {
 	Modes    []Choice      `json:"modes,omitempty"` // what the agent offers, when it isn't Claude
 	Models   []Choice      `json:"models,omitempty"`
 	Switched bool          `json:"switched,omitempty"` // has talked to more than one agent
+	BusyMs   int64         `json:"busyMs,omitempty"`   // how long this turn has been going (no clock is shared)
+	Unread   []int         `json:"unread,omitempty"`   // your messages (UserMsg.N) claude hasn't got to
 }
 
 const maxHistory = 20000 // events per session; partial-text deltas are not kept
@@ -316,6 +321,15 @@ func (a *Agents) create(agent, claudeID, mode, model string) *Session {
 	return s
 }
 
+// beginLocked starts the clock on a turn, unless one's going (s.mu held).
+func (s *Session) beginLocked() bool {
+	if s.busy {
+		return false
+	}
+	s.busy, s.began = true, time.Now()
+	return true
+}
+
 func (s *Session) Info() SessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -324,6 +338,14 @@ func (s *Session) Info() SessionInfo {
 		Running: s.cmd != nil, Busy: s.busy, Waiting: len(s.pending) > 0,
 		Mode: s.mode, Model: s.model, Context: s.context, Switched: s.switched,
 		Created: s.created.UnixMilli(), Updated: s.updated.UnixMilli(),
+	}
+	if s.busy {
+		info.BusyMs = max(1, time.Since(s.began).Milliseconds())
+	}
+	for _, m := range s.unpaired {
+		if m.queued {
+			info.Unread = append(info.Unread, m.N)
+		}
 	}
 	if s.codexOn.Load() {
 		info.Agent, info.Modes, info.Models = agentCodex, s.codex.modes, s.codex.models
@@ -540,9 +562,18 @@ func (s *Session) onLine(cmd *exec.Cmd, line []byte) {
 			// the echo of a message you sent: it becomes a rewind point
 			paired = s.unpaired[0]
 			s.unpaired = s.unpaired[1:]
+			// one that waited has its turn now
+			statusChanged = s.beginLocked() || paired.queued
+		}
+	case "stream_event":
+		if head.ParentToolUseID == nil {
+			statusChanged = s.beginLocked() // a turn of its own accord, say after a background task
 		}
 	case "result":
 		s.busy = false
+		for _, m := range s.unpaired {
+			m.queued = false // claude goes on to these
+		}
 		s.updated = time.Now()
 		statusChanged = true
 	case "control_request":
@@ -567,6 +598,9 @@ func (s *Session) onLine(cmd *exec.Cmd, line []byte) {
 		paired.UUID, paired.ForkAt = head.UUID, forkAt
 		s.a.srv.broadcastAgent(event{Event: "agent.user.uuid", Data: map[string]any{"sid": s.ID, "n": paired.N, "uuid": head.UUID, "forkAt": forkAt}}, s.ID)
 		s.a.hmu.Unlock()
+		if statusChanged {
+			s.a.broadcastStatus(s)
+		}
 		return
 	}
 	if head.Type == "user" && head.IsReplay {
@@ -721,7 +755,7 @@ func (a *Agents) sendTo(s *Session, text, prelude string, context []string, imag
 		"message": map[string]any{"role": "user", "content": content},
 	})
 	if err == nil {
-		s.busy = true
+		msg.queued = !s.beginLocked()
 		s.unpaired = append(s.unpaired, msg)
 		s.updated = time.Now()
 	}
@@ -801,7 +835,7 @@ func (a *Agents) handleInterrupt(s *Session, c *Conn, _ json.RawMessage) (any, e
 		return nil, a.codexInterrupt(s)
 	}
 	s.mu.Lock()
-	cmd := s.cmd
+	cmd, turn := s.cmd, s.began
 	err := s.writeLocked(map[string]any{
 		"type":       "control_request",
 		"request_id": "raylith-" + randID(),
@@ -814,7 +848,7 @@ func (a *Agents) handleInterrupt(s *Session, c *Conn, _ json.RawMessage) (any, e
 	go func() {
 		time.Sleep(5 * time.Second)
 		s.mu.Lock()
-		stuck := s.cmd == cmd && s.busy
+		stuck := s.cmd == cmd && s.busy && s.began.Equal(turn) // not the next message's turn
 		s.mu.Unlock()
 		if stuck {
 			log.Print("interrupt ignored, killing claude")

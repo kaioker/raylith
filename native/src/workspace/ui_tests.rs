@@ -1133,6 +1133,62 @@ fn a_working_agent_says_so_in_the_message_boxs_title() {
 
 #[test]
 #[ignore]
+fn whats_not_sent_or_not_read_says_so() {
+    use crate::agent::State;
+    let (_d, ws, cx) = open("ui-unsent");
+    let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    assert!(settle(cx, |cx| cx.debug_bounds("composer-server").is_some()));
+    let shows = |cx: &mut VisualTestContext, what: &'static str| {
+        cx.run_until_parked();
+        cx.debug_bounds(what).is_some()
+    };
+    let title = cx.debug_bounds("composer-server").expect("the box").size;
+    assert!(!shows(cx, "draft-sign") && !shows(cx, "tab-draft-0"), "nothing's typed yet");
+    agent.update_in(cx, |a, window, cx| a.focus(window, cx));
+    cx.simulate_input("make it quicker");
+    assert!(shows(cx, "draft-sign") && shows(cx, "tab-draft-0"), "what's typed doesn't say it isn't sent");
+    assert_eq!(cx.debug_bounds("composer-server").map(|b| b.size), Some(title), "the title moved");
+    agent.update(cx, |a, cx| a.pretend_turn(State::Busy, cx));
+    assert!(shows(cx, "draft-sign") && shows(cx, "working"), "both at once");
+    let (stop, box_) = (cx.debug_bounds("stop2").expect("Stop"), cx.debug_bounds("composer-server").expect("the box"));
+    assert!(stop.right() <= box_.right() + super::px(3.), "Stop sticks out: {stop:?} {box_:?}");
+    // a window opened now has the turn's clock from the host, and keeps it
+    agent.update(cx, |a, cx| a.pretend_queue(&["one", "two"], std::time::Duration::from_secs(75), cx));
+    assert!(shows(cx, "unread"), "the second isn't read yet");
+    let ran = |cx: &mut VisualTestContext| agent.read_with(cx, |a, _| a.ran()).map(|d| d.as_secs());
+    assert!(ran(cx).is_some_and(|s| (75..80).contains(&s)), "{:?}", ran(cx));
+    agent.update(cx, |a, cx| a.pretend_turn(State::Busy, cx));
+    assert!(ran(cx).is_some_and(|s| s >= 75), "news without a clock took it away");
+    assert!(!shows(cx, "unread"), "it's been read");
+    agent.update(cx, |a, cx| a.pretend_turn(State::Idle, cx));
+    assert_eq!(ran(cx), None);
+}
+
+#[test]
+#[ignore]
+fn links_open_and_look_like_links() {
+    let mut cx = crate::testkit::ui_app();
+    let d = crate::testkit::local_daemon("ui-links");
+    let repo = d.repo().expect("local").to_path_buf();
+    let out = repo.parent().expect("a folder").join("ui-links-shared.txt");
+    std::fs::write(&out, "shared\n").expect("write");
+    for (name, to) in [("elsewhere.txt", out.as_path()), ("gone.txt", std::path::Path::new("nowhere"))] {
+        std::os::unix::fs::symlink(to, repo.join(name)).expect("link");
+    }
+    let conn = d.connected();
+    let handle = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+    let ws = handle.root(&mut cx).expect("workspace window");
+    let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+    assert!(settle(cx, |cx| cx.debug_bounds("link-elsewhere.txt").is_some() && cx.debug_bounds("link-gone.txt").is_some()), "links look like files");
+    assert!(cx.debug_bounds("row-a.txt").is_some() && cx.debug_bounds("link-a.txt").is_none(), "a file looks like a link");
+    ws.update_in(cx, |w, window, cx| w.open("elsewhere.txt".into(), window, cx));
+    let text = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.tabs.iter().find(|t| t.path == "elsewhere.txt").map(|t| t.editor.read(cx).value().to_string()));
+    assert!(settle(cx, |cx| text(cx).as_deref() == Some("shared\n")), "{:?}", text(cx));
+    let _ = std::fs::remove_file(&out); // the test's folder goes by itself
+}
+
+#[test]
+#[ignore]
 fn new_is_in_the_conversation_titles_menu() {
     let (_d, ws, cx) = open("ui-title-new");
     let agent = ws.read_with(cx, |w, _| w.agent.pane.clone());

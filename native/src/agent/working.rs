@@ -26,12 +26,25 @@ fn clock(secs: u64) -> String {
 }
 
 impl AgentPane {
-    /// A conversation's news: when its turn began, if this window saw that. (One that was
-    /// already going when it connected has no clock: a wrong one is worse.)
-    pub(super) fn note_turn(&mut self, s: &SessionInfo) {
+    /// A conversation's news.
+    pub(super) fn take_session(&mut self, s: SessionInfo) {
+        self.note_turn(&s);
+        self.sessions.insert(s.sid.clone(), s);
+    }
+
+    /// When its turn began: the host says, so a window opened since has it too. (An older
+    /// daemon doesn't, and then only a turn seen beginning has a clock: a wrong one is worse.)
+    fn note_turn(&mut self, s: &SessionInfo) {
         let was_idle = self.sessions.get(&s.sid).is_some_and(|old| !old.busy);
         if !s.busy {
             self.began.remove(&s.sid);
+        } else if s.busy_ms > 0 {
+            let Some(began) = Instant::now().checked_sub(Duration::from_millis(s.busy_ms)) else { return };
+            // the same turn keeps its clock: the news takes a different while each time
+            let known = self.began.get(&s.sid).is_some_and(|t| t.max(&began).duration_since(*t.min(&began)) < Duration::from_secs(2));
+            if !known {
+                self.began.insert(s.sid.clone(), began);
+            }
         } else if was_idle {
             self.began.insert(s.sid.clone(), Instant::now());
         }
@@ -77,6 +90,24 @@ impl AgentPane {
             self.sessions.insert("pretend".into(), SessionInfo { sid: "pretend".into(), ..Default::default() });
         }
         self.on_event("agent.status".into(), json!({ "sid": "pretend", "busy": state != State::Idle, "waiting": state == State::Waiting }), cx);
+    }
+
+    /// You said `texts`, and the agent is on the first of them.
+    #[cfg(test)]
+    pub fn pretend_queue(&mut self, texts: &[&str], ran: Duration, cx: &mut Context<Self>) {
+        self.pretend_turn(State::Busy, cx);
+        for (n, text) in texts.iter().enumerate() {
+            self.apply("agent.user", json!({ "text": text, "n": n + 100 }));
+        }
+        let unread: Vec<usize> = (1..texts.len()).map(|n| n + 100).collect();
+        self.on_event("agent.status".into(), json!({ "sid": self.current, "busy": true, "busyMs": ran.as_millis() as u64, "unread": unread }), cx);
+        cx.notify();
+    }
+
+    /// For how long the turn's been going, as the box's title says.
+    #[cfg(test)]
+    pub fn ran(&self) -> Option<Duration> {
+        self.began.get(self.current.as_ref()?).map(|t| t.elapsed())
     }
 
     /// A command of its that's running.

@@ -401,6 +401,7 @@ impl Workspace {
         let id = t.id;
         let claude = t.claude.as_ref();
         let state = claude.map_or(State::Idle, |c| c.pane.read(cx).state());
+        let drafting = claude.is_some_and(|c| c.pane.read(cx).has_draft(cx));
         let whole = depth == 0 || self.hover_tab == Some(id);
         // a tab squeezed too narrow for its × goes without; hovered, it has its whole name and the ×
         let room = px(2. * TAB_PAD + if claude.is_some() { 48. } else { 26. });
@@ -430,6 +431,12 @@ impl Workspace {
             .when(claude.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD).child(match state {
                 // at work, its bot is a spinner: seen from any tab, and squeezed too
                 State::Busy => motion::spinner(hex(theme::accent_strong()), px(14.)).into_any_element(),
+                // you've written something there and not sent it
+                _ if drafting => div()
+                    .debug_selector(|| format!("tab-draft-{i}"))
+                    .flex_none()
+                    .child(crate::icons::extra(gpui_kit::assets::IconName::Pencil).size(px(14.)).text_color(hex(theme::WARNING)))
+                    .into_any_element(),
                 _ => gpui_kit::component::Icon::new(IconName::Bot).size(px(14.)).text_color(hex(theme::accent_strong())).into_any_element(),
             }))
             .when(t.review.is_some() && depth == 0, |d| d.text_color(hex(theme::WARNING_STRONG)))

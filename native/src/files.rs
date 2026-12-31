@@ -46,6 +46,11 @@ pub struct Entry {
     pub name: String,
     pub path: String,
     pub dir: bool,
+    /// where a symlink leads, as it's written; and whether there's nothing there
+    #[serde(default)]
+    pub link: String,
+    #[serde(default)]
+    pub broken: bool,
 }
 
 pub enum TreeEvent {
@@ -939,6 +944,7 @@ impl RowLook {
         let base = base.debug_selector(|| format!("row-{}", e.path));
         let is_sel = self.selected.contains(&e.path);
         let icon = if e.dir { icons::folder_icon(self.expanded.contains(&e.path)) } else { icons::file_icon(&e.name) };
+        let icon = if e.link.is_empty() { icon } else { icons::linked(icon, &e.path, &e.link, e.broken) };
         let renaming = self.editing.as_ref().filter(|(p, _)| p.as_deref() == Some(e.path.as_str())).map(|(_, i)| i.clone());
         let drop_dir = if e.dir { e.path.clone() } else { parent_of(&e.path) };
         let (v1, v2, v3) = (self.view.clone(), self.view.downgrade(), self.view.clone());
