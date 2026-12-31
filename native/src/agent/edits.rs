@@ -135,7 +135,7 @@ impl AgentPane {
                                 .child("diff")
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.stop_propagation();
-                                    cx.emit(AgentEvent::OpenFile(path.clone()));
+                                    cx.emit(AgentEvent::OpenFile(path.clone(), None));
                                 })),
                         )
                     })

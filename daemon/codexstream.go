@@ -110,16 +110,27 @@ func (st *codexStream) tool(s *Session, raw json.RawMessage) *codexTool {
 }
 
 func (st *codexStream) show(s *Session, t *codexTool) {
-	name, input := t.render()
-	key, _ := json.Marshal([]any{name, input})
-	if string(key) != t.shown { // the app replaces a tool shown again under the same id
-		t.shown = string(key)
-		s.emitMsg(assistant(map[string]any{"type": "tool_use", "id": t.ID, "name": name, "input": input}))
+	rows := t.rows()
+	for i, r := range rows {
+		key, _ := json.Marshal(r)
+		if i < len(t.shown) && string(key) == t.shown[i] {
+			continue
+		}
+		// the app replaces a tool shown again under the same id
+		s.emitMsg(assistant(map[string]any{"type": "tool_use", "id": t.rowID(i), "name": r.Name, "input": r.Input}))
+		if i < len(t.shown) {
+			t.shown[i] = string(key)
+		} else {
+			t.shown = append(t.shown, string(key))
+		}
 	}
-	if !t.done && (t.Status == "completed" || t.Status == "failed") {
-		t.done = true
+	if t.done || t.Status != "completed" && t.Status != "failed" {
+		return
+	}
+	t.done = true
+	for i := range t.shown {
 		s.emitMsg(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []any{
-			map[string]any{"type": "tool_result", "tool_use_id": t.ID, "content": t.output(), "is_error": t.Status == "failed"},
+			map[string]any{"type": "tool_result", "tool_use_id": t.rowID(i), "content": t.output(), "is_error": t.Status == "failed"},
 		}}})
 	}
 }
@@ -170,8 +181,23 @@ type codexTool struct {
 	term      strings.Builder // a command's output, as it streamed
 	exitCode  *int
 
-	shown string // what was last shown, to show it again only when it changes
-	done  bool   // its result was shown
+	shown []string // its rows as last shown, to show one again only when it changes
+	done  bool     // its result was shown
+}
+
+// toolRow is a tool as Claude Code would have it. A patch is one tool to Codex, and here
+// a row for each of its files.
+type toolRow struct {
+	Name  string
+	Input map[string]any
+}
+
+// rowID names a row: the first has the tool's own id.
+func (t *codexTool) rowID(i int) string {
+	if i == 0 {
+		return t.ID
+	}
+	return fmt.Sprintf("%s#%d", t.ID, i+1)
 }
 
 // merge takes the fields an update carries; the rest stay as they were.
@@ -236,38 +262,109 @@ type codexDiff struct {
 	Path    string  `json:"path"`
 	OldText *string `json:"oldText"`
 	NewText string  `json:"newText"`
+	Meta    struct {
+		Kind string `json:"kind"` // add, delete or update
+	} `json:"_meta"`
 }
 
-func (t *codexTool) diff() *codexDiff {
+// edits are the files a patch changes, in its order. Codex sends each changed part of a
+// file as a diff of its own.
+func (t *codexTool) edits() []toolRow {
+	var paths []string
+	parts := map[string][]codexDiff{}
 	for _, c := range t.Content {
 		var d codexDiff
-		if json.Unmarshal(c, &d) == nil && d.Type == "diff" {
-			return &d
+		if json.Unmarshal(c, &d) != nil || d.Type != "diff" {
+			continue
 		}
+		if parts[d.Path] == nil {
+			paths = append(paths, d.Path)
+		}
+		parts[d.Path] = append(parts[d.Path], d)
 	}
-	return nil
+	rows := make([]toolRow, 0, len(paths))
+	for _, p := range paths {
+		rows = append(rows, editRow(p, parts[p]))
+	}
+	return rows
+}
+
+func editRow(path string, parts []codexDiff) toolRow {
+	first := parts[0]
+	if len(parts) == 1 {
+		switch {
+		case first.Meta.Kind == "delete":
+			return toolRow{"Delete", map[string]any{"file_path": path}}
+		case first.OldText == nil:
+			return toolRow{"Write", map[string]any{"file_path": path, "content": first.NewText}}
+		}
+		return toolRow{"Edit", map[string]any{"file_path": path, "old_string": *first.OldText, "new_string": first.NewText}}
+	}
+	edits := make([]map[string]any, 0, len(parts))
+	for _, d := range parts {
+		was := ""
+		if d.OldText != nil {
+			was = *d.OldText
+		}
+		edits = append(edits, map[string]any{"old_string": was, "new_string": d.NewText})
+	}
+	return toolRow{"MultiEdit", map[string]any{"file_path": path, "edits": edits}}
+}
+
+// rows are what's shown of a tool: one, or one for each file it changes.
+func (t *codexTool) rows() []toolRow {
+	if rows := t.edits(); len(rows) > 0 {
+		return rows
+	}
+	name, input := t.render()
+	return []toolRow{{name, input}}
+}
+
+// makesPicture is the title codex-acp gives the tool that draws one.
+const makesPicture = "Image generation"
+
+// picture is a picture Codex drew: the file it's in, once it is, and what it was asked for.
+func (t *codexTool) picture() (path, prompt string) {
+	var out struct {
+		SavedPath     string `json:"savedPath"`
+		RevisedPrompt string `json:"revisedPrompt"`
+	}
+	json.Unmarshal(t.RawOutput, &out)
+	return out.SavedPath, out.RevisedPrompt
 }
 
 // render names the tool and its input the way Claude Code would, so the app
-// shows edits as diffs, commands as commands and files as files.
+// shows commands as commands and files as files.
 func (t *codexTool) render() (string, map[string]any) {
-	if d := t.diff(); d != nil {
-		if d.OldText == nil {
-			return "Write", map[string]any{"file_path": d.Path, "content": d.NewText}
+	if t.Title == makesPicture {
+		path, prompt := t.picture()
+		in := map[string]any{"description": "a picture"}
+		if path != "" {
+			in["file_path"] = path
 		}
-		return "Edit", map[string]any{"file_path": d.Path, "old_string": *d.OldText, "new_string": d.NewText}
+		if prompt != "" {
+			in["prompt"] = prompt
+		}
+		return "Image", in
 	}
 	switch t.Kind {
 	case "execute":
 		return "Bash", map[string]any{"command": t.command(), "description": t.Title}
 	case "read":
-		return "Read", map[string]any{"file_path": t.path()}
+		if path := t.path(); path != "" {
+			return "Read", map[string]any{"file_path": path}
+		}
+		return "List", map[string]any{"description": strings.TrimPrefix(t.Title, "List files in ")}
 	case "search":
 		return "Grep", map[string]any{"pattern": t.Title}
 	case "fetch":
 		return "WebFetch", map[string]any{"url": t.Title}
 	case "edit", "delete", "move":
-		return strings.ToUpper(t.Kind[:1]) + t.Kind[1:], map[string]any{"file_path": t.path(), "description": t.Title}
+		in := map[string]any{"description": t.Title}
+		if path := t.path(); path != "" {
+			in["file_path"] = path
+		}
+		return strings.ToUpper(t.Kind[:1]) + t.Kind[1:], in
 	case "think":
 		return "Think", map[string]any{"description": t.Title}
 	}
@@ -354,6 +451,7 @@ func unquoteShell(s string) (string, bool) {
 	return b.String(), quote == 0
 }
 
+// path is the file a tool is about, or "" when it names none.
 func (t *codexTool) path() string {
 	if len(t.Locations) > 0 && t.Locations[0].Path != "" {
 		return t.Locations[0].Path
@@ -366,11 +464,26 @@ func (t *codexTool) path() string {
 			return s
 		}
 	}
-	return t.Title
+	return ""
+}
+
+// pictureSaid is what there's to say of a picture, whose data is no text to show.
+func (t *codexTool) pictureSaid() string {
+	switch path, _ := t.picture(); {
+	case t.Status == "failed":
+		return "Codex couldn't make the picture."
+	case path == "":
+		return "Codex made a picture, but didn't say where it is."
+	default:
+		return "Saved to " + path
+	}
 }
 
 // output is what the tool gave back, as text.
 func (t *codexTool) output() string {
+	if t.Title == makesPicture {
+		return t.pictureSaid()
+	}
 	var parts []string
 	for _, c := range t.Content {
 		var item struct {

@@ -1828,3 +1828,46 @@ fn reconnect_takes_back_only_its_own_shells() {
         assert_eq!(ws.read_with(vcx, |w, _| w.terms.len()), 1, "it took the other window's");
     }
 }
+
+#[test]
+#[ignore]
+fn a_picture_the_agent_drew_shows_in_the_conversation() {
+    let (_d, ws, cx) = open("ui-drew");
+    // Codex keeps what it draws in its own folder, outside the project
+    let away = std::env::temp_dir().join(format!("raylith-drew-{}", std::process::id()));
+    std::fs::create_dir_all(&away).expect("dir");
+    let file = away.join("an idea.png");
+    image::RgbImage::from_pixel(1200, 600, image::Rgb([0, 135, 130])).save(&file).expect("png");
+    let path = file.to_str().expect("a path").to_string();
+    let pane = ws.read_with(cx, |w, _| w.agent.pane.clone());
+    pane.update(cx, |p, cx| p.pretend_picture(&path, cx));
+    assert!(settle(cx, |cx| pane.read_with(cx, |p, cx| p.picture_sizes(cx)) == [(1200, 600)]), "never read");
+    cx.run_until_parked();
+    let b = cx.debug_bounds("tool-picture").expect("under its row");
+    assert!(b.size.height > px(100.) && b.size.height < px(400.), "{b:?}");
+    click(cx, "tool-picture", Modifiers::default());
+    let front = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.active.map(|i| (w.tabs[i].path.clone(), w.tabs[i].preview.is_some())));
+    assert_eq!(front(cx), Some((path.clone(), true)), "a click opens it in a tab");
+    // anything else out there stays shut, and says so
+    let notes = away.join("notes.txt").to_str().expect("a path").to_string();
+    ws.update_in(cx, |w, window, cx| w.open_at(notes.clone(), None, window, cx));
+    assert!(ws.read_with(cx, |w, _| w.message.contains("outside this project")));
+    std::fs::remove_dir_all(&away).expect("clean up");
+}
+
+#[test]
+#[ignore]
+fn a_link_to_a_line_goes_there() {
+    let (d, ws, cx) = open("ui-line-link");
+    let repo = d.repo().expect("local").to_path_buf();
+    std::fs::write(repo.join("long.rs"), "fn a() {}\n".repeat(200)).expect("write");
+    let line = |cx: &mut VisualTestContext| {
+        let i = tab_of(&ws, cx, "long.rs")?;
+        Some(ws.read_with(cx, |w, cx| w.tabs[i].editor.read(cx).cursor_position().line))
+    };
+    // once it has opened, and again when it's open already
+    for at in [120, 7] {
+        ws.update_in(cx, |w, window, cx| w.open_at("long.rs".into(), Some(at), window, cx));
+        assert!(settle(cx, |cx| line(cx) == Some(at - 1)), "line {at}: {:?}", line(cx));
+    }
+}

@@ -56,3 +56,31 @@ func TestFSBytes(t *testing.T) {
 		t.Fatal("read before the start")
 	}
 }
+
+func TestAgentPicture(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"a.PNG", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) (*bytesPiece, error) {
+		raw, _ := json.Marshal(map[string]any{"path": path})
+		v, err := agentPicture(nil, raw)
+		if err != nil {
+			return nil, err
+		}
+		return v.(*bytesPiece), nil
+	}
+	if p, err := read(filepath.Join(dir, "a.PNG")); err != nil || p.Size != 5 || !p.EOF {
+		t.Fatalf("a picture: %+v %v", p, err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "d.png"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(dir, "notes.txt"), "a.PNG", "", filepath.Join(dir, "gone.png"), filepath.Join(dir, "d.png")} {
+		if _, err := read(path); err == nil {
+			t.Errorf("read %q", path)
+		}
+	}
+}

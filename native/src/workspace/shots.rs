@@ -59,6 +59,13 @@ fn shots_workspace() {
     }
     cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.demo(cx))));
     shots::save(&mut cx, w.into(), "workspace");
+    // a picture it drew
+    let drew = std::env::temp_dir().join("raylith-shots-drew.png");
+    std::fs::write(&drew, picture([0, 135, 130], true)).expect("write");
+    image::open(&drew).expect("png").resize_exact(1600, 800, image::imageops::FilterType::Nearest).save(&drew).expect("png");
+    cx.update(|cx| ws.update(cx, |w, cx| w.agent.pane.update(cx, |p, cx| p.pretend_picture(drew.to_str().expect("a path"), cx))));
+    shots::run(&mut cx, 1500);
+    shots::save(&mut cx, w.into(), "picture");
     // the menus in the top bar, as on Linux and Windows
     cx.update(|cx| {
         ws.update(cx, |w, cx| {

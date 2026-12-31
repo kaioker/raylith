@@ -21,6 +21,8 @@ use std::sync::Arc;
 const MAX_PICTURE: u64 = 64 << 20;
 /// The largest file copied here to open (a few films' worth).
 const MAX_OPEN: u64 = 8 << 30;
+/// The largest picture shown in a conversation.
+const MAX_SMALL: u64 = 16 << 20;
 /// How much of a file each request carries.
 const PIECE: u64 = 4 << 20;
 
@@ -280,8 +282,15 @@ fn local_copy(host: &str, path: &str) -> PathBuf {
     path.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").fold(dir, |d, p| d.join(p))
 }
 
+/// Whether a path is a whole one: a file outside the project, whose own files go by
+/// their place in it.
+pub fn is_outside(path: &str) -> bool {
+    path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
+}
+
 async fn piece(rpc: &Rpc, path: &str, offset: u64, length: u64) -> Result<(Vec<u8>, Piece), String> {
-    let p: Piece = rpc.get("fs.bytes", json!({ "path": path, "offset": offset, "length": length })).await?;
+    let method = if is_outside(path) { "agent.picture" } else { "fs.bytes" };
+    let p: Piece = rpc.get(method, json!({ "path": path, "offset": offset, "length": length })).await?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(&p.data).map_err(|e| e.to_string())?;
     Ok((bytes, p))
 }
@@ -318,6 +327,17 @@ async fn read_picture(rpc: &Rpc, path: &str, format: ImageFormat) -> Result<(u64
     };
     let dims = picture_size(&all, format);
     Ok((size, Shown::Picture { image: Arc::new(Image::from_bytes(format, all)), size: dims }))
+}
+
+/// A picture for the conversation, and its size.
+pub async fn small_picture(rpc: &Rpc, path: &str, format: ImageFormat) -> Result<(Arc<Image>, Option<(u32, u32)>), String> {
+    let mut all = Vec::new();
+    read_all(rpc, path, MAX_SMALL, |b| all.extend_from_slice(b)).await?;
+    let size = picture_size(&all, format);
+    if size.is_none() && format != ImageFormat::Svg {
+        return Err("it isn't a picture Raylith can read.".into());
+    }
+    Ok((Arc::new(Image::from_bytes(format, all)), size))
 }
 
 /// A picture's width and height, from its header (None for SVG, which has none fixed).

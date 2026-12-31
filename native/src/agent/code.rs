@@ -12,6 +12,7 @@ const SHELLS: [&str; 10] = ["bash", "sh", "zsh", "fish", "ksh", "shell", "consol
 /// Markdown from Claude.
 pub(super) fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &Context<AgentPane>) -> TextView {
     let pane = cx.weak_entity();
+    let from = pane.clone();
     let block = StyleRefinement::default()
         .bg(hex(theme::TERMINAL))
         .text_color(hex(theme::CARD))
@@ -22,6 +23,13 @@ pub(super) fn markdown(id: impl Into<ElementId>, text: impl Into<SharedString>, 
         .pr(px(64.)); // no line runs under the buttons
     TextView::markdown(id, text)
         .selectable(true)
+        .on_link_click(move |link, _, _, cx| match super::links::target(link) {
+            super::links::Target::Page => cx.open_url(link),
+            // a pane that's gone has no window to open it in
+            super::links::Target::File(path, line) => {
+                let _ = from.update(cx, |this, cx| cx.emit(AgentEvent::OpenFile(this.rel(&path), line)));
+            }
+        })
         .style(TextViewStyle { highlight_theme: theme::terminal_code(), ..TextViewStyle::default().code_block(block) })
         .code_block_actions(move |block, window, cx| {
             let code = block.code();

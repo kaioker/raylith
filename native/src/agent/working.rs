@@ -6,13 +6,16 @@ use super::*;
 use std::time::Duration;
 
 /// How a tool at work is put; one that isn't here goes by its own name.
-const DOING: [(&str, &str); 10] = [
+const DOING: [(&str, &str); 13] = [
     ("Bash", "Running"),
     ("Read", "Reading"),
     ("Edit", "Editing"),
     ("MultiEdit", "Editing"),
     ("NotebookEdit", "Editing"),
     ("Write", "Writing"),
+    ("Delete", "Deleting"),
+    ("Image", "Drawing"),
+    ("List", "Looking in"),
     ("Grep", "Searching for"),
     ("Glob", "Looking for"),
     ("WebFetch", "Reading"),

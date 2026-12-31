@@ -821,7 +821,11 @@ func (h *codexHandler) permission(id json.RawMessage, params json.RawMessage) {
 		return
 	}
 	t := h.stream.tool(s, p.ToolCall)
-	name, input := t.render()
+	rows := t.rows()
+	name, input, about := rows[0].Name, rows[0].Input, t.Title
+	if len(rows) > 1 { // each file's row above says what changes in it
+		about = fmt.Sprintf("%d files", len(rows))
+	}
 	in, _ := json.Marshal(input)
 	rid := "acp-" + strings.Trim(string(id), `"`)
 	s.mu.Lock()
@@ -829,7 +833,7 @@ func (h *codexHandler) permission(id json.RawMessage, params json.RawMessage) {
 	s.codex.perms[rid] = codexPerm{id: id, options: p.Options}
 	s.mu.Unlock()
 	s.emitMsg(map[string]any{"type": "control_request", "request_id": rid, "request": map[string]any{
-		"subtype": "can_use_tool", "tool_name": name, "input": input, "description": t.Title, "tool_use_id": t.ID,
+		"subtype": "can_use_tool", "tool_name": name, "input": input, "description": about, "tool_use_id": t.ID,
 	}})
 	s.a.broadcastStatus(s)
 }

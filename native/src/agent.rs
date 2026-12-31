@@ -36,6 +36,8 @@ mod models;
 mod edits;
 mod follow;
 mod keeping;
+mod links;
+mod pictures;
 mod prompts;
 mod unsent;
 mod working;
@@ -341,8 +343,8 @@ pub struct ReviewRequest {
 }
 
 pub enum AgentEvent {
-    /// open a file of the project (a tool card's "open" / "diff")
-    OpenFile(String),
+    /// open a file (a tool card's "open", a picture, a link in an answer), at a line counted from 1
+    OpenFile(String, Option<u32>),
     /// a turn ended: files may have changed
     TurnEnd,
     /// a conversation's state or name changed (for the tabs and the status bar)
@@ -505,6 +507,8 @@ pub struct AgentPane {
 
     items: Vec<Item>,
     tools: HashMap<String, usize>,
+    /// the pictures shown under rows (pictures.rs), by the row's place in `items`
+    pictures: std::cell::RefCell<HashMap<usize, Entity<pictures::Picture>>>,
     perms: HashMap<String, usize>,
     live_text: Option<usize>,
     live_thinking: Option<usize>,
@@ -705,6 +709,7 @@ impl AgentPane {
             open_seq: 0,
             items: Vec::new(),
             tools: HashMap::new(),
+            pictures: Default::default(),
             perms: HashMap::new(),
             live_text: None,
             live_thinking: None,
@@ -2432,6 +2437,9 @@ impl AgentPane {
             return c;
         }
         if let Some(p) = s("file_path").or_else(|| s("notebook_path")) {
+            if name == "Image" {
+                return p.rsplit(['/', '\\']).next().unwrap_or(&p).to_string(); // Codex's folder for them says nothing
+            }
             return self.rel(&p);
         }
         if let Some(p) = s("pattern") {
@@ -2453,7 +2461,9 @@ impl AgentPane {
     fn tool_use(&mut self, block: &Value) {
         let name = block["name"].as_str().unwrap_or_default().to_string();
         let input = &block["input"];
-        let file = input["file_path"].as_str().or(input["notebook_path"].as_str()).filter(|p| self.in_project(p)).map(|p| (self.rel(p), EDIT_TOOLS.contains(&name.as_str())));
+        // what "open" opens: the project's files, and pictures wherever they are; not one that's gone
+        let opens = |p: &&str| name != "Delete" && (self.in_project(p) || pictures::shows(&name) && pictures::is_picture(p));
+        let file = input["file_path"].as_str().or(input["notebook_path"].as_str()).filter(opens).map(|p| (self.rel(p), EDIT_TOOLS.contains(&name.as_str())));
         let id = block["id"].as_str().unwrap_or_default().to_string();
         let (summary, detail) = (self.summarize(&name, input), tool_detail(&name, input));
         // shown again (Codex says more about a tool as it goes): the same row, updated
@@ -2548,6 +2558,7 @@ impl AgentPane {
         (self.glide, self.past_answer) = (None, None);
         self.follow();
         self.tools.clear();
+        self.pictures.borrow_mut().clear();
         self.perms.clear();
         self.live_text = None;
         self.live_thinking = None;
@@ -2879,6 +2890,7 @@ impl AgentPane {
                     });
                     v_flex().child(caption("INPUT")).child(detail).children(result).into_any_element()
                 });
+                let picture = self.picture(i, name, file.as_ref().map(|f| &f.0), result.as_ref().is_some_and(|r| !r.1), cx);
                 let edge = match result {
                     None => alpha(theme::SIDEBAR, 0.5),
                     Some((_, false)) => alpha(theme::accent(), 0.5),
@@ -2909,7 +2921,7 @@ impl AgentPane {
                                         .child("open")
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.stop_propagation();
-                                            cx.emit(AgentEvent::OpenFile(path.clone()));
+                                            cx.emit(AgentEvent::OpenFile(path.clone(), None));
                                         })),
                                 )
                             })
@@ -2922,6 +2934,7 @@ impl AgentPane {
                             })),
                     )
                     .children(body)
+                    .children(picture)
                     .into_any_element()
             }
             Item::Permission { request_id, perm, resolved, review } => self.render_permission(i, request_id, perm, resolved.as_ref(), review.as_deref(), cx),

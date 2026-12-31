@@ -551,3 +551,89 @@ func TestUnwrapShell(t *testing.T) {
 		}
 	}
 }
+
+// sent is a tool as codex-acp's updates leave it.
+func sent(t *testing.T, updates ...string) *codexTool {
+	t.Helper()
+	c := &codexTool{ID: "t1"}
+	for _, u := range updates {
+		if !json.Valid([]byte(u)) {
+			t.Fatalf("not JSON: %s", u)
+		}
+		c.merge(json.RawMessage(u))
+	}
+	return c
+}
+
+func TestCodexPatchHasARowForEachFile(t *testing.T) {
+	c := sent(t, `{"title":"Editing files","kind":"edit","status":"completed","content":[
+		{"type":"diff","path":"/p/a.rs","oldText":"one","newText":"1","_meta":{"kind":"update"}},
+		{"type":"diff","path":"/p/new.rs","oldText":null,"newText":"fn n() {}","_meta":{"kind":"add"}},
+		{"type":"diff","path":"/p/a.rs","oldText":"two","newText":"2","_meta":{"kind":"update"}},
+		{"type":"diff","path":"/p/b.rs","oldText":"x","newText":"y","_meta":{"kind":"update"}},
+		{"type":"diff","path":"/p/old.rs","oldText":"gone","newText":"","_meta":{"kind":"delete"}}]}`)
+	got, _ := json.Marshal(c.rows())
+	want := `[{"Name":"MultiEdit","Input":{"edits":[{"new_string":"1","old_string":"one"},{"new_string":"2","old_string":"two"}],"file_path":"/p/a.rs"}},` +
+		`{"Name":"Write","Input":{"content":"fn n() {}","file_path":"/p/new.rs"}},` +
+		`{"Name":"Edit","Input":{"file_path":"/p/b.rs","new_string":"y","old_string":"x"}},` +
+		`{"Name":"Delete","Input":{"file_path":"/p/old.rs"}}]`
+	if string(got) != want {
+		t.Fatalf("rows:\n got %s\nwant %s", got, want)
+	}
+
+	// each is shown once, ends, and is in the project's log
+	a, s := newCodexTest(t, "gpt-5")
+	a.srv.activity = newActivityLog(a.srv.root, "ann")
+	diff := func(name string) map[string]any {
+		return map[string]any{"type": "diff", "path": filepath.Join(a.srv.root, name), "oldText": "a", "newText": "b"}
+	}
+	start, _ := json.Marshal(map[string]any{"toolCallId": "e1", "title": "Editing files", "kind": "edit", "status": "in_progress", "content": []any{diff("a.rs"), diff("b.rs")}})
+	st := newCodexStream()
+	st.tool(s, start)
+	st.tool(s, json.RawMessage(`{"toolCallId":"e1","status":"completed"}`))
+	kinds, _ := messages(a, s)
+	if got := strings.Join(kinds, ","); got != "assistant:tool_use:Edit,assistant:tool_use:Edit,user:tool_result,user:tool_result" {
+		t.Fatalf("messages: %s", got)
+	}
+	b, _ := os.ReadFile(filepath.Join(a.srv.root, a.srv.activity.file))
+	if got := string(b); !strings.Contains(got, "a.rs") || !strings.Contains(got, "b.rs") {
+		t.Errorf("activity: %q", got)
+	}
+}
+
+func TestCodexPictures(t *testing.T) {
+	start := `{"title":"Image generation","kind":"other","status":"in_progress","rawInput":{"id":"x"}}`
+	name, in := sent(t, start).render()
+	if name != "Image" || in["file_path"] != nil {
+		t.Fatalf("while it draws: %s %v", name, in)
+	}
+	data := strings.Repeat("QUJD", 1000)
+	c := sent(t, start, `{"status":"completed","content":[{"type":"content","content":{"type":"image","mimeType":"image/png","data":"`+data+`","uri":"/h/x.png"}}],
+		"rawOutput":{"status":"completed","revisedPrompt":"A lighthouse","result":"`+data+`","savedPath":"/h/x.png"}}`)
+	name, in = c.render()
+	if name != "Image" || in["file_path"] != "/h/x.png" || in["prompt"] != "A lighthouse" {
+		t.Fatalf("drawn: %s %v", name, in)
+	}
+	if out := c.output(); out != "Saved to /h/x.png" {
+		t.Fatalf("output: %.80q", out)
+	}
+	// one it couldn't save: its data is still no text to show
+	c = sent(t, start, `{"status":"completed","rawOutput":{"status":"completed","revisedPrompt":null,"result":"`+data+`","savedPath":null}}`)
+	if out := c.output(); strings.Contains(out, "QUJD") || out == "" {
+		t.Fatalf("output: %.80q", out)
+	}
+	if out := sent(t, start, `{"status":"failed"}`).output(); !strings.Contains(out, "couldn't") {
+		t.Fatalf("failed: %q", out)
+	}
+}
+
+func TestCodexReadsAndLists(t *testing.T) {
+	name, in := sent(t, `{"title":"View Image /tmp/a.png","kind":"read","status":"completed","locations":[{"path":"/tmp/a.png"}],"rawInput":{"path":"/tmp/a.png"}}`).render()
+	if name != "Read" || in["file_path"] != "/tmp/a.png" {
+		t.Fatalf("a picture it looked at: %s %v", name, in)
+	}
+	name, in = sent(t, `{"title":"List files in 'src'","kind":"read","status":"completed"}`).render()
+	if name != "List" || in["file_path"] != nil || in["description"] != "'src'" {
+		t.Fatalf("a folder is no file to open: %s %v", name, in)
+	}
+}

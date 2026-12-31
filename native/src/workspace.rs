@@ -154,6 +154,8 @@ pub struct Workspace {
     /// the tab being dragged
     drag: Option<tabs::Drag>,
     message: SharedString,
+    /// the line to go to in a file that's opening
+    go_to: Option<(String, u32)>,
     focus: FocusHandle,
     leave: Option<Leave>,
     /// not one a tab was pulled out into: it keeps the project's layout (layout.rs)
@@ -306,6 +308,7 @@ impl Workspace {
             looked_at: None,
             drag: None,
             message: "".into(),
+            go_to: None,
             focus,
             leave: Some(leave),
             whole,
@@ -391,7 +394,7 @@ impl Workspace {
 
     fn on_agent(&mut self, pane: &Entity<AgentPane>, ev: &AgentEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            AgentEvent::OpenFile(path) => self.open(path.clone(), window, cx),
+            AgentEvent::OpenFile(path, line) => self.open_at(path.clone(), *line, window, cx),
             AgentEvent::TurnEnd => {
                 // Claude may have changed files or committed
                 self.git.update(cx, |g, cx| {
@@ -513,6 +516,27 @@ impl Workspace {
         .detach();
     }
 
+    /// Opens a file an answer or a tool names, at a line counted from 1.
+    fn open_at(&mut self, path: String, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let picture = matches!(crate::preview::kind_for(&path), Some(crate::preview::Kind::Picture(_)));
+        if crate::preview::is_outside(&path) && !picture {
+            self.message = format!("{path} is outside this project, so Raylith can't open it.").into();
+            cx.notify();
+            return;
+        }
+        self.go_to = line.map(|l| (path.clone(), l));
+        self.open(path, window, cx);
+        self.go_to_line(window, cx);
+    }
+
+    /// Goes to the line asked for, if its file is the one in front by now.
+    fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.map(|i| &self.tabs[i]).filter(|t| t.is_file()) else { return };
+        let Some((_, line)) = self.go_to.take_if(|(path, _)| *path == tab.path) else { return };
+        let at = gpui_kit::component::input::Position::new(line.saturating_sub(1), 0);
+        tab.editor.update(cx, |e, cx| e.set_cursor_position(at, window, cx));
+    }
+
     fn open(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.tabs.iter().position(|t| t.path == path && (t.is_file() || t.preview.is_some())) {
             self.activate(i, window, cx);
@@ -593,6 +617,7 @@ impl Workspace {
         });
         self.tabs.push(Tab { saved: content, untitled, ..Tab::new(path, editor, sub) });
         self.activate(self.tabs.len() - 1, window, cx);
+        self.go_to_line(window, cx);
     }
 
     /// An edit Claude asks to make, in a tab of its own beside the file's.
@@ -725,7 +750,9 @@ impl Workspace {
             Some(c) => c.pane.read(cx).composer_focus(cx).focus(window, cx),
             None => {
                 tab.editor.read(cx).focus_handle(cx).focus(window, cx);
-                self.tree.update(cx, |t, cx| t.reveal(&path, cx));
+                if !crate::preview::is_outside(&path) {
+                    self.tree.update(cx, |t, cx| t.reveal(&path, cx));
+                }
             }
         }
     }
