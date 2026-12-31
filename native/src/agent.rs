@@ -23,7 +23,7 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -35,12 +35,14 @@ mod commands;
 mod models;
 mod edits;
 mod follow;
+mod keeping;
 mod prompts;
 mod unsent;
 mod working;
 
 use attach::Attachment;
 use codex::{CodexOffer, CodexStatus};
+pub use keeping::Gone;
 use unsent::{Along, Outgoing};
 
 /// New conversations start in Auto: Claude decides what needs asking.
@@ -387,7 +389,8 @@ pub enum Begin {
 
 /// A conversation and the message being written in it, to show in a new tab or
 /// carry to another window. Empty: a new conversation.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Draft {
     sid: Option<String>,
     title: Option<String>,
@@ -409,6 +412,16 @@ impl Draft {
     /// A new conversation with these picks ("" for Claude; "" mode or model leaves it to the agent).
     pub fn starting(agent: String, mode: String, model: String) -> Self {
         Self { agent, mode, model, ..Self::default() }
+    }
+
+    /// The same message for another conversation, or for a new one.
+    pub fn for_sid(self, sid: Option<String>) -> Self {
+        Self { sid, ..self }
+    }
+
+    /// The conversation it's for, if that has begun.
+    pub fn sid(&self) -> Option<&str> {
+        self.sid.as_deref()
     }
 
     /// Nothing picked: a new conversation as the settings say.
@@ -504,6 +517,14 @@ pub struct AgentPane {
     sent: u64,
     /// there's something in the box, as last told to the window around
     drafting: bool,
+    /// the box as it's kept on this computer (keeping.rs): its file, and the wait to write it
+    kept: Option<String>,
+    /// the conversation being opened
+    aim: Option<String>,
+    keeping: Option<Task<()>>,
+    drafts_held: bool,
+    gone: Option<Gone>,
+    window: AnyWindowHandle,
     /// the next second of the working bar's clock
     tick: Option<Task<()>>,
     replaying: bool,
@@ -646,6 +667,9 @@ impl AgentPane {
                     cx.notify();
                 }
             _ => {}
+        }), cx.on_release(|this, cx| this.leave_draft(cx)), cx.on_app_quit(|this, cx| {
+            this.save_draft(cx);
+            async {}
         })];
         let events = rpc.stream("agent");
         let mut tasks = vec![cx.spawn(async move |this, cx| {
@@ -685,6 +709,12 @@ impl AgentPane {
             outbox: Vec::new(),
             sent: 0,
             drafting: false,
+            kept: None,
+            aim: None,
+            keeping: None,
+            drafts_held: false,
+            gone: None,
+            window: window.window_handle(),
             tick: None,
             replaying: false,
             composer,
@@ -746,6 +776,10 @@ impl AgentPane {
         };
         pane.set_commands(Vec::new(), Vec::new());
         pane.ask_codex(cx); // is it there (agents_here), and its models, for the Model menu
+        if pane.has_draft(cx) {
+            pane.save_draft(cx); // it may have come from another window, or a file
+            pane.note_draft(cx);
+        }
         pane
     }
 
@@ -1008,6 +1042,7 @@ impl AgentPane {
     /// Adds text (selected terminal output) to go along with the next message, as a chip.
     pub fn add_snippet(&mut self, label: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.snippets.push((label.to_string(), text));
+        self.note_draft(cx);
         self.focus(window, cx);
         cx.notify();
     }
@@ -1279,6 +1314,7 @@ impl AgentPane {
         self.open_seq += 1;
         let seq = self.open_seq;
         self.opening = true;
+        self.aim = Some(sid.clone());
         let rpc = self.rpc.clone();
         let task = cx.spawn(async move |this, cx| {
             let res = rpc.call("agent.open", json!({ "sid": sid })).await;
@@ -1291,6 +1327,7 @@ impl AgentPane {
                     Ok(v) => v,
                     Err(e) => {
                         this.error(format!("Could not open the conversation: {e}"));
+                        this.find_draft(cx); // it may be gone; what you wrote isn't
                         cx.notify();
                         return;
                     }
@@ -1324,6 +1361,8 @@ impl AgentPane {
                 this.to_review.retain(|(id, _, _)| perms.contains_key(id));
                 this.load_reviews(cx);
                 this.log.set_follow_mode(FollowMode::Tail);
+                this.keep_draft(cx); // what's in the box is for this one now
+                this.find_draft(cx);
                 cx.emit(AgentEvent::State);
                 cx.notify();
             });
@@ -1335,11 +1374,13 @@ impl AgentPane {
         self.open_seq += 1;
         self.opening = false;
         self.current = None;
+        self.aim = None;
         self.pending_title = None;
         self.clear();
         self.take_defaults(None, cx);
         self.menu_open.close();
         self.focus(window, cx);
+        self.keep_draft(cx);
         cx.notify();
     }
 
@@ -1404,7 +1445,7 @@ impl AgentPane {
         cx.notify();
     }
 
-    fn resume_past(&mut self, claude_id: String, cx: &mut Context<Self>) {
+    pub(crate) fn resume_past(&mut self, claude_id: String, cx: &mut Context<Self>) {
         self.menu_open.close();
         let rpc = self.rpc.clone();
         let (mode, model) = (self.mode.clone(), self.model.clone());

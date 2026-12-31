@@ -6,7 +6,7 @@ use crate::buttons;
 use super::*;
 
 /// An image going along with the next message.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Attachment {
     name: String,
     pub(super) media: String,
@@ -84,6 +84,7 @@ impl AgentPane {
                     Ok(b) => this.images.push(Attachment { name, media, data: base64::engine::general_purpose::STANDARD.encode(b) }),
                     Err(e) => this.error(format!("Couldn't read {name}: {e}")),
                 }
+                this.note_draft(cx);
                 cx.notify();
             });
         }));
@@ -130,6 +131,7 @@ impl AgentPane {
                         this.uploads.extend(names.iter().map(|n| format!("{kept}/{}", n.trim_start_matches(".raylith/"))));
                     }
                 }
+                this.note_draft(cx);
                 cx.notify();
             });
         }));
@@ -220,6 +222,7 @@ impl AgentPane {
             Kind::Upload if k < self.uploads.len() => drop(self.uploads.remove(k)),
             _ => {}
         }
+        self.note_draft(cx);
         cx.notify();
     }
 }

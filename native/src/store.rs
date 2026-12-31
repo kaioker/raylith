@@ -165,6 +165,26 @@ pub fn write(p: &std::path::Path, v: &impl Serialize) {
     }
 }
 
+/// As [`write`], for your eyes only: the file, and the folder it's in. False when it couldn't.
+#[must_use]
+pub fn write_private(p: &std::path::Path, v: &impl Serialize) -> bool {
+    use std::io::Write as _;
+    let Some(dir) = p.parent() else { return false };
+    let (mut folder, mut file) = (std::fs::DirBuilder::new(), std::fs::OpenOptions::new());
+    folder.recursive(true);
+    file.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        folder.mode(0o700);
+        file.mode(0o600);
+    }
+    let tmp = p.with_extension("json.tmp");
+    let Ok(json) = serde_json::to_vec(v) else { return false };
+    let wrote = folder.create(dir).and_then(|()| file.open(&tmp)).and_then(|mut f| f.write_all(&json));
+    wrote.and_then(|()| std::fs::rename(&tmp, p)).is_ok()
+}
+
 pub fn trim_slash(s: &str) -> String {
     let t = s.trim_end_matches(['/', '\\']);
     if t.is_empty() { s.chars().take(1).collect() } else { t.to_string() }

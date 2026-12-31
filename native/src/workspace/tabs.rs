@@ -72,6 +72,7 @@ impl Workspace {
 
     /// A tab for a conversation, at the end. Its place.
     pub(super) fn add_claude(&mut self, claude: Claude, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        claude.pane.update(cx, |p, _| p.stays());
         let editor = cx.new(|cx| EditorState::new(window, cx));
         self.tabs.push(Tab { claude: Some(claude), ..Tab::new(String::new(), editor, Subscription::new(|| {})) });
         self.tabs.len() - 1

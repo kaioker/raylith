@@ -23,10 +23,21 @@ pub(super) struct Outgoing {
     pub sid: Option<String>,
     pub title: Option<String>,
     pub out: Value,
-    along: Along,
+    pub along: Along,
     slow: bool,
     /// why it didn't arrive
     failed: Option<String>,
+}
+
+impl Outgoing {
+    /// It didn't arrive, or nobody can say yet.
+    pub fn stuck(&self) -> bool {
+        self.slow || self.failed.is_some()
+    }
+
+    pub fn text(&self) -> &str {
+        self.out["text"].as_str().unwrap_or_default()
+    }
 }
 
 impl AgentPane {
@@ -42,6 +53,7 @@ impl AgentPane {
 
     /// The window around shows it too, on the tab.
     pub(super) fn note_draft(&mut self, cx: &mut Context<Self>) {
+        self.keep_draft(cx);
         let now = self.has_draft(cx);
         if std::mem::replace(&mut self.drafting, now) != now {
             cx.emit(AgentEvent::State);
@@ -72,6 +84,7 @@ impl AgentPane {
             let _ = this.update(cx, |this, cx| {
                 if let Some(m) = this.outbox.iter_mut().find(|m| m.id == id) {
                     m.slow = true;
+                    this.keep_draft(cx);
                     cx.notify();
                 }
             });
@@ -89,6 +102,7 @@ impl AgentPane {
                         }
                     }
                 }
+                this.keep_draft(cx);
                 cx.notify();
             });
         }));
@@ -136,7 +150,7 @@ impl AgentPane {
     /// Back into the box, before what's there now.
     pub(super) fn put_back(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.take_out(id) else { return };
-        let said = m.out["text"].as_str().unwrap_or_default();
+        let said = m.text();
         let now = self.composer.read(cx).value().to_string();
         let text = if now.trim().is_empty() { said.to_string() } else { format!("{said}\n\n{now}") };
         self.composer.update(cx, |c, cx| c.set_value(text, window, cx));
@@ -153,7 +167,7 @@ impl AgentPane {
 
     /// Above the box: messages that didn't arrive, or are taking a while.
     pub(super) fn outbox_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let shown = self.outbox.iter().filter(|m| m.slow || m.failed.is_some());
+        let shown = self.outbox.iter().filter(|m| m.stuck());
         shown.map(|m| self.outbox_card(m, cx)).collect()
     }
 
@@ -198,6 +212,7 @@ impl AgentPane {
                     .child(buttons::other(("unsent-edit", id), cx).label("Edit").on_click(cx.listener(move |this, _, window, cx| this.put_back(id, window, cx))))
                     .child(buttons::other(("unsent-drop", id), cx).label("Discard").on_click(cx.listener(move |this, _, _, cx| {
                         this.take_out(id);
+                        this.keep_draft(cx);
                         cx.notify();
                     }))),
             )

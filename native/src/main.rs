@@ -9,6 +9,7 @@ mod connect;
 #[cfg(test)]
 mod design_tests;
 mod diffview;
+mod drafts;
 mod files;
 mod git;
 mod icons;

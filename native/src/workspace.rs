@@ -3,7 +3,7 @@
 //! works on this computer and on any SSH host.
 
 use crate::buttons;
-use crate::agent::{AgentEvent, AgentPane, Begin, ClaudeLine, CodexLine, Draft, EditorContext, HostSummary, ReviewRequest, State};
+use crate::agent::{AgentEvent, AgentPane, Gone, Begin, ClaudeLine, CodexLine, Draft, EditorContext, HostSummary, ReviewRequest, State};
 use crate::review::{ReviewEvent, ReviewView};
 use crate::connect::{Connected, Link};
 use crate::diffview::{DiffEvent, DiffView, Side as DiffSide};
@@ -837,6 +837,7 @@ impl Workspace {
             None => None,
         };
         if let Some(c) = gone.claude {
+            c.pane.update(cx, |p, _| p.going(Gone::Closed));
             self.left(&c.pane, window, cx);
         }
         match self.active {

@@ -202,6 +202,9 @@ impl Workspace {
     /// unless a shell is running here.
     fn moved_away(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.at(id) else { return };
+        if let Some(c) = &self.tabs[i].claude {
+            c.pane.update(cx, |p, _| p.going(Gone::Moved));
+        }
         if self.tabs.len() == 1 && !self.terms.iter().any(|t| t.view.read(cx).running()) {
             self.leaving = true;
             window.remove_window();

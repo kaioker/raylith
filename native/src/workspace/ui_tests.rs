@@ -2,6 +2,7 @@
 //! raylithd in a temporary repository: `cargo test -- --ignored` (see testkit).
 
 use super::Workspace;
+use crate::agent::Draft;
 use gpui::{ExternalPaths, FileDropEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext};
 use gpui_kit::{AppContext as _, Entity, Focusable as _, point, px};
 
@@ -1162,6 +1163,114 @@ fn whats_not_sent_or_not_read_says_so() {
     assert!(!shows(cx, "unread"), "it's been read");
     agent.update(cx, |a, cx| a.pretend_turn(State::Idle, cx));
     assert_eq!(ran(cx), None);
+}
+
+#[test]
+#[ignore]
+fn whats_not_sent_is_there_when_the_window_opens_again() {
+    let mut cx = crate::testkit::ui_app();
+    let d = crate::testkit::local_daemon("ui-kept");
+    let started = |title: &str| {
+        let s = smol::block_on(d.rpc.call("agent.new", serde_json::json!({ "title": title }))).expect("a conversation");
+        s["sid"].as_str().expect("its sid").to_string()
+    };
+    let (a, b) = (started("one"), started("two"));
+    let up = d.connected().link; // the helper stays up between the windows
+    let mut open = || {
+        // its own, as in the app: a window closes its connection as it goes
+        let conn = crate::connect::Connected { rpc: d.rpc.another(), target: d.target.clone(), link: up.clone(), server: String::new(), open_file: None, tab: None, ssh_only: false };
+        let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+        let ws = w.root(&mut cx).expect("workspace window");
+        (ws, VisualTestContext::from_window(w.into(), &cx).into_mut())
+    };
+    let close = |ws: Entity<Workspace>, cx: &mut VisualTestContext| {
+        drop(ws);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    };
+    // each conversation and what's in its box
+    let boxes = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        ws.read_with(cx, |w, cx| {
+            let mut all: Vec<_> = w.panes().iter().map(|p| (p.read(cx).shown().unwrap_or("new").to_string(), p.read(cx).typed(cx))).filter(|(_, t)| !t.is_empty()).collect();
+            all.sort();
+            all
+        })
+    };
+    let kept = |list: &[(&str, &str)]| {
+        let mut all: Vec<_> = list.iter().map(|(s, t)| (s.to_string(), t.to_string())).collect();
+        all.sort();
+        all
+    };
+    let write = |ws: &Entity<Workspace>, cx: &mut VisualTestContext, sid: Option<&str>, text: &str| {
+        ws.update_in(cx, |w, window, cx| w.open_claude(sid.map_or_else(Default::default, |s| Draft::of(s.into())), window, cx));
+        let pane = ws.read_with(cx, |w, _| w.tabs.last().and_then(|t| t.claude.clone()).expect("a conversation").pane);
+        assert!(settle(cx, |cx| pane.read_with(cx, |p, _| p.has_settled() && p.shown() == sid)));
+        pane.update_in(cx, |p, window, cx| p.pretend_typed(text, window, cx));
+        pane
+    };
+
+    let (ws, vcx) = open();
+    let first = ws.read_with(vcx, |w, _| w.agent.pane.clone());
+    assert!(settle(vcx, |cx| first.read_with(cx, |p, _| p.has_settled())));
+    drop(first);
+    // closed the moment it's typed
+    let one = write(&ws, vcx, Some(&a), "fix the login");
+    one.update_in(vcx, |p, window, cx| p.add_snippet("terminal", "make: ***".into(), window, cx));
+    let new = write(&ws, vcx, None, "a new idea");
+    new.update(vcx, |p, cx| p.pretend_unsent("and this didn't arrive", "disconnected", cx));
+    drop((one, new));
+    let want = kept(&[(&a, "fix the login"), ("new", "and this didn't arrive\n\na new idea")]);
+    close(ws, vcx);
+
+    let (ws, vcx) = open();
+    assert!(settle(vcx, |cx| boxes(&ws, cx) == want), "{:?}", boxes(&ws, vcx));
+    let pane = |ws: &Entity<Workspace>, cx: &mut VisualTestContext, sid: &str| ws.read_with(cx, |w, cx| w.panes().into_iter().find(|p| p.read(cx).shown().unwrap_or("new") == sid)).expect("its tab");
+    let one = pane(&ws, vcx, &a);
+    assert_eq!(one.read_with(vcx, |p, _| p.attached_names_all()), ["terminal"], "what went along");
+    // a second window on the project doesn't show them twice
+    let (other, vcx2) = open();
+    let settled = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.panes().iter().all(|p| p.read(cx).has_settled() && !p.read(cx).holds_drafts()));
+    assert!(settle(vcx2, |cx| settled(&other, cx)));
+    assert_eq!(boxes(&other, vcx2), [], "in both windows");
+    close(other, vcx2);
+
+    // emptied (or sent), it doesn't come back; a tab closed with something in it gives it
+    // back when its conversation is opened again
+    pane(&ws, vcx, "new").update_in(vcx, |p, window, cx| p.pretend_typed("", window, cx));
+    pane(&ws, vcx, "new").update(vcx, |p, cx| p.forget_outbox(cx));
+    let i = ws.read_with(vcx, |w, cx| w.tab_showing(&a, cx)).expect("its tab");
+    drop(one);
+    ws.update_in(vcx, |w, window, cx| w.remove_tab(i, window, cx));
+    vcx.run_until_parked();
+    close(ws, vcx);
+    let (ws, vcx) = open();
+    assert!(settle(vcx, |cx| settled(&ws, cx)));
+    let seen = boxes(&ws, vcx);
+    assert!(!seen.iter().any(|(s, _)| s == "new"), "what was cleared came back: {seen:?}");
+    if ws.read_with(vcx, |w, cx| w.tab_showing(&a, cx)).is_none() {
+        assert_eq!(seen, [], "a closed tab came back");
+        ws.update_in(vcx, |w, window, cx| w.open_claude(Draft::of(a.clone()), window, cx));
+    }
+    assert!(settle(vcx, |cx| boxes(&ws, cx) == kept(&[(&a, "fix the login")])), "{:?}", boxes(&ws, vcx));
+    // and it's never in the other's box
+    ws.update_in(vcx, |w, window, cx| w.open_claude(Draft::of(b.clone()), window, cx));
+    assert!(settle(vcx, |cx| settled(&ws, cx)));
+    assert_eq!(boxes(&ws, vcx), kept(&[(&a, "fix the login")]));
+}
+
+#[test]
+#[ignore]
+fn quitting_right_after_typing_loses_nothing() {
+    let mut cx = crate::testkit::ui_app();
+    let d = crate::testkit::local_daemon("ui-quit-typed");
+    let conn = d.connected();
+    let w = cx.add_window(|window, cx| Workspace::new(conn, window, cx, Box::new(|_, _| {})));
+    let pane = w.root(&mut cx).expect("workspace window").read_with(&cx, |w, _| w.agent.pane.clone());
+    let kept = |cx: &gpui::TestAppContext| cx.read(|cx| crate::drafts::waiting("", &d.target.root, cx).len());
+    w.update(&mut cx, |_, window, cx| pane.update(cx, |p, cx| p.pretend_typed("half a thought", window, cx))).expect("window");
+    assert_eq!(kept(&cx), 0, "in its box");
+    cx.quit();
+    assert_eq!(kept(&crate::testkit::ui_app()), 1, "gone with the app");
 }
 
 #[test]

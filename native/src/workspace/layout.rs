@@ -62,6 +62,10 @@ impl Workspace {
     /// it told. Only for a window that opens on its own (not a tab pulled out).
     pub(super) fn keep_layout(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let rpc = self.rpc.clone();
+        let first = self.agent.pane.clone();
+        if restore {
+            first.update(cx, |p, cx| p.hold_drafts(true, cx));
+        }
         cx.spawn_in(window, async move |this, cx| {
             if restore
                 && let Ok(v) = rpc.call("layout.get", json!({})).await
@@ -69,6 +73,9 @@ impl Workspace {
                 && l != Layout::default()
             {
                 restore_layout(&this, &rpc, l, cx).await;
+            }
+            if restore {
+                restore_drafts(&this, first, cx).await;
             }
             let mut sent: Option<Layout> = None;
             loop {
@@ -86,6 +93,55 @@ impl Workspace {
             }
         })
     }
+}
+
+/// The messages that weren't sent: in their conversations' boxes, and the rest (of
+/// conversations not started, or not open) in tabs of their own, behind the one in front.
+async fn restore_drafts(this: &WeakEntity<Workspace>, first: Entity<AgentPane>, cx: &mut AsyncWindowContext) {
+    // the first conversation is still being looked up; a host this slow gets its messages in tabs
+    for _ in 0..100 {
+        if first.read_with(cx, |p, _| p.has_settled()) {
+            break;
+        }
+        smol::Timer::after(Duration::from_millis(50)).await;
+    }
+    // the window may be closed by now: they stay kept
+    let _ = this.update_in(cx, |this, window, cx| {
+        first.update(cx, |p, cx| p.hold_drafts(false, cx));
+        let (front, keyboard) = (this.active.map(|i| this.tabs[i].id), window.focused(cx));
+        let before = this.tabs.len();
+        for (id, saved) in crate::drafts::waiting(&this.server, &this.target.root, cx) {
+            let sid = first.read(cx).sid_of(&saved);
+            let shown = sid.as_ref().is_some_and(|sid| this.panes().iter().any(|p| p.read(cx).is_for(sid)));
+            if saved.closed || shown {
+                continue; // with its conversation, when that opens
+            }
+            if saved.draft.sid().is_none() && first.read(cx).is_blank(cx) {
+                first.update(cx, |p, cx| p.take_back(&id, saved.draft, window, cx));
+                continue;
+            }
+            // not open on the host any more, Claude still has it
+            let past = (sid.is_none() && !saved.claude_id.is_empty()).then_some(saved.claude_id);
+            this.open_claude(saved.draft.for_sid(sid), window, cx);
+            if let Some(c) = this.tabs.last().and_then(|t| t.claude.clone()) {
+                c.pane.update(cx, |p, cx| {
+                    p.took(&id, cx);
+                    if let Some(past) = past {
+                        p.resume_past(past, cx);
+                    }
+                });
+            }
+        }
+        // you may be typing somewhere by now: only what these tabs took is given back
+        if this.tabs.len() > before
+            && let Some(i) = front.and_then(|id| this.at(id))
+        {
+            this.activate(i, window, cx);
+            if let Some(k) = keyboard {
+                k.focus(window, cx);
+            }
+        }
+    });
 }
 
 /// Opens `l`'s tabs in its order (the files read one at a time, so they land in
