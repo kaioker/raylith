@@ -16,11 +16,10 @@ import (
 
 const maxReadBytes = 10 << 20
 
-// hidden from the file tree and the watcher
+// hidden from the file tree, its search and the watcher
 var ignoredNames = map[string]bool{
 	".git": true, "node_modules": true, ".venv": true, "__pycache__": true,
 	"target": true, ".DS_Store": true, ".next": true, ".cache": true,
-	".raylith": true, // where the app installs raylithd on a host
 }
 
 func registerFS(s *Server) {

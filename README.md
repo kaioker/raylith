@@ -86,6 +86,8 @@ Two folders, the same on every server, with nothing to set up. `~/.raylith` is a
 - **Older versions** (up to 26.53.18) ran from the project's `.raylith`. The first connect to each project moves what you deleted and attached to your folder there and removes the rest, or a later one if something is still running from it. What your login isn't allowed to remove stays, and `daemon.log` says so.
 - **To remove Raylith** from a server, stop raylithd and delete both.
 
+The explorer shows the project's `.raylith` like any folder, and the activity log refreshes as it's written. Searching for a file doesn't look in it, so what you deleted doesn't turn up. What's in it can't be deleted from the explorer: that's where deletes go.
+
 On your own computer raylithd ends with the window, and trash and the like are in the project's `.raylith`.
 
 ### The window

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,8 +19,9 @@ import (
 // Watcher pushes "fs.changed" events so open editors and the file tree see
 // edits made by the agent, the terminal, or anything else on the host.
 type Watcher struct {
-	srv *Server
-	w   *fsnotify.Watcher
+	srv  *Server
+	w    *fsnotify.Watcher
+	home bool // the project is the home folder
 
 	mu      sync.Mutex
 	pending map[string]struct{}
@@ -53,7 +55,7 @@ func StartWatcher(s *Server, fileLimit uint64) *Watcher {
 	if fileLimit > 4096 {
 		budget = int(fileLimit) * 3 / 4
 	}
-	w := &Watcher{srv: s, w: fw, pending: map[string]struct{}{}, budget: budget}
+	w := &Watcher{srv: s, w: fw, home: isHome(s.root), pending: map[string]struct{}{}, budget: budget}
 	go func() {
 		w.addTree(s.root)
 		w.loop()
@@ -76,7 +78,7 @@ func (w *Watcher) addTree(dir string) {
 			}
 			return nil
 		}
-		if p != dir && (ignoredNames[d.Name()] || unwatchedNames[d.Name()]) {
+		if p != dir && (ignoredNames[d.Name()] || unwatchedNames[d.Name()]) || w.raylithDepth(p) > 0 {
 			return filepath.SkipDir
 		}
 		cost := 1
@@ -145,7 +147,39 @@ func (w *Watcher) ignored(p string) bool {
 			return true
 		}
 	}
-	return strings.HasPrefix(filepath.Base(p), ".raylith-")
+	return strings.HasPrefix(filepath.Base(p), ".raylith-") || w.raylithDepth(p) > 1
+}
+
+func isHome(dir string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	a, err := os.Stat(home)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(dir)
+	return err == nil && os.SameFile(a, b)
+}
+
+// raylithDepth is how far p is into the part of a .raylith that isn't watched: 1 for the
+// folder it starts at, 0 outside. The activity logs refresh as they're written; what's in
+// the trash and attachments can be a lot. In the home folder it's Raylith's own .raylith,
+// and one further down is another project's: neither is watched at all.
+func (w *Watcher) raylithDepth(p string) int {
+	parts := strings.Split(w.srv.wirePath(p), "/")
+	at := slices.Index(parts, ".raylith")
+	if at < 0 {
+		return 0
+	}
+	if at == 0 && !w.home {
+		at = slices.IndexFunc(parts, func(name string) bool { return slices.Contains(private, name) })
+	}
+	if at < 0 {
+		return 0
+	}
+	return len(parts) - at
 }
 
 // queue debounces bursts (an agent edit or `git checkout` touches many files).

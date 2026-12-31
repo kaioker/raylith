@@ -184,15 +184,20 @@ func TestRunsFromItsOwnFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.Close()
+	changed := map[string]bool{} // what the window was told to show anew
 	call := func(method string, params any) string {
 		ws.WriteJSON(map[string]any{"id": 1, "method": method, "params": params})
 		for {
 			var r struct {
 				ID    int
 				Error string
+				Data  struct{ Paths []string }
 			}
 			if err := ws.ReadJSON(&r); err != nil {
 				t.Fatal(err)
+			}
+			for _, p := range r.Data.Paths {
+				changed[p] = true
 			}
 			if r.ID == 1 {
 				return r.Error
@@ -232,6 +237,19 @@ func TestRunsFromItsOwnFolder(t *testing.T) {
 	}
 	if got := lines(t, root, loginName()); got != "connected\nattached hi.txt\ndeleted a.txt" {
 		t.Errorf("activity: %s", got)
+	}
+	activity := ".raylith/" + loginName() + "/activity.log"
+	for i := 0; i < 50 && !changed[activity]; i++ {
+		time.Sleep(100 * time.Millisecond)
+		call("info", nil)
+	}
+	if !changed[activity] {
+		t.Errorf("the window wasn't told of the activity log: %v", changed)
+	}
+	for p := range changed {
+		if strings.Contains(p, "/trash/") || strings.Contains(p, "/attachments/") {
+			t.Errorf("the window was told of %s", p)
+		}
 	}
 	trash, attachments := filepath.Join(kept, "trash"), filepath.Join(kept, "attachments")
 	for path, want := range map[string]os.FileMode{site: 0o750, kept: 0o750, trash: 0o700, attachments: 0o700} {

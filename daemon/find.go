@@ -44,7 +44,7 @@ func (s *Server) findIndex() []indexed {
 		if p == s.root {
 			return nil
 		}
-		if ignoredNames[d.Name()] {
+		if ignoredNames[d.Name()] || d.Name() == ".raylith" { // what you deleted isn't found
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

@@ -289,7 +289,7 @@ func (s *Server) fsTrash(c *Conn, raw json.RawMessage) (any, error) {
 			return map[string]any{"moved": moved}, errors.New("can't delete the project folder")
 		}
 		if within(filepath.Join(s.root, ".raylith"), abs) {
-			return map[string]any{"moved": moved}, fmt.Errorf("can't delete %s", rel)
+			return map[string]any{"moved": moved}, fmt.Errorf("can't delete %s: it's in Raylith's folder, where deleted files go. Old ones are cleared by themselves", rel)
 		}
 		to := filepath.Join(dest, filepath.FromSlash(s.wirePath(abs)))
 		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
