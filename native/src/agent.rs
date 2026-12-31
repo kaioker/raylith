@@ -478,7 +478,8 @@ enum Perm {
 
 enum Item {
     User { text: String, context: Vec<String>, n: i64, uuid: Option<String>, images: usize },
-    Assistant { text: SharedString, live: bool },
+    /// `last`: what its turn came to, the final message
+    Assistant { text: SharedString, live: bool, last: bool },
     Thinking { text: SharedString, secs: Option<f32>, start: Instant, live: bool, hidden: bool },
     Tool { name: String, summary: String, detail: String, result: Option<(String, bool)>, open: bool, file: Option<(String, bool)> },
     Permission { request_id: String, perm: Perm, resolved: Option<String>, review: Option<Box<EditReview>> },
@@ -1614,7 +1615,7 @@ impl AgentPane {
                     list.push_str(&format!("\n- `/{c}` {}", command_help(c).unwrap_or("custom command or skill")));
                 }
                 list.push_str("\n\nType / in the message box to pick one.");
-                self.items.push(Item::Assistant { text: list.into(), live: false });
+                self.items.push(Item::Assistant { text: list.into(), live: false, last: false });
             }
             "login" => match self.claude.as_ref().filter(|s| !s.login_cmd.is_empty()) {
                 Some(_) => self.sign_in(cx),
@@ -2096,7 +2097,7 @@ impl AgentPane {
     /// A message from Claude.
     #[cfg(test)]
     pub(crate) fn pretend_said(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.items.push(Item::Assistant { text: text.to_string().into(), live: false });
+        self.items.push(Item::Assistant { text: text.to_string().into(), live: false, last: false });
         cx.notify();
     }
 
@@ -2152,12 +2153,12 @@ impl AgentPane {
         self.apply("agent.user", json!({ "text": "Why is the build slow?", "n": 1 }));
         let thinking = "The user wants to know why the build is slow. I should look at the timings first, then at the profile settings in Cargo.toml.";
         self.items.push(Item::Thinking { text: thinking.into(), secs: Some(3.2), start: Instant::now(), live: false, hidden: false });
-        self.items.push(Item::Assistant { text: "I'll time a build, then look at the profile.".into(), live: false });
+        self.items.push(Item::Assistant { text: "I'll time a build, then look at the profile.".into(), live: false, last: false });
         let bash = |cmd: &str, out: &str, open: bool| Item::Tool { name: "Bash".into(), summary: cmd.into(), detail: cmd.into(), result: Some((out.into(), false)), open, file: None };
         self.items.push(bash("cargo build --timings 2>&1 | tail -n 3 && echo \"done: $?\"", "   Compiling raylith v0.1.0\n    Finished `dev` profile in 41.2s\ndone: 0", true));
         self.items.push(bash("rg -n 'opt-level' Cargo.toml # any overrides?", "12:opt-level = 3", false));
         self.items.push(Item::Tool { name: "Read".into(), summary: "Cargo.toml".into(), detail: "{\n  \"file_path\": \"Cargo.toml\"\n}".into(), result: Some(("[profile.dev]\nopt-level = 3".into(), false)), open: false, file: None });
-        self.items.push(Item::Assistant { text: "Your dev profile has **opt-level = 3**, so every debug build is fully optimized. Dropping it to `1` should cut the build to about a third.".into(), live: false });
+        self.items.push(Item::Assistant { text: "Your dev profile has **opt-level = 3**, so every debug build is fully optimized. Dropping it to `1` should cut the build to about a third.".into(), live: false, last: true });
         cx.notify();
     }
 
@@ -2261,7 +2262,7 @@ impl AgentPane {
                         match self.live_text.and_then(|i| self.items.get_mut(i)) {
                             Some(Item::Assistant { text, .. }) => *text = format!("{text}{delta}").into(),
                             _ => {
-                                self.items.push(Item::Assistant { text: delta.to_string().into(), live: true });
+                                self.items.push(Item::Assistant { text: delta.to_string().into(), live: true, last: false });
                                 self.live_text = Some(self.items.len() - 1);
                             }
                         }
@@ -2270,7 +2271,8 @@ impl AgentPane {
                 }
             }
             "assistant" => {
-                for block in m["message"]["content"].as_array().cloned().unwrap_or_default() {
+                let blocks = m["message"]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+                for block in blocks {
                     match block["type"].as_str().unwrap_or_default() {
                         "thinking" => self.finish_thinking(Some(block["thinking"].as_str().unwrap_or_default().to_string())),
                         "redacted_thinking" => self.finish_thinking(None),
@@ -2281,14 +2283,18 @@ impl AgentPane {
                             }
                             self.drop_live_text();
                             self.last_text = text.clone();
-                            self.items.push(Item::Assistant { text: text.into(), live: false });
+                            self.items.push(Item::Assistant { text: text.into(), live: false, last: false });
                         }
                         "tool_use" => {
                             self.drop_live_text();
-                            self.tool_use(&block);
+                            self.tool_use(block);
                         }
                         _ => {}
                     }
+                }
+                // a stored conversation has no "result": its messages say why they stopped
+                if m["message"]["stop_reason"] == "end_turn" && blocks.iter().any(|b| b["type"] == "text") {
+                    self.mark_last();
                 }
             }
             "user" => {
@@ -2325,6 +2331,7 @@ impl AgentPane {
                     self.last_text.clear();
                     self.error(format!("Turn failed{}{secs}", if detail.is_empty() { String::new() } else { format!(": {detail}") }));
                 } else {
+                    self.mark_last();
                     self.items.push(Item::TurnEnd(format!("DONE{secs}")));
                 }
                 return !self.replaying;
@@ -2332,6 +2339,19 @@ impl AgentPane {
             _ => {}
         }
         false
+    }
+
+    /// The turn is over: its latest message is the one it came to.
+    fn mark_last(&mut self) {
+        let mut found = false;
+        for item in self.items.iter_mut().rev() {
+            match item {
+                Item::Assistant { last, .. } => *last = !std::mem::replace(&mut found, true),
+                Item::TurnEnd(_) | Item::Error(_) => break,
+                Item::User { .. } if found => break, // what you say meanwhile can come after the answer
+                _ => {}
+            }
+        }
     }
 
     fn drop_live_text(&mut self) {
@@ -2787,9 +2807,12 @@ impl AgentPane {
                 })
                 .into_any_element()
             }
-            Item::Assistant { text, live } => theme::card(hex(if *live { theme::accent() } else { theme::CARD }))
-                .px_3()
-                .py(px(10.))
+            // the final one has the server's color around it; the others have the same room for it
+            Item::Assistant { text, live, last } => theme::card(hex(if *live || *last { theme::accent() } else { theme::CARD }))
+                .when(*last, |d| d.debug_selector(|| "final-message".into()))
+                .border_2()
+                .px(px(11.))
+                .py(px(9.))
                 .child(code::markdown(("msg", i), text.clone(), cx))
                 .into_any_element(),
             Item::Thinking { text, secs, live, hidden, .. } => {
@@ -3901,6 +3924,42 @@ mod view {
 
     #[test]
     #[ignore]
+    fn the_final_message_of_a_turn_is_outlined() {
+        use serde_json::Value;
+        let mut cx = crate::testkit::ui_app();
+        let d = crate::testkit::local_daemon("agent-final");
+        let (rpc, root) = (d.rpc.clone(), d.target.root.clone());
+        let handle = cx.add_window(|window, cx| AgentPane::new(rpc, root, String::new(), Begin::Latest, window, cx));
+        let pane = handle.root(&mut cx).expect("agent window");
+        let cx = &mut VisualTestContext::from_window(handle.into(), &cx);
+        let say = |text: &str, stop: Value| json!({ "m": { "type": "assistant", "message": { "content": [{ "type": "text", "text": text }], "stop_reason": stop } } });
+        let run = json!({ "m": { "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "ls" } }] } } });
+        let ends = |failed: bool| json!({ "m": { "type": "result", "subtype": "success", "is_error": failed, "result": if failed { "stopped" } else { "" } } });
+        let you = |n: i64| json!({ "text": "go on", "n": n });
+        let mut then = |events: &[(&str, Value)]| {
+            pane.update(cx, |p, cx| {
+                for (name, data) in events {
+                    p.apply(name, data.clone());
+                }
+                cx.notify();
+                let outlined = p.items.iter().filter_map(|i| if let Item::Assistant { text, last: true, .. } = i { Some(text.to_string()) } else { None });
+                outlined.collect::<Vec<_>>()
+            })
+        };
+        // live: only the end of the turn says which it was, though you've said more since
+        assert!(then(&[("agent.user", you(1)), ("agent", say("I'll look.", Value::Null)), ("agent", run), ("agent", say("It's one.", Value::Null))]).is_empty(), "it isn't done yet");
+        assert_eq!(then(&[("agent.user", you(2)), ("agent", ends(false))]), ["It's one."]);
+        // stopped, it never got to one
+        assert_eq!(then(&[("agent", say("Next,", Value::Null)), ("agent", ends(true))]), ["It's one."]);
+        // stored: the messages say it themselves
+        let stored = [("agent.user", you(3)), ("agent", say("Let me see.", json!("tool_use"))), ("agent", say("It's two.", json!("end_turn")))];
+        assert_eq!(then(&stored), ["It's one.", "It's two."]);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("final-message").is_some());
+    }
+
+    #[test]
+    #[ignore]
     fn goes_back_to_what_you_asked_and_drags_by_the_scrollbar() {
         let mut cx = crate::testkit::ui_app();
         let d = crate::testkit::local_daemon("agent-prompts");
@@ -4206,7 +4265,7 @@ mod view {
         // two thoughts with an aside between them, then the answer
         let long = "a line of it\n\n".repeat(4);
         pane.update(cx, |p, cx| {
-            let say = |t: &str| Item::Assistant { text: t.to_string().into(), live: false };
+            let say = |t: &str| Item::Assistant { text: t.to_string().into(), live: false, last: false };
             p.pretend_thinking(&long, cx);
             p.items.push(say("I'll look."));
             p.pretend_thinking(&long, cx);

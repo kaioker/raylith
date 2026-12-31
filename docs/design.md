@@ -73,7 +73,7 @@ Paint with a name, never with a number. The names say what a colour is for:
 | `DANGER_LIGHT` | `#ff8a7a` | on a dark ground |
 | `DANGER_FILL` | `#e0533f` | a meter that's nearly full |
 
-- **What Claude says is the lightest.** Its messages are `CARD`, on the way to an answer and at the end; its tools are `TOOL`, a shade darker; its thinking is `CARD` at 35% over the page, darker still. A shell command is a piece of terminal: `theme::like_terminal`, with its parts in the ANSI colours. So is code in a message (`agent/code.rs`), whatever its language: `theme::terminal_code`.
+- **What Claude says is the lightest.** Its messages are `CARD`, on the way to an answer and at the end, where the final one of a turn has the server's colour around it; its tools are `TOOL`, a shade darker; its thinking is `CARD` at 35% over the page, darker still. A shell command is a piece of terminal: `theme::like_terminal`, with its parts in the ANSI colours. So is code in a message (`agent/code.rs`), whatever its language: `theme::terminal_code`.
 - **Plain is for marks, `_STRONG` is for text, `_SOFT` is a ground, `_LIGHT` is for dark grounds.**
 - **Text has a contrast of at least 4.5 with what's behind it.** Quiet text and white on teal may go down to 4.3, where Azule's own greys and teal sit. `design_tests.rs` lists the pairs in use; add yours.
 - **What's in a field but not typed is faint.** Hints and suggested messages are `HINT`, at 3 with white, the one exception to 4.5: any darker and they pass for something you typed. Every input goes in `theme::field`, which sees to it.
