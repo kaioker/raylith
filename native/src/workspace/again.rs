@@ -38,6 +38,12 @@ impl Workspace {
         Back { layout: self.layout(cx), unsaved, shells, untitled: self.untitled_count, whole: self.whole }
     }
 
+    /// A folder on the computer this window is connected to, to connect to.
+    pub(super) fn start_at(&self, root: String) -> Start {
+        let mode = if self.server.is_empty() { Mode::Local } else { Mode::Ssh };
+        Start { mode, host: self.server.clone(), root }
+    }
+
     fn connecting(&self, cx: &App) -> bool {
         self.again.as_ref().is_some_and(|a| a.view.read(cx).is_busy())
     }
@@ -47,8 +53,7 @@ impl Workspace {
         if self.connecting(cx) {
             return;
         }
-        let mode = if self.server.is_empty() { Mode::Local } else { Mode::Ssh };
-        let start = Start { mode, host: self.server.clone(), root: self.target.root.clone() };
+        let start = self.start_at(self.target.root.clone());
         let ws = cx.weak_entity();
         let done = Box::new(move |mut conn: Connected, window: &mut Window, cx: &mut App| {
             let leave = ws.update(cx, |ws, cx| {

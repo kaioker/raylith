@@ -281,7 +281,7 @@ impl Workspace {
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
         ];
         carry::register(window, cx);
-        let tasks = vec![Self::load_info(&rpc, window, cx), Self::watch_closed(&rpc, cx), Self::watch_disk(&rpc, window, cx)];
+        let tasks = vec![Self::load_info(&rpc, window, cx), Self::watch_closed(&rpc, cx), Self::watch_disk(&rpc, window, cx), Self::watch_open(&rpc, window, cx)];
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| weak.upgrade().is_none_or(|ws| ws.update(cx, |this, cx| this.may_close(window, cx))));
         let focus = cx.focus_handle();
@@ -506,6 +506,37 @@ impl Workspace {
         })
     }
 
+    /// `open` in a terminal (raylithd's open.go): a file opens in a tab, wherever it is on
+    /// the host. A folder of the project shows in the explorer, and any other in a window
+    /// of its own, as a window is one folder's.
+    fn watch_open(rpc: &Rpc, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        let asked = rpc.subscribe("open");
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(what) = asked.recv().await {
+                let Some(path) = what["path"].as_str().map(str::to_string) else { continue };
+                let folder = what["dir"].as_bool() == Some(true);
+                let shown = this.update_in(cx, |this, window, cx| match folder {
+                    false => this.open(path, window, cx),
+                    true if crate::preview::is_outside(&path) => {
+                        crate::open_window_at(Some(this.start_at(path)), cx);
+                    }
+                    true => {
+                        this.show_side(false, cx);
+                        if !path.is_empty() {
+                            this.tree.update(cx, |t, cx| {
+                                t.reveal(&path, cx);
+                                t.expand(&path, cx);
+                            });
+                        }
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
     /// Re-reads git status after a short wait, so a burst of writes lands first.
     fn refresh_git_soon(&mut self, cx: &mut Context<Self>) {
         let git = self.git.clone();
@@ -518,12 +549,6 @@ impl Workspace {
 
     /// Opens a file an answer or a tool names, at a line counted from 1.
     fn open_at(&mut self, path: String, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        let picture = matches!(crate::preview::kind_for(&path), Some(crate::preview::Kind::Picture(_)));
-        if crate::preview::is_outside(&path) && !picture {
-            self.message = format!("{path} is outside this project, so Raylith can't open it.").into();
-            cx.notify();
-            return;
-        }
         self.go_to = line.map(|l| (path.clone(), l));
         self.open(path, window, cx);
         self.go_to_line(window, cx);

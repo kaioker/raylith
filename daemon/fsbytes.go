@@ -9,9 +9,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 )
 
 // the most one piece may hold, and what a piece is when nobody says
@@ -28,28 +25,6 @@ type bytesPiece struct {
 
 func registerFSBytes(s *Server) {
 	s.handlers["fs.bytes"] = s.fsBytes
-	s.handlers["agent.picture"] = agentPicture
-}
-
-// pictures are the kinds of file agent.picture reads.
-var pictures = []string{".png", ".apng", ".jpg", ".jpeg", ".jfif", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff", ".ico"}
-
-// agentPicture reads a picture outside the project, a piece at a time like fs.bytes:
-// agents look at ones in /tmp, and Codex saves those it draws in its own folder.
-// Pictures only, by their whole path; fs.bytes keeps to the project.
-func agentPicture(_ *Conn, raw json.RawMessage) (any, error) {
-	p, err := decode[struct {
-		Path   string
-		Offset int64
-		Length int
-	}](raw)
-	if err != nil {
-		return nil, err
-	}
-	if !filepath.IsAbs(p.Path) || !slices.Contains(pictures, strings.ToLower(filepath.Ext(p.Path))) {
-		return nil, errors.New("not the path of a picture")
-	}
-	return pieceOf(p.Path, p.Offset, p.Length)
 }
 
 func (s *Server) fsBytes(_ *Conn, raw json.RawMessage) (any, error) {
@@ -61,9 +36,12 @@ func (s *Server) fsBytes(_ *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	abs, err := s.resolve(p.Path)
+	abs, err := s.anywhere(p.Path)
 	if err != nil {
 		return nil, err
+	}
+	if p.Offset == 0 {
+		s.watcher.follow(abs)
 	}
 	return pieceOf(abs, p.Offset, p.Length)
 }

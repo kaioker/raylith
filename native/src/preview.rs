@@ -289,8 +289,7 @@ pub fn is_outside(path: &str) -> bool {
 }
 
 async fn piece(rpc: &Rpc, path: &str, offset: u64, length: u64) -> Result<(Vec<u8>, Piece), String> {
-    let method = if is_outside(path) { "agent.picture" } else { "fs.bytes" };
-    let p: Piece = rpc.get(method, json!({ "path": path, "offset": offset, "length": length })).await?;
+    let p: Piece = rpc.get("fs.bytes", json!({ "path": path, "offset": offset, "length": length })).await?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(&p.data).map_err(|e| e.to_string())?;
     Ok((bytes, p))
 }

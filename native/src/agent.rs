@@ -2464,7 +2464,7 @@ impl AgentPane {
         let name = block["name"].as_str().unwrap_or_default().to_string();
         let input = &block["input"];
         // what "open" opens: the project's files, and pictures wherever they are; not one that's gone
-        let opens = |p: &&str| name != "Delete" && (self.in_project(p) || pictures::shows(&name) && pictures::is_picture(p));
+        let opens = |_: &&str| name != "Delete";
         let file = input["file_path"].as_str().or(input["notebook_path"].as_str()).filter(opens).map(|p| (self.rel(p), EDIT_TOOLS.contains(&name.as_str())));
         let id = block["id"].as_str().unwrap_or_default().to_string();
         let (summary, detail) = (self.summarize(&name, input), tool_detail(&name, input));

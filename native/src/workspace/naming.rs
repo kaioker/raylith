@@ -177,7 +177,9 @@ impl Workspace {
         self.message = "".into();
         self.tree.update(cx, |tree, cx| {
             tree.refresh(&[to.to_string()], cx);
-            tree.reveal(to, cx);
+            if !crate::preview::is_outside(to) {
+                tree.reveal(to, cx);
+            }
         });
         cx.notify();
     }

@@ -173,6 +173,9 @@ func (a *activityLog) did(method string, params json.RawMessage, result any) {
 		return
 	}
 	json.Unmarshal(params, &p)
+	if filepath.IsAbs(p.Path) || filepath.IsAbs(p.From) {
+		return // a file outside the project: no business of its log
+	}
 	switch method {
 	case "fs.write":
 		a.note("saved", p.Path)

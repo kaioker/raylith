@@ -212,10 +212,22 @@ fn names_no_home(file: &Path) -> Res {
     let Some(home) = home() else { return Ok(()) };
     let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let name = home.to_string_lossy();
-    match bytes.windows(name.len()).filter(|w| *w == name.as_bytes()).count() {
-        0 => Ok(()),
-        n => Err(format!("{} names your home folder in {n} places, so it can't be shared", file.display())),
+    let at: Vec<usize> = bytes.windows(name.len()).enumerate().filter(|(_, w)| *w == name.as_bytes()).map(|(i, _)| i).collect();
+    if at.is_empty() {
+        return Ok(());
     }
+    let some: Vec<String> = at.iter().take(20).map(|i| bytes[*i..].iter().take(160).take_while(|b| (b' '..=b'~').contains(*b)).map(|b| *b as char).collect()).collect();
+    Err(format!("{} names your home folder in {} places, so it can't be shared:\n  {}", file.display(), at.len(), some.join("\n  ")))
+}
+
+/// The same as without_paths for the libraries in C. (A Mac's have none to leave out, and
+/// Microsoft's compiler has no such flag.)
+fn c_without_paths(flags: &str) -> String {
+    let mut all = env::var(flags).unwrap_or_default();
+    if let Some(home) = home().filter(|_| cfg!(target_os = "linux")) {
+        all.push_str(&format!(" -ffile-prefix-map={}=home", home.display()));
+    }
+    all.trim().to_string()
 }
 
 fn build(debug: bool, same_version: bool) -> Res {
@@ -230,6 +242,7 @@ fn build(debug: bool, same_version: bool) -> Res {
     cargo.env_remove("RUSTC").env_remove("CARGO");
     if !debug {
         cargo.arg("--release").env("CARGO_ENCODED_RUSTFLAGS", without_paths()).env_remove("RUSTFLAGS");
+        cargo.env("CFLAGS", c_without_paths("CFLAGS")).env("CXXFLAGS", c_without_paths("CXXFLAGS"));
     }
     run(&mut cargo)?;
     let (goos, goarch) = host_target()?;

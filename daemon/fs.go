@@ -12,8 +12,8 @@ import (
 	"unicode/utf8"
 )
 
-// All paths on the wire are relative to the root and use forward slashes,
-// whatever OS the daemon runs on.
+// Paths on the wire are relative to the root and use forward slashes, whatever OS the
+// daemon runs on. A file outside the project goes by its whole path (see anywhere).
 
 const maxReadBytes = 10 << 20
 
@@ -45,6 +45,15 @@ func (s *Server) resolve(rel string) (string, error) {
 	return abs, nil
 }
 
+// anywhere is resolve, for the calls an open file needs: a whole path is a file outside
+// the project, opened with `open` in a terminal or from what an agent said.
+func (s *Server) anywhere(path string) (string, error) {
+	if abs := filepath.FromSlash(path); filepath.IsAbs(abs) {
+		return filepath.Clean(abs), nil
+	}
+	return s.resolve(path)
+}
+
 func within(root, p string) bool {
 	r, err := filepath.Rel(root, p)
 	return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
@@ -52,7 +61,10 @@ func within(root, p string) bool {
 
 func (s *Server) wirePath(abs string) string {
 	r, err := filepath.Rel(s.root, abs)
-	if err != nil || r == "." {
+	if err != nil || !within(s.root, abs) {
+		return filepath.ToSlash(abs)
+	}
+	if r == "." {
 		return ""
 	}
 	return filepath.ToSlash(r)
@@ -107,7 +119,7 @@ func (s *Server) fsRead(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	abs, err := s.resolve(p.Path)
+	abs, err := s.anywhere(p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +127,10 @@ func (s *Server) fsRead(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !st.Mode().IsRegular() && !st.IsDir() {
+		return nil, errors.New("that isn't a plain file") // reading a pipe would wait for its writer
+	}
+	s.watcher.follow(abs)
 	if st.Size() > maxReadBytes {
 		return map[string]any{"tooLarge": true, "size": st.Size()}, nil
 	}
@@ -156,7 +172,7 @@ func (s *Server) fsWrite(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	abs, err := s.resolve(p.Path)
+	abs, err := s.anywhere(p.Path)
 	if err != nil {
 		return nil, err
 	}

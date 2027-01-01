@@ -24,6 +24,7 @@ type Watcher struct {
 	home bool // the project is the home folder
 
 	mu      sync.Mutex
+	outside map[string]bool // files outside the project that are open
 	pending map[string]struct{}
 	timer   *time.Timer
 
@@ -55,7 +56,7 @@ func StartWatcher(s *Server, fileLimit uint64) *Watcher {
 	if fileLimit > 4096 {
 		budget = int(fileLimit) * 3 / 4
 	}
-	w := &Watcher{srv: s, w: fw, home: isHome(s.root), pending: map[string]struct{}{}, budget: budget}
+	w := &Watcher{srv: s, w: fw, home: isHome(s.root), pending: map[string]struct{}{}, outside: map[string]bool{}, budget: budget}
 	go func() {
 		w.addTree(s.root)
 		w.loop()
@@ -115,6 +116,12 @@ func (w *Watcher) loop() {
 			if !ok {
 				return
 			}
+			if !within(w.srv.root, ev.Name) {
+				if w.follows(ev.Name) {
+					w.queue(ev.Name)
+				}
+				continue
+			}
 			if w.ignored(ev.Name) {
 				continue
 			}
@@ -135,6 +142,48 @@ func (w *Watcher) loop() {
 			log.Printf("watch error: %v", err)
 		}
 	}
+}
+
+// the most files outside the project that are watched; past it they don't refresh live
+const maxOutside = 200
+
+// follow watches a file outside the project, once it's opened: its folder, as most
+// programs put a new file in an old one's place. What else is in there says nothing.
+func (w *Watcher) follow(abs string) {
+	if w == nil || within(w.srv.root, abs) {
+		return
+	}
+	w.mu.Lock()
+	known := w.outside[abs] || len(w.outside) >= maxOutside
+	if !known {
+		w.outside[abs] = true
+	}
+	w.mu.Unlock()
+	if known {
+		return
+	}
+	w.amu.Lock()
+	defer w.amu.Unlock()
+	dir := filepath.Dir(abs)
+	cost := 1
+	if perFileWatch {
+		ents, _ := os.ReadDir(dir) // unreadable: it can't be watched either
+		cost += len(ents)
+	}
+	if cost > w.budget {
+		return
+	}
+	if err := w.w.Add(dir); err != nil {
+		log.Printf("%s won't refresh by itself: %v", abs, err)
+		return
+	}
+	w.budget -= cost
+}
+
+func (w *Watcher) follows(p string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.outside[p]
 }
 
 func (w *Watcher) ignored(p string) bool {

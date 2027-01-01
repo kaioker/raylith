@@ -68,7 +68,7 @@ func (s *Server) fsStat(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	abs, err := s.resolve(p.Path)
+	abs, err := s.anywhere(p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -210,11 +210,11 @@ func (s *Server) fsRename(c *Conn, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	from, err := s.resolve(p.From)
+	from, err := s.anywhere(p.From)
 	if err != nil {
 		return nil, err
 	}
-	to, err := s.resolve(p.To)
+	to, err := s.anywhere(p.To)
 	if err != nil {
 		return nil, err
 	}

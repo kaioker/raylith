@@ -118,12 +118,16 @@ func NewServer(root, token string, ac AgentConfig) *Server {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/ws" {
+	if r.URL.Path != "/ws" && r.URL.Path != "/open" {
 		http.NotFound(w, r)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(s.token)) != 1 {
 		http.Error(w, "bad token", http.StatusUnauthorized)
+		return
+	}
+	if r.URL.Path == "/open" {
+		s.serveOpen(w, r)
 		return
 	}
 	ws, err := upgrader.Upgrade(w, r, nil)

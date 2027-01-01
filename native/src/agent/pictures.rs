@@ -87,11 +87,6 @@ pub(super) fn shows(tool: &str) -> bool {
     matches!(tool, "Image" | "Read")
 }
 
-/// Whether a file is a picture, by its name.
-pub(super) fn is_picture(path: &str) -> bool {
-    matches!(kind_for(path), Some(Kind::Picture(_)))
-}
-
 impl AgentPane {
     /// The picture under row `i`, once its tool is done.
     pub(super) fn picture(&self, i: usize, tool: &str, path: Option<&String>, done: bool, cx: &mut Context<Self>) -> Option<AnyElement> {

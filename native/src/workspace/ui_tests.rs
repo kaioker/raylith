@@ -1869,10 +1869,70 @@ fn a_picture_the_agent_drew_shows_in_the_conversation() {
     click(cx, "tool-picture", Modifiers::default());
     let front = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.active.map(|i| (w.tabs[i].path.clone(), w.tabs[i].preview.is_some())));
     assert_eq!(front(cx), Some((path.clone(), true)), "a click opens it in a tab");
-    // anything else out there stays shut, and says so
-    let notes = away.join("notes.txt").to_str().expect("a path").to_string();
-    ws.update_in(cx, |w, window, cx| w.open_at(notes.clone(), None, window, cx));
-    assert!(ws.read_with(cx, |w, _| w.message.contains("outside this project")));
+    std::fs::remove_dir_all(&away).expect("clean up");
+}
+
+/// What `open` in a terminal does (raylithd's open.go).
+fn ask_to_open(d: &crate::testkit::Daemon, path: &std::path::Path) {
+    use std::io::{Read as _, Write as _};
+    let (addr, _) = d.target.url.trim_start_matches("ws://").split_once('/').expect("an address");
+    let body = serde_json::json!({ "term": 0, "path": path }).to_string();
+    let mut s = std::net::TcpStream::connect(addr).expect("raylithd");
+    write!(s, "POST /open?token={} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", d.target.token, body.len()).expect("ask");
+    let mut said = String::new();
+    s.read_to_string(&mut said).expect("an answer");
+    assert!(said.starts_with("HTTP/1.1 204"), "{said}");
+}
+
+#[test]
+#[ignore]
+fn open_in_a_terminal_shows_it_here() {
+    let (d, ws, cx) = open("ui-open-typed");
+    let repo = d.repo().expect("local").to_path_buf();
+    let away = std::env::temp_dir().canonicalize().expect("real").join(format!("raylith-away-{}", std::process::id()));
+    std::fs::create_dir_all(&away).expect("dir");
+    std::fs::create_dir_all(repo.join("deep/er")).expect("dir");
+    std::fs::write(repo.join("deep/er/in.txt"), "in").expect("write");
+    let (notes, picture) = (away.join("notes.txt"), away.join("image1.png"));
+    std::fs::write(&notes, "one").expect("write");
+    image::RgbImage::from_pixel(40, 20, image::Rgb([0, 135, 130])).save(&picture).expect("png");
+    // it goes to the window that has a terminal
+    ws.update_in(cx, |w, window, cx| w.split_terminal(window, cx));
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, cx| w.terminal().read(cx).shell().is_some())), "no terminal");
+    let front = |cx: &mut VisualTestContext| ws.read_with(cx, |w, _| w.active.map(|i| w.tabs[i].path.clone()).unwrap_or_default());
+
+    let path = notes.to_str().expect("a path").to_string();
+    ask_to_open(&d, &notes);
+    assert!(settle(cx, |cx| front(cx) == path), "{}", front(cx));
+    let text = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.tabs.iter().find(|t| t.path == path).map(|t| t.editor.read(cx).value().to_string()).unwrap_or_default());
+    // edited and saved where it is, and another program's change shows
+    let i = ws.read_with(cx, |w, _| w.active.expect("a tab"));
+    ws.update_in(cx, |w, window, cx| {
+        w.tabs[i].editor.update(cx, |e, cx| e.set_value("two", window, cx));
+        w.save_tab(i, window, cx).detach();
+    });
+    assert!(settle(cx, |_| std::fs::read_to_string(&notes).is_ok_and(|s| s == "two")), "not saved");
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, _| !w.tabs[i].dirty)), "still unsaved");
+    std::fs::write(&notes, "three").expect("write");
+    assert!(settle(cx, |cx| text(cx) == "three"), "{}", text(cx));
+
+    ask_to_open(&d, &picture);
+    assert!(settle(cx, |cx| front(cx).ends_with("image1.png")), "{}", front(cx));
+    ask_to_open(&d, &repo.join("deep/er/in.txt"));
+    assert!(settle(cx, |cx| front(cx) == "deep/er/in.txt"), "{}", front(cx));
+
+    // a folder of the project, with Changes in front and then hidden
+    ws.update(cx, |w, cx| {
+        w.show_side(true, cx);
+        w.side_open = false;
+    });
+    ask_to_open(&d, &repo.join("deep"));
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.side_open && !w.show_changes)), "the explorer isn't there");
+    // one outside it, in a window of its own
+    let had = cx.update(|_, cx| cx.windows().len());
+    ask_to_open(&d, &away);
+    assert!(settle(cx, |cx| cx.update(|_, cx| cx.windows().len()) == had + 1), "no other window");
+    assert_eq!(front(cx), "deep/er/in.txt");
     std::fs::remove_dir_all(&away).expect("clean up");
 }
 

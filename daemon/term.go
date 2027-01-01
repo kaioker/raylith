@@ -25,6 +25,8 @@ import (
 type Terms struct {
 	root string
 
+	openState, openBin string // for `open` in them (open.go); "" = there's none
+
 	mu   sync.Mutex
 	next int
 	m    map[int]*Term
@@ -155,18 +157,23 @@ func (ts *Terms) start(c *Conn, raw json.RawMessage) (*Term, error) {
 	}
 	cmd := pt.Command(name, args...)
 	cmd.Dir = ts.root
+	ts.mu.Lock()
+	ts.next++
+	id := ts.next
+	ts.mu.Unlock()
 	cmd.Env = append(termEnviron(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	if p.SSH == "" {
+		cmd.Env = ts.withOpen(cmd.Env, id)
+	}
 	if err := cmd.Start(); err != nil {
 		pt.Close()
 		return nil, err
 	}
-	t := &Term{pty: pt, cmd: cmd, owner: c}
+	t := &Term{id: id, pty: pt, cmd: cmd, owner: c}
 	t.hist.resize(p.Cols, p.Rows)
 	t.life.Store(time.Now().UnixNano())
 	ts.mu.Lock()
-	ts.next++
-	t.id = ts.next
-	ts.m[t.id] = t
+	ts.m[id] = t
 	ts.mu.Unlock()
 	if c.gone.Load() { // the window went while the shell started
 		ts.detach(c)
