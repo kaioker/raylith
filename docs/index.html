@@ -16,7 +16,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg?v=f7569bed">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=16605431">
-  <link rel="stylesheet" href="assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="assets/site.css?v=f5253274">
 </head>
 <body>
 
@@ -24,7 +24,7 @@
   <div class="wrap bar-row">
     <a class="name" href="#top"><img src="assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
     <nav aria-label="Sections">
-      <a href="#leave">Leave it running</a>
+      <a href="#why">Why Raylith</a>
       <a href="#work">At work</a>
       <a href="#server">On your server</a>
       <a href="guide/">Guide</a>
@@ -45,7 +45,7 @@
             right there, with your files, git and a terminal beside it.</p>
           <div class="get">
             <div class="cmd"><code data-command>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
-            <p class="fine"><span data-where>For Mac and Linux, in a terminal.</span> Free and open source<span data-version></span>. <a href="#install">Windows and other ways</a> · <a href="guide/why.html">Why Raylith?</a></p>
+            <p class="fine"><span data-where>For Mac and Linux, in a terminal.</span> Free and open source<span data-version></span>. <a href="#install">Windows and other ways</a> · <a href="#why">Why Raylith?</a></p>
           </div>
         </div>
       </div>
@@ -63,6 +63,21 @@
         </div>
       </div>
       <p class="caption">Every server has its own color, all over its windows, so a message meant for one doesn't go to another. Try the tabs.</p>
+    </div>
+  </section>
+
+  <section id="why" class="band">
+    <div class="wrap">
+      <h2>If your code lives on a server, you know these.</h2>
+      <p class="sub">Most agent tools start from your laptop. Raylith starts from the server, and from what goes wrong there.</p>
+      <dl class="why">
+        <div><dt>Your laptop goes to sleep, and the job dies with it.</dt><dd><b>The work isn't on your laptop.</b> The agent and your terminals run on the server. Shut the lid, and they carry on.</dd></div>
+        <div><dt>A tool fills the server's disk with copies of itself.</dt><dd><b>One program, 7.5&nbsp;MB.</b> A new version replaces the old one. What gets big stays on the project's disk, and empties itself.</dd></div>
+        <div><dt>You thought that window was staging.</dt><dd><b>Every server has its color</b>, down to the Send button. Live can also have stricter rules than the rest.</dd></div>
+        <div><dt>Somebody asks what the agent did last Tuesday.</dt><dd><b>It's written down.</b> Every project has a plain text log of what was changed, deleted and committed through Raylith, and when.</dd></div>
+        <div><dt>Your plan runs out halfway through a job.</dt><dd><b>Hand it to the other agent.</b> Claude and Codex share one conversation, and the next one is told what happened so far.</dd></div>
+      </dl>
+      <p class="aside">No Raylith account, and no Raylith server in between: it's your computer, your <code>ssh</code> and your machines. <a href="guide/why.html">More about why</a></p>
     </div>
   </section>
 
@@ -102,7 +117,7 @@
           <ul>
             <li>Runs Claude Code and Codex. Switch halfway, and the next one is told what happened so far.</li>
             <li>Use the plan you already have. Raylith signs you in and shows how much of it is left.</li>
-            <li>Run several at once. The next one waiting for you is a shortcut away.</li>
+            <li>Run several at once. Whichever is waiting for you is a shortcut away.</li>
           </ul>
         </div>
         <img class="shot" src="assets/settings.webp?v=c85b797d" width="2400" height="1580" loading="lazy" alt="Raylith's settings: which agent to start with, its model, and what it may do without asking, with a small preview">
@@ -114,7 +129,7 @@
           <p>Raylith reads your <code>~/.ssh/config</code> and connects with the same <code>ssh</code>, keys and agent your terminal uses. Passphrases, PINs and security-key touches are asked for right in the window.</p>
           <ul>
             <li>Files you <code>Include</code> become groups.</li>
-            <li>Folders you've opened are one click away, each under its server.</li>
+            <li>Folders you've opened are listed under their server.</li>
             <li>Firewalls and switches can be <b>ssh only</b>: a terminal, with nothing installed.</li>
           </ul>
         </div>
@@ -174,7 +189,7 @@
       <h2>Hands on the keyboard.</h2>
       <dl class="keys">
         <div><dt data-other="Ctrl Shift T"><kbd>⌘</kbd><kbd>T</kbd></dt><dd>New conversation</dd></div>
-        <div><dt data-other="Ctrl Shift A"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd></dt><dd>Next agent waiting for you</dd></div>
+        <div><dt data-other="Ctrl Shift A"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd></dt><dd>An agent that's waiting for you</dd></div>
         <div><dt data-other="Ctrl Shift L"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd></dt><dd>All conversations</dd></div>
         <div><dt data-other="Ctrl L"><kbd>⌘</kbd><kbd>L</kbd></dt><dd>Bring what's selected to the agent</dd></div>
         <div><dt data-other="Alt 1–9"><kbd>⌘</kbd><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Go to a tab</dd></div>

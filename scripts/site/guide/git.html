@@ -32,7 +32,7 @@ about: See what an agent changed, commit exactly the files you want, read the hi
   <li><b>Add a remote…</b> takes the address of any git server, or a folder on this one. Raylith can make an empty repository in that folder for you.</li>
 </ul>
 <p><b>Look at the list before you publish.</b> It shows what the first commit would hold. Files that usually shouldn't leave the server are left out and added to <code>.gitignore</code>: <code>.env</code> files, keys, <code>node_modules</code> and files that are too big. The ticked ones are left out: untick one to include it after all.</p>
-<p class="tip"><b>Two things to check yourself.</b> If the project already has commits, there's no list: they go up as they are, so be sure there's no password in them. And the list stops at 60 files. If you see that many, put the rest in <code>.gitignore</code> yourself before you publish.</p>
+<p class="tip"><b>Two things to check yourself.</b> If the project already has commits, there's no list: they go up as they are, so be sure there's no password in them. And up to version 26.53.32, files past the first 60 weren't listed and went up too. If yours is that old, update it before you publish a new project.</p>
 <p>This goes through GitHub's or GitLab's own command-line tool on the server. If it's missing, Raylith offers to install it, or shows you how. Then it signs you in through your browser, once per server.</p>
 
 <h2 id="links">On the web</h2>

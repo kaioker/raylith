@@ -79,6 +79,13 @@ code { font-family: var(--mono); font-size: .88em; }
 .light { background: var(--card); }
 .aside { max-width: 46em; margin-top: 34px; color: var(--soft); }
 
+/* What goes wrong on a server, and what Raylith does about it */
+.why { margin-top: 48px; border-bottom: 1px solid #c3cbcf; }
+.why div { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 60px; align-items: baseline; padding: 26px 0; border-top: 1px solid #c3cbcf; }
+.why dt { font-size: 23px; line-height: 1.3; letter-spacing: -.012em; color: var(--soft); text-wrap: balance; }
+.why dd { padding-left: 20px; border-left: 3px solid var(--server); transition: border-color .35s; }
+.why dd b { font-weight: 700; }
+
 /* Closing the laptop: the dark stretch is while you're away */
 .night { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 48px; border-radius: 12px; overflow: hidden; background: #fff; }
 .night li { position: relative; padding: 46px 24px 30px; }
@@ -159,6 +166,9 @@ footer { background: var(--ink); color: #c3cbcf; font-size: 15.5px; }
   .night li:last-child::before { bottom: auto; height: 30px; }
   .night li::after { top: 27px; }
   .two, .ways { grid-template-columns: minmax(0, 1fr); }
+  .why { margin-top: 32px; }
+  .why div { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 24px 0; }
+  .why dt { font-size: 21px; }
   .ways { gap: 26px; }
 }
 @media (max-width: 620px) {

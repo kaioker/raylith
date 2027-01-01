@@ -1,5 +1,5 @@
 title: Why Raylith
-about: What makes Raylith different from other ways to run a coding agent on your own servers, what it costs you, and when something else suits you better.
+about: What makes Raylith different from other ways to run a coding agent on your own servers, and what it costs you.
 ---
 <p class="sub">There are plenty of ways to run a coding agent. Most start from the computer in front of you. Raylith starts from the server: it's for people whose code already lives on machines they reach over SSH, and who have to answer for those machines.</p>
 
@@ -20,13 +20,5 @@ about: What makes Raylith different from other ways to run a coding agent on you
 <h2 id="around-it">What you need around an agent, and not more</h2>
 <p>The files, an editor, diffs, git and terminals are there because you need them to check what an agent did. They're about the same folder on the same server, so a file you select, a line you mark or an error in the terminal can go straight into your message. It's a native app written in Rust, not a web page in a window.</p>
 
-<h2 id="others" data-also="alternatives compare vscode cursor">When something else suits you better</h2>
-<p>Raylith isn't the only one that can work over SSH, and it isn't right for everybody. As of January 2027:</p>
-<ul>
-  <li><b>You write most of the code yourself.</b> Use <a href="https://code.visualstudio.com/docs/remote/ssh">VS Code with Remote SSH</a>, or an editor like it. Raylith has no search across files, no language servers and no extensions.</li>
-  <li><b>You only use Claude.</b> Anthropic's own desktop app <a href="https://code.claude.com/docs/en/desktop-ssh">works over SSH</a> too, and a task there can also go on after you close your laptop.</li>
-  <li><b>You want many different agents on copies of one project.</b> <a href="https://github.com/generalaction/emdash">Emdash</a> runs dozens of kinds, each on its own git worktree, and over SSH as well.</li>
-  <li><b>You're happy in a terminal.</b> An agent in tmux over SSH costs nothing and works.</li>
-  <li><b>Your servers run Windows.</b> Raylith doesn't connect to those yet.</li>
-</ul>
+<h2 id="try">Try it</h2>
 <p>If you look after a handful of servers, hand agents real work on them, and want to see what's installed there and what was done, Raylith is made for you. It's free and open source under the MIT License, and <a href="start.html">takes a few minutes to try</a>.</p>
