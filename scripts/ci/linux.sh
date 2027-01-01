@@ -67,12 +67,6 @@ picture() {
 	[ "$colours" -gt 20 ]
 }
 
-# Ubuntu 22.04's software renderer (Mesa 23.2, for machines with no graphics card) never shows
-# the frames Raylith gives it; the same frames show with 24.04's. There, only the rest is checked.
-. /etc/os-release
-blank_here=no
-[ "$VERSION_ID" != 22.04 ] || blank_here=yes
-
 # look NAME CHECK: opens what reopen() says, and waits for CHECK to be true
 export RAYLITH_LOG=info
 look() {
@@ -93,10 +87,10 @@ look() {
 	kill $app
 	wait $app 2>/dev/null || true
 	if [ $drawn = no ]; then
+		echo "$1: Raylith's window is blank"
 		vulkaninfo --summary 2>&1 | grep -E 'deviceName|driverInfo' || true
-		[ $blank_here = yes ] || { echo "$1: Raylith's window is blank"; cat "$seen/$1.log"; exit 1; }
-		echo "$1: blank, as expected on $PRETTY_NAME without a graphics card; the rest is fine"
-		return
+		cat "$seen/$1.log"
+		exit 1
 	fi
 	echo "$1: fine"
 }

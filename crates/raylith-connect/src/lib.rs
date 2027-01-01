@@ -4,6 +4,7 @@
 //! host list from ~/.ssh/config, folder listing). Used by every Raylith client.
 
 pub mod askpass;
+pub mod graphics;
 pub mod install;
 pub mod login_path;
 pub mod ssh_config;
@@ -362,6 +363,7 @@ fn local_steps(session: &Session, daemon: &Path, root: &str) -> Result<Target, S
         root = format!("{home}{rest}");
     }
     let mut cmd = Command::new(daemon);
+    graphics::restore(&mut cmd); // the terminals and agents are its children
     // relative folders ("Desktop/") are relative to home, as the folder picker lists them
     // and as over ssh; an app opened from Finder or Explorer otherwise starts in /
     cmd.current_dir(ssh_config::home());

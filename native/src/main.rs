@@ -45,7 +45,7 @@ mod workspace;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
-use raylith_connect::{askpass, login_path};
+use raylith_connect::{askpass, graphics, login_path};
 use std::sync::{Arc, Mutex};
 
 pub const VERSION: &str = match option_env!("RAYLITH_VERSION") {
@@ -239,6 +239,7 @@ fn main() {
     askpass::helper();
     logging::start();
     login_path::adopt(); // ssh/git as in your terminal (security keys need Homebrew's ssh on macOS)
+    graphics::adopt();
     let prompts = askpass::prepare();
 
     gpui_kit::application().with_assets(icons::AppAssets).run(move |cx| {
