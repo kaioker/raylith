@@ -1820,8 +1820,7 @@ fn reconnect_brings_the_window_back_as_it_was() {
     std::fs::write(repo.join("README.md"), "newer\n").expect("write");
     click(cx, "reconnect", Modifiers::none());
     assert!(settle(cx, |cx| shown_in(&shell, cx) != ws), "it didn't connect");
-    let old = ws.downgrade();
-    drop((ws, pane));
+    let last = (ws, pane); // still about while the new one fills, which mustn't matter
     let ws = shown_in(&shell, cx);
     let done = |cx: &mut VisualTestContext| {
         let at = |cx: &mut VisualTestContext, path: &str| tab_of(&ws, cx, path);
@@ -1834,7 +1833,11 @@ fn reconnect_brings_the_window_back_as_it_was() {
     assert_eq!(ws.read_with(cx, |w, _| w.tabs.iter().filter(|t| t.is_file()).count()), 3, "a file is there twice");
     let typed = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.panes().iter().any(|p| p.read(cx).typed(cx) == "half a thought"));
     assert!(settle(cx, typed), "the message is gone");
+    let old = last.0.downgrade();
+    drop(last);
+    cx.run_until_parked();
     assert!(cx.debug_bounds("lost").is_none() && old.upgrade().is_none(), "the old one is still about");
+    assert!(cx.update(|_, cx| crate::drafts::waiting("", &d.target.root, cx)).is_empty(), "the message is kept twice");
 }
 
 #[test]

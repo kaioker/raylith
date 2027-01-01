@@ -38,6 +38,13 @@ impl Workspace {
         Back { layout: self.layout(cx), unsaved, shells, untitled: self.untitled_count, whole: self.whole }
     }
 
+    /// What's in the message boxes is the next window's to take, without waiting for this one to go.
+    fn hand_over_drafts(&self, cx: &mut Context<Self>) {
+        for p in self.panes() {
+            p.update(cx, |p, cx| p.hand_over_draft(cx));
+        }
+    }
+
     /// A folder on the computer this window is connected to, to connect to.
     pub(super) fn start_at(&self, root: String) -> Start {
         let mode = if self.server.is_empty() { Mode::Local } else { Mode::Ssh };
@@ -59,7 +66,11 @@ impl Workspace {
             let leave = ws.update(cx, |ws, cx| {
                 conn.back = Some(Box::new(ws.back(cx)));
                 ws.leaving = true;
-                ws.leave.take()
+                let leave = ws.leave.take();
+                if leave.is_some() {
+                    ws.hand_over_drafts(cx);
+                }
+                leave
             });
             // the window may have gone back to the hosts meanwhile: the connection closes
             if let Ok(Some(leave)) = leave {

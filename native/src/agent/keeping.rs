@@ -81,6 +81,12 @@ impl AgentPane {
         }
     }
 
+    /// Its message stays kept, for another box to take: this one doesn't write it again.
+    pub fn hand_over_draft(&mut self, cx: &mut App) {
+        self.leave_draft(cx);
+        self.going(Gone::Moved);
+    }
+
     pub fn going(&mut self, why: Gone) {
         self.gone = self.gone.or(Some(why)); // moved, its tab closes too
     }
