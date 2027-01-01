@@ -70,6 +70,8 @@ func TestOpenInATerminal(t *testing.T) {
 			}
 			// without one, zsh asks a new user how to set it up
 			os.WriteFile(filepath.Join(home, ".zshrc"), []byte("# ann's\n"), 0o600)
+			// and Ubuntu's may ask whether its folders for completion are safe
+			os.WriteFile(filepath.Join(home, ".zshenv"), []byte("skip_global_compinit=1\n"), 0o600)
 			cmd := exec.Command(bin, "-root", root, "-state", state, "-claude", "no-claude", "-codex", "no-codex")
 			cmd.Env = append(os.Environ(), "HOME="+home, "SHELL="+sh)
 			out, _ := cmd.StdoutPipe()
