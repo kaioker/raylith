@@ -39,6 +39,7 @@ use std::process::{Command, ExitCode};
 use std::{env, fs};
 
 const PRODUCT: &str = "Raylith Editor";
+#[cfg(target_os = "macos")]
 const IDENTIFIER: &str = "com.raylith.editor";
 
 /// Every raylithd build that ships. Hosts are picked by `uname -sm`

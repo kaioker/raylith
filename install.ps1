@@ -25,6 +25,11 @@ Ivh6bbVBTaR0mgtZUWpv9FUMa0MlpCnTaPVA3dgqj2GjdHeBAS7k+D5igA==
 -----END PUBLIC KEY-----
 '@
 
+    # By .NET: Get-FileHash goes missing from a PowerShell 5.1 that was started by a 7.
+    function Get-Sum($file) {
+        return , [Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($file))
+    }
+
     # Whether $signature (two numbers, as openssl writes them) is the release key's for $file.
     function Test-Signature($file, $signature) {
         $der = [IO.File]::ReadAllBytes($signature)
@@ -42,8 +47,7 @@ Ivh6bbVBTaR0mgtZUWpv9FUMa0MlpCnTaPVA3dgqj2GjdHeBAS7k+D5igA==
         # "ECS1" and 32: a P-256 key, whose point is the last 64 bytes
         $blob = [byte[]](0x45, 0x43, 0x53, 0x31, 32, 0, 0, 0) + [byte[]]$spki[-64..-1]
         $public = [Security.Cryptography.CngKey]::Import($blob, [Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
-        $sum = [Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($file))
-        return (New-Object Security.Cryptography.ECDsaCng $public).VerifyHash($sum, $raw)
+        return (New-Object Security.Cryptography.ECDsaCng $public).VerifyHash((Get-Sum $file), $raw)
     }
 
     # A file of the release, into $tmp. One that stalls for a minute is given up on.
@@ -71,7 +75,7 @@ Ivh6bbVBTaR0mgtZUWpv9FUMa0MlpCnTaPVA3dgqj2GjdHeBAS7k+D5igA==
 
         Write-Host "Downloading $file..."
         if (-not (Get-File $file '--progress-bar')) { throw "the download didn't finish." }
-        if ((Get-FileHash "$tmp\$file" -Algorithm SHA256).Hash -ne $sum) { throw 'the download is damaged (its checksum is wrong).' }
+        if ([BitConverter]::ToString((Get-Sum "$tmp\$file")).Replace('-', '') -ne $sum) { throw 'the download is damaged (its checksum is wrong).' }
 
         if ($env:RAYLITH_INSTALL_DOWNLOAD) {
             New-Item -ItemType Directory -Force $env:RAYLITH_INSTALL_DOWNLOAD | Out-Null
