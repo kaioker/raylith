@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Raylith Editor: coding agents on the machines your code lives on</title>
+  <meta name="description" content="Raylith is a free, open-source editor for agentic work on your own servers, over SSH. Hand an agent a job, see what it does, and close your laptop: it keeps working.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Raylith Editor">
+  <meta property="og:description" content="Coding agents on your own servers, over SSH. They keep working after you close your laptop. Free and open source.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="assets/site.css?v=3c1b130f">
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="#top"><img src="assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Sections">
+      <a href="#leave">Leave it running</a>
+      <a href="#work">At work</a>
+      <a href="#server">On your server</a>
+      <a href="#keys">Shortcuts</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="#install">Install</a>
+  </div>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-copy">
+        <h1>Put an agent to work where your code lives.</h1>
+        <div>
+          <p class="lede">Pick a server from your SSH config, pick a folder, and say what you need done. The agent works
+            right there, with your files, git and a terminal beside it.</p>
+          <div class="get">
+            <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
+            <p class="fine">Free and open source. For Macs with Apple silicon<span data-version></span>. <a href="#install">Other ways to get it</a></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="window">
+        <div class="tabs" role="tablist" aria-label="Three servers">
+          <button role="tab" id="tab-cedar" aria-controls="shot" aria-selected="true" data-to="cedar"><i></i>CEDAR <span>fixed it</span></button>
+          <button role="tab" id="tab-maple" aria-controls="shot" aria-selected="false" tabindex="-1" data-to="maple"><i></i>MAPLE <span>wants an answer</span></button>
+          <button role="tab" id="tab-birch" aria-controls="shot" aria-selected="false" tabindex="-1" data-to="birch"><i></i>BIRCH <span>still working</span></button>
+        </div>
+        <div class="shots" id="shot" role="tabpanel" aria-labelledby="tab-cedar">
+          <img data-for="cedar" src="assets/hero.webp?v=94daf78c" width="2400" height="1580" alt="Raylith on a server called CEDAR, in purple: the agent found a bug in a shop's cart, shows the lines it changed, ran the tests and says it's fixed">
+          <img data-for="maple" src="assets/asking.webp?v=518a9a6c" width="2400" height="1580" loading="lazy" alt="Raylith on a server called MAPLE, in orange: the agent asks before it runs a deploy, and waits for a yes or a no">
+          <img data-for="birch" src="assets/working.webp?v=5e4084ff" width="2400" height="1580" loading="lazy" alt="Raylith on a server called BIRCH, in blue: the agent has been rebuilding a search index for twelve minutes">
+        </div>
+      </div>
+      <p class="caption">Every server has its own color, all over its windows, so a message meant for one doesn't go to another. Try the tabs.</p>
+    </div>
+  </section>
+
+  <section id="leave" class="band light">
+    <div class="wrap">
+      <h2>Close the laptop. It keeps going.</h2>
+      <p class="sub">The agent runs on the server, not in the window. Lose the network, go home, open it on another computer: you're back where you were.</p>
+      <ol class="night">
+        <li><b>You ask</b><p>“Rebuild the search index and tell me when it's done.”</p></li>
+        <li class="off"><b>You close the lid</b><p>The connection ends. The work doesn't, and neither do your terminals.</p></li>
+        <li class="off"><b>It needs a yes</b><p>A question waits for as long as it takes you to come back to it.</p></li>
+        <li><b>You reconnect</b><p>Same tabs, same folders open, the whole conversation, and the message you hadn't sent yet.</p></li>
+      </ol>
+      <p class="aside">Would you rather it stopped? <b>When you leave</b>, in the settings, decides that for every server or just one.</p>
+    </div>
+  </section>
+
+  <section id="work" class="band">
+    <div class="wrap">
+      <div class="row">
+        <div class="say">
+          <h2>See what it changed before you commit it.</h2>
+          <p>Edits show in the conversation, line by line. Changes lists everything since your last commit, with a diff for each file and a tick to leave one out.</p>
+          <ul>
+            <li>Commit and push from the window, with your own git and hooks.</li>
+            <li>A project with no home yet can go to GitHub, GitLab or a git server of yours.</li>
+            <li>Went wrong? Rewind the code, the conversation or both to any of your messages.</li>
+          </ul>
+        </div>
+        <img class="shot" src="assets/changes.webp?v=e40fa285" width="2400" height="1580" loading="lazy" alt="The Changes panel with two changed files and the history, beside a side-by-side diff of Cart.php">
+      </div>
+
+      <div class="row flip">
+        <div class="say">
+          <h2>You decide how much it may do.</h2>
+          <p>Have it ask before every edit and command, only plan, edit by itself, or work on its own. Choose once for every server, and differently for the one that matters.</p>
+          <ul>
+            <li>Runs Claude Code and Codex. Switch halfway, and the next one is told what happened so far.</li>
+            <li>Use the plan you already have. Raylith signs you in and shows how much of it is left.</li>
+            <li>Run several at once. The next one waiting for you is a shortcut away.</li>
+          </ul>
+        </div>
+        <img class="shot" src="assets/settings.webp?v=c85b797d" width="2400" height="1580" loading="lazy" alt="Raylith's settings: which agent to start with, its model, and what it may do without asking, with a small preview">
+      </div>
+
+      <div class="row">
+        <div class="say">
+          <h2>It already knows your servers.</h2>
+          <p>Raylith reads your <code>~/.ssh/config</code> and connects with the same <code>ssh</code>, keys and agent your terminal uses. Passphrases, PINs and security-key touches are asked for right in the window.</p>
+          <ul>
+            <li>Files you <code>Include</code> become groups.</li>
+            <li>Folders you've opened are one click away, each under its server.</li>
+            <li>Firewalls and switches can be <b>ssh only</b>: a terminal, with nothing installed.</li>
+          </ul>
+        </div>
+        <img class="shot" src="assets/hosts.webp?v=cd5ab8af" width="2000" height="1200" loading="lazy" alt="The hosts screen: servers in groups called Live, Testing and Network, each with its folders, and a form to connect">
+      </div>
+    </div>
+  </section>
+
+  <section id="server" class="band light">
+    <div class="wrap">
+      <h2>Two folders on your server. That's all of it.</h2>
+      <p class="sub">One small program in your home folder, and a folder in the project that says what Raylith did there. Whatever gets big stays on the project's disk, so it won't fill up the system's.</p>
+      <div class="two">
+        <div class="tree">
+          <h3><code>~/.raylith</code></h3>
+          <p>About Raylith. Only your login can open it.</p>
+          <dl>
+            <dt>raylithd</dt><dd>the helper, one copy for all your projects, about 7.5&nbsp;MB</dd>
+            <dt>projects/</dt><dd>for each project, the helper's log and the conversations to reopen</dd>
+            <dt>README</dt><dd>says what the folder is</dd>
+          </dl>
+        </div>
+        <div class="tree">
+          <h3><code>/srv/shop/.raylith/ann</code></h3>
+          <p>About the project. Everyone who logs in gets their own.</p>
+          <dl>
+            <dt>activity.log</dt><dd>what was saved, deleted, committed or changed through Raylith, and when</dd>
+            <dt>trash/</dt><dd>what you deleted, until you want it back</dd>
+            <dt>attachments/</dt><dd>files you gave the agent</dd>
+          </dl>
+        </div>
+      </div>
+      <p class="aside">The helper checks its own folder every second and stops if anyone else could have read its password. Nothing in the project's folder is ever run. To remove Raylith, stop the helper and delete both.
+        <a href="https://github.com/kaioker/raylith#whats-on-the-server">Read exactly what goes where</a></p>
+    </div>
+  </section>
+
+  <section id="keys" class="band">
+    <div class="wrap">
+      <h2>Hands on the keyboard.</h2>
+      <dl class="keys">
+        <div><dt><kbd>⌘</kbd><kbd>T</kbd></dt><dd>New conversation</dd></div>
+        <div><dt><kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd></dt><dd>Next agent waiting for you</dd></div>
+        <div><dt><kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd></dt><dd>All conversations</dd></div>
+        <div><dt><kbd>⌘</kbd><kbd>L</kbd></dt><dd>Bring what's selected to the agent</dd></div>
+        <div><dt><kbd>⌘</kbd><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Go to a tab</dd></div>
+        <div><dt><kbd>⌘</kbd><kbd>B</kbd></dt><dd>Hide the files</dd></div>
+        <div><dt><kbd>⌃</kbd><kbd>⇧</kbd><kbd>G</kbd></dt><dd>Changes</dd></div>
+        <div><dt><kbd>⌃</kbd><kbd>`</kbd></dt><dd>Terminal</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="install" class="band dark">
+    <div class="wrap">
+      <img src="assets/icon.svg?v=f7569bed" width="88" height="88" alt="">
+      <h2>Get Raylith</h2>
+      <p class="sub">Paste this in Terminal, on a Mac with Apple silicon. It puts Raylith Editor in Applications.</p>
+      <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
+      <p class="fine">Raylith checks for a new version each time it starts, and only installs one that's signed with its own key. It collects nothing about you.</p>
+      <div class="ways">
+        <div><h3>Prefer a download?</h3><p>Get the <a data-dmg href="https://github.com/kaioker/raylith/releases/latest">disk image</a> and drag Raylith to Applications. Apple hasn't checked it, so the first time, go to System Settings, Privacy &amp; Security, and press <b>Open Anyway</b>.</p></div>
+        <div><h3>Linux, Windows, Intel Mac?</h3><p>There's no installer yet. <a href="https://github.com/kaioker/raylith#build-run-and-test">Build it from source</a> with Rust and Go.</p></div>
+        <div><h3>What your server needs</h3><p>Linux, macOS or FreeBSD, with git, gzip and curl or wget. Raylith brings the rest, and offers to install the agent you pick.</p></div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="status"><b data-name>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <nav aria-label="More">
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/releases">All releases</a>
+      <a href="https://github.com/kaioker/raylith/blob/main/LICENSE">MIT License</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+<script src="assets/site.js?v=eeb1d76c" defer></script>
+</body>
+</html>

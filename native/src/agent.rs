@@ -39,6 +39,8 @@ mod keeping;
 mod links;
 mod pictures;
 mod prompts;
+#[cfg(all(test, target_os = "macos"))]
+mod site;
 mod unsent;
 mod working;
 

@@ -1607,3 +1607,6 @@ mod ui_tests;
 
 #[cfg(all(test, target_os = "macos"))]
 mod shots;
+
+#[cfg(all(test, target_os = "macos"))]
+mod site;

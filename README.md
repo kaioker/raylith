@@ -4,6 +4,8 @@ An AI-first code editor for the machines your code lives on. Claude Code (or Cod
 
 Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd`, a single Go binary it installs next to your code. The agents run on the host, inside the daemon, so they keep working when you close the laptop.
 
+**[kaioker.github.io/raylith](https://kaioker.github.io/raylith/)** shows what it looks like.
+
 > Work in progress: see [Status](#status).
 
 - [Install](#install)
@@ -239,7 +241,7 @@ UI tests run headless: nothing opens on your screen.
 | `crates/raylith-connect/` | ssh and the daemon: `~/.ssh/config` and its includes, installing raylithd, starting or reattaching to it, port forwarding, ssh's prompts (askpass), your login shell's PATH |
 | `install.sh` | installs the newest release on a Mac, or updates to it |
 | `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles, releases |
-| `docs/` | `design.md`, the rules the interface follows (read it before changing how anything looks); `vscode-extensions.md`, older notes on VS Code extensions Raylith could learn from |
+| `docs/` | the website (`index.html`, `assets/`; how to change it is in `scripts/site/README.md`); `design.md`, the rules the interface follows (read it before changing how anything looks); `vscode-extensions.md`, older notes on VS Code extensions Raylith could learn from |
 
 ## Keys
 

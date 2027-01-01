@@ -202,6 +202,13 @@ fn terminal_only(session: &Session) -> Result<raylith_connect::Target, String> {
 }
 
 impl ConnectView {
+    /// The ssh config's hosts, for the website's pictures.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn site_groups(&mut self, groups: Vec<raylith_connect::ssh_config::SshGroup>, cx: &mut Context<Self>) {
+        self.groups = groups;
+        cx.notify();
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>, on_connected: OnConnected, start: Option<Start>) -> Self {
         let store = Store::load();
         let mode = store.last_mode.clone().unwrap_or(Mode::Ssh);
@@ -1199,7 +1206,7 @@ impl ConnectView {
             .p_5()
             .gap_1()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Connect"))
-            .child(div().text_sm().text_color(hex(theme::CHROME)).mb_4().child("Claude Code, a file tree and an editor, on any machine you can SSH to."))
+            .child(div().text_sm().text_color(hex(theme::CHROME)).mb_4().child("Coding agents, a file tree and an editor, on any machine you can SSH to."))
             .child(field_label("Host"))
             .child(theme::field(Input::new(&self.host)))
             .child(hint("Empty with This computer picked: runs here"))
