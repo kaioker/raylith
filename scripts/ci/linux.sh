@@ -67,23 +67,28 @@ picture() {
 	[ "$colours" -gt 20 ]
 }
 
-# Nothing was drawn: does it work with a compositor, or with OpenGL in place of Vulkan?
+# Nothing was drawn: does anything else draw here, and which setting of the graphics driver helps?
 blank() {
-	vulkaninfo --summary 2>&1 | tail -25 || true
-	xdpyinfo | grep -iE 'composite|present|dri3|randr|shm|depth' || true
+	vulkaninfo --summary 2>&1 | grep -E 'deviceName|driverInfo|apiVersion' || true
 	grep -vE 'DEBUG|TRACE' "$seen/$1.log" | head -60
-	try gl env VK_ICD_FILENAMES=/nowhere VK_DRIVER_FILES=/nowhere
-	picom --backend xrender >"$seen/picom.log" 2>&1 &
-	sleep 2
-	try compositor env
+	try cube vkcube
+	try plain env RAYLITH_LOG=debug ~/.local/bin/raylith
+	try suboptimal env vk_x11_ignore_suboptimal=true ~/.local/bin/raylith
+	try immediate env MESA_VK_WSI_PRESENT_MODE=immediate ~/.local/bin/raylith
+	try noshm env MESA_VK_WSI_DEBUG=noshm LIBGL_DRI3_DISABLE=1 ~/.local/bin/raylith
+	pkill openbox
+	try nowm env RAYLITH_LOG=debug ~/.local/bin/raylith
 }
 try() {
 	name=blank-$1; shift
-	"$@" ~/.local/bin/raylith > "$seen/$name.log" 2>&1 &
+	"$@" > "$seen/$name.log" 2>&1 &
 	tried=$!
-	sleep 12
+	sleep 7
 	picture "$name" || true
-	grep -vE 'DEBUG|TRACE' "$seen/$name.log" | head -40
+	id=$(xdotool search --name 'Raylith|cube' | tail -1) || true
+	xwininfo -id "$id" 2>/dev/null | grep -E 'Width|Height|Depth|Map State' | tr -s ' \n' ' ' || true
+	import -window "$id" "$seen/$name-window.png" && convert "$seen/$name-window.png" -format 'its own picture: %k colours\n' info: || true
+	grep -iE 'suboptimal|timeout|error|lost' "$seen/$name.log" | sort | uniq -c | sort -rn | cut -c1-200 | head -12 || true
 	kill $tried || true
 	wait $tried 2>/dev/null || true
 }
