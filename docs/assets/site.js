@@ -1,5 +1,5 @@
 // Raylith's website: the three servers at the top, the install command for the computer
-// it's read on, the Copy buttons, and the newest version.
+// it's read on and its shortcuts, the Copy buttons, and the newest version.
 (() => {
   const tabs = [...document.querySelectorAll("[data-to]")];
   const pick = (tab) => {
@@ -29,6 +29,16 @@
     }
     document.querySelector("[data-where]").textContent = "For Windows, in PowerShell.";
     document.querySelector("[data-shell]").textContent = "PowerShell";
+  }
+
+  if (!/Mac|iPhone|iPad/.test(navigator.userAgent)) {
+    for (const keys of document.querySelectorAll("[data-other]")) {
+      keys.replaceChildren(...keys.dataset.other.split(" ").map((k) => {
+        const key = document.createElement("kbd");
+        key.textContent = k;
+        return key;
+      }));
+    }
   }
 
   for (const b of document.querySelectorAll("[data-copy]")) {

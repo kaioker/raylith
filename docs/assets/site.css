@@ -101,6 +101,10 @@ code { font-family: var(--mono); font-size: .88em; }
 .say ul { list-style: none; margin-top: 20px; display: grid; gap: 12px; }
 .say li { padding-left: 16px; border-left: 3px solid var(--server); transition: border-color .35s; font-size: 17px; line-height: 1.45; }
 .shot { border-radius: 10px; box-shadow: 0 28px 56px -26px rgba(39, 39, 39, .6), 0 0 0 1px rgba(39, 39, 39, .08); }
+.term { padding: 26px 28px 34px; border-radius: 10px; background: #161616; color: #e4e8eb; font-family: var(--mono); font-size: 15.5px; line-height: 1.5; box-shadow: 0 28px 56px -26px rgba(39, 39, 39, .6); }
+.term p + p { margin-top: 12px; }
+.term b { color: var(--mint); font-weight: 600; }
+.term i { display: inline-block; width: 9px; height: 1.15em; vertical-align: text-bottom; background: #e4e8eb; }
 
 /* The two folders */
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 44px; }

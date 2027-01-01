@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Raylith Editor: coding agents on the machines your code lives on</title>
-  <meta name="description" content="Raylith is a free, open-source editor for agentic work on your own servers, over SSH. Hand an agent a job, see what it does, and close your laptop: it keeps working.">
+  <meta name="description" content="Raylith is a free, open-source editor for agentic work on your own servers, over SSH. Hand an agent a job, see what it does, and close your laptop: it keeps working. For Mac, Windows and Linux.">
   <meta name="theme-color" content="#272727">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Raylith Editor">
-  <meta property="og:description" content="Coding agents on your own servers, over SSH. They keep working after you close your laptop. Free and open source.">
+  <meta property="og:description" content="Coding agents on your own servers, over SSH. They keep working after you close your laptop. Free and open source, for Mac, Windows and Linux.">
   <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -16,7 +16,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg?v=f7569bed">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=16605431">
-  <link rel="stylesheet" href="assets/site.css?v=4305cd27">
+  <link rel="stylesheet" href="assets/site.css?v=f9f37f33">
 </head>
 <body>
 
@@ -120,6 +120,23 @@
         </div>
         <img class="shot" src="assets/hosts.webp?v=cd5ab8af" width="2000" height="1200" loading="lazy" alt="The hosts screen: servers in groups called Live, Testing and Network, each with its folders, and a form to connect">
       </div>
+
+      <div class="row flip">
+        <div class="say">
+          <h2>Hand it a file from the terminal.</h2>
+          <p>Logs, exports and pictures often land outside your project. Two commands bring them to the window, from wherever they are on the server.</p>
+          <ul>
+            <li><code>open</code> shows a file in a tab, or a folder in the explorer.</li>
+            <li><code>attach</code> gives it to the agent, with your next message.</li>
+            <li>Nothing to set up: Raylith's terminals on your servers already have them.</li>
+          </ul>
+        </div>
+        <div class="term" role="img" aria-label="A terminal on a server called cedar: open shows a picture from the tmp folder, and attach gives the agent an error log">
+          <p><b>ann@cedar</b>:/srv/shop$ open /tmp/report/sales.png</p>
+          <p><b>ann@cedar</b>:/srv/shop$ attach /var/log/shop/error.log</p>
+          <p><b>ann@cedar</b>:/srv/shop$ <i></i></p>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -156,14 +173,14 @@
     <div class="wrap">
       <h2>Hands on the keyboard.</h2>
       <dl class="keys">
-        <div><dt><kbd>⌘</kbd><kbd>T</kbd></dt><dd>New conversation</dd></div>
-        <div><dt><kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd></dt><dd>Next agent waiting for you</dd></div>
-        <div><dt><kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd></dt><dd>All conversations</dd></div>
-        <div><dt><kbd>⌘</kbd><kbd>L</kbd></dt><dd>Bring what's selected to the agent</dd></div>
-        <div><dt><kbd>⌘</kbd><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Go to a tab</dd></div>
-        <div><dt><kbd>⌘</kbd><kbd>B</kbd></dt><dd>Hide the files</dd></div>
-        <div><dt><kbd>⌃</kbd><kbd>⇧</kbd><kbd>G</kbd></dt><dd>Changes</dd></div>
-        <div><dt><kbd>⌃</kbd><kbd>`</kbd></dt><dd>Terminal</dd></div>
+        <div><dt data-other="Ctrl Shift T"><kbd>⌘</kbd><kbd>T</kbd></dt><dd>New conversation</dd></div>
+        <div><dt data-other="Ctrl Shift A"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd></dt><dd>Next agent waiting for you</dd></div>
+        <div><dt data-other="Ctrl Shift L"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd></dt><dd>All conversations</dd></div>
+        <div><dt data-other="Ctrl L"><kbd>⌘</kbd><kbd>L</kbd></dt><dd>Bring what's selected to the agent</dd></div>
+        <div><dt data-other="Alt 1–9"><kbd>⌘</kbd><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Go to a tab</dd></div>
+        <div><dt data-other="Ctrl Shift B"><kbd>⌘</kbd><kbd>B</kbd></dt><dd>Hide the files</dd></div>
+        <div><dt data-other="Ctrl Shift G"><kbd>⌃</kbd><kbd>⇧</kbd><kbd>G</kbd></dt><dd>Changes</dd></div>
+        <div><dt data-other="Ctrl `"><kbd>⌃</kbd><kbd>`</kbd></dt><dd>Terminal</dd></div>
       </dl>
     </div>
   </section>
@@ -199,6 +216,6 @@
   </div>
 </footer>
 
-<script src="assets/site.js?v=59447df1" defer></script>
+<script src="assets/site.js?v=54401465" defer></script>
 </body>
 </html>
