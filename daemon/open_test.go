@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -13,21 +14,24 @@ import (
 	"time"
 )
 
-// next waits for the event `open` sends a window.
+// opened waits for the event `open` sends a window.
 func (w *termWindow) opened() (path string, dir bool) {
 	w.t.Helper()
+	said := ""
 	for {
 		var m struct {
 			Event string
 			Data  struct {
-				Path string
-				Dir  bool
+				Path, Data string
+				Dir        bool
 			}
 		}
 		w.ws.SetReadDeadline(time.Now().Add(10 * time.Second))
 		if err := w.ws.ReadJSON(&m); err != nil {
-			w.t.Fatalf("nothing was opened: %v", err)
+			w.t.Fatalf("nothing was opened: %v; the terminal shows %q", err, said)
 		}
+		b, _ := base64.StdEncoding.DecodeString(m.Data.Data)
+		said += string(b)
 		if m.Event == "open" {
 			return m.Data.Path, m.Data.Dir
 		}
@@ -64,6 +68,8 @@ func TestOpenInATerminal(t *testing.T) {
 			if shell == "bash" {
 				os.WriteFile(filepath.Join(home, ".bash_profile"), []byte("PATH=/usr/bin:/bin\n"), 0o600)
 			}
+			// without one, zsh asks a new user how to set it up
+			os.WriteFile(filepath.Join(home, ".zshrc"), []byte("# ann's\n"), 0o600)
 			cmd := exec.Command(bin, "-root", root, "-state", state, "-claude", "no-claude", "-codex", "no-codex")
 			cmd.Env = append(os.Environ(), "HOME="+home, "SHELL="+sh)
 			out, _ := cmd.StdoutPipe()
