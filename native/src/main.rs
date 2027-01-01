@@ -17,6 +17,7 @@ mod files;
 mod git;
 mod icons;
 mod inspect;
+mod logging;
 mod menus;
 mod motion;
 mod places;
@@ -39,6 +40,7 @@ mod theme;
 mod updates;
 mod upload;
 mod wheel;
+mod window_buttons;
 mod workspace;
 
 use gpui_kit::component::TitleBar;
@@ -235,6 +237,7 @@ pub const fn key(mac: &'static str, other: &'static str) -> &'static str {
 fn main() {
     // ssh runs this same binary to ask for a PIN, passphrase or key touch.
     askpass::helper();
+    logging::start();
     login_path::adopt(); // ssh/git as in your terminal (security keys need Homebrew's ssh on macOS)
     let prompts = askpass::prepare();
 

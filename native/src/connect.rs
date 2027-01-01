@@ -1253,6 +1253,7 @@ fn connect_top_bar(menus: Option<Entity<crate::menus::Strip>>) -> impl IntoEleme
             .child(div().flex_1())
             .child(crate::workspace::bar_button("new-window", crate::icons::extra(gpui_kit::assets::IconName::AppWindow), keys).on_click(|_, _, cx| crate::open_raylith_window(cx))),
     )
+    .child(crate::window_buttons::WindowButtons)
 }
 
 #[cfg(test)]

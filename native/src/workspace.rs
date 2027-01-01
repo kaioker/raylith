@@ -1166,6 +1166,7 @@ impl Workspace {
                 )
                 .child(bar_button("settings", crate::icons::extra(gpui_kit::assets::IconName::Settings), if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" }).on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx)))),
         )
+        .child(crate::window_buttons::WindowButtons)
     }
 
     /// What the front tab shows. Another tab's fades in.

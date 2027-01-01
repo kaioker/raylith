@@ -21,7 +21,9 @@ foreach ($f in 'raylith.exe', 'raylithd.exe', 'install.ps1', 'LICENSE', 'THIRD_P
     if (-not (Test-Path (Join-Path $app $f))) { throw "the setup left out $f" }
 }
 if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Raylith Editor.lnk")) { throw 'no place in the Start menu' }
-(Get-Item $exe).VersionInfo | Format-List FileDescription, ProductName
+$about = (Get-Item $exe).VersionInfo
+$about | Format-List FileDescription, ProductName, FileVersionRaw
+if ($about.FileDescription -ne 'Raylith Editor' -or "$($about.FileVersionRaw)" -ne "$version.0") { throw "raylith.exe doesn't say what it is" }
 
 Write-Host '== a project'
 $project = Join-Path $env:USERPROFILE 'here'
@@ -64,7 +66,7 @@ $raylith = Start-Process $exe -PassThru
 Wait-Raylith 'hosts' { (Get-Process -Id $raylith.Id -ErrorAction SilentlyContinue).MainWindowTitle }
 Close-Raylith $raylith
 
-function Set-Reopen { [IO.File]::WriteAllText("$settings\reopen.json", (ConvertTo-Json -Compress @(@{ mode = 'local'; host = ''; root = $project }) -AsArray)) }
+function Set-Reopen { [IO.File]::WriteAllText("$settings\reopen.json", (ConvertTo-Json -Compress -InputObject @(@{ mode = 'local'; host = ''; root = $project }))) }
 New-Item -ItemType Directory -Force $settings | Out-Null
 Set-Reopen
 $raylith = Start-Process $exe -PassThru

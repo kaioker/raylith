@@ -58,6 +58,7 @@ impl SshView {
                 )
                 .child(bar_button("new-window", crate::icons::extra(gpui_kit::assets::IconName::AppWindow), new_window).on_click(|_, _, cx| crate::open_raylith_window(cx))),
         )
+        .child(crate::window_buttons::WindowButtons)
     }
 }
 

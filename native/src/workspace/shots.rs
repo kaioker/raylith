@@ -70,6 +70,7 @@ fn shots_workspace() {
     cx.update(|cx| {
         ws.update(cx, |w, cx| {
             w.menus = Some(crate::menus::Strip::always(cx));
+            cx.set_global(crate::window_buttons::Always);
             cx.notify();
         })
     });
@@ -79,6 +80,7 @@ fn shots_workspace() {
     });
     shots::save(&mut cx, w.into(), "menus");
     cx.update(|cx| ws.update(cx, |w, _| w.menus = None));
+    cx.update(|cx| cx.remove_global::<crate::window_buttons::Always>());
     // files picked with Attach, beside one selected in the explorer
     let files = vec![repo.join("a.txt"), repo.join("logo.png")];
     cx.update(|cx| {

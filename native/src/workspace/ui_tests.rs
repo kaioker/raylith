@@ -1056,6 +1056,27 @@ fn quitting_asks_once_for_every_windows_files() {
     assert_eq!(state(cx), Quitting::Going);
 }
 
+/// Linux and Windows have their window buttons in the top bar.
+#[test]
+#[ignore]
+fn the_close_button_asks_about_unsaved_files() {
+    let (_d, ws, cx) = open("ui-close-button");
+    cx.update(|window, cx| {
+        cx.set_global(crate::window_buttons::Always);
+        window.refresh();
+    });
+    let i = open_file(&ws, cx, "a.txt");
+    let editor = ws.read_with(cx, |w, _| w.tabs[i].editor.clone());
+    editor.update_in(cx, |e, window, cx| e.replace_all("changed\n", window, cx));
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.tabs[i].dirty)));
+    click(cx, "window-close", Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.cx.has_pending_prompt(), "it didn't ask");
+    cx.cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(cx.cx.windows().len(), 1, "Cancel still closed it");
+}
+
 #[test]
 #[ignore]
 fn quitting_with_nothing_unsaved_just_quits() {

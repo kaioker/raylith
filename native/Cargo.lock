@@ -6097,6 +6097,7 @@ dependencies = [
  "gpui-kit",
  "gpui_platform_apple",
  "image",
+ "log",
  "raylith-connect",
  "serde",
  "serde_json",

@@ -21,6 +21,7 @@ base64 = "0.22"
 # already in the build (GPUI decodes pictures with it): read a picture's size from its header
 image = { version = "0.25", default-features = false }
 smol = "2"
+log = "0.4"
 futures = "0.3"
 async-tungstenite = "0.31"
 dirs = "6"

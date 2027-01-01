@@ -288,9 +288,9 @@ pub fn terminal_code() -> Arc<HighlightTheme> {
 pub const TOP_BAR_END: Pixels = px((TOP_BAR_H - 24.) / 2.);
 
 /// The flat dark top bar: only as tall as its buttons need, with no gradient
-/// and no bottom rule.
+/// and no bottom rule. Its last child is `WindowButtons`.
 pub fn top_bar() -> gpui_kit::component::TitleBar {
-    let bar = gpui_kit::component::TitleBar::new().bg(hex(INK)).border_b_0().h(px(TOP_BAR_H));
+    let bar = gpui_kit::component::TitleBar::new().window_controls(false).bg(hex(INK)).border_b_0().h(px(TOP_BAR_H));
     // the window buttons moved in from gpui-kit's 9 px, so what follows them moves too
     if cfg!(target_os = "macos") { bar.pl(px(TOP_BAR_START)) } else { bar }
 }

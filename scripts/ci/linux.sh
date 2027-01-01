@@ -59,7 +59,37 @@ Xvfb :99 -screen 0 1400x900x24 >/dev/null 2>&1 &
 sleep 2
 openbox >/dev/null 2>&1 &
 
+# picture NAME: takes it, and says whether there's anything in the window but one colour
+picture() {
+	import -window root "$seen/$1.png" || return 1
+	colours=$(convert "$seen/$1.png" -gravity center -crop 80%x80%+0+0 +repage -format %k info:)
+	echo "$1: $colours colours"
+	[ "$colours" -gt 20 ]
+}
+
+# Nothing was drawn: does it work with a compositor, or with OpenGL in place of Vulkan?
+blank() {
+	vulkaninfo --summary 2>&1 | tail -25 || true
+	xdpyinfo | grep -iE 'composite|present|dri3|randr|shm|depth' || true
+	grep -vE 'DEBUG|TRACE' "$seen/$1.log" | head -60
+	try gl env VK_ICD_FILENAMES=/nowhere VK_DRIVER_FILES=/nowhere
+	picom --backend xrender >"$seen/picom.log" 2>&1 &
+	sleep 2
+	try compositor env
+}
+try() {
+	name=blank-$1; shift
+	"$@" ~/.local/bin/raylith > "$seen/$name.log" 2>&1 &
+	tried=$!
+	sleep 12
+	picture "$name" || true
+	grep -vE 'DEBUG|TRACE' "$seen/$name.log" | head -40
+	kill $tried || true
+	wait $tried 2>/dev/null || true
+}
+
 # look NAME CHECK: opens what reopen() says, and waits for CHECK to be true
+export RAYLITH_LOG=info
 look() {
 	~/.local/bin/raylith > "$seen/$1.log" 2>&1 &
 	app=$!
@@ -70,12 +100,14 @@ look() {
 		if eval "$2"; then good=yes; break; fi
 	done
 	sleep 6
-	import -window root "$seen/$1.png" || true
+	drawn=yes
+	picture "$1" || drawn=no
 	xdotool search --name 'Raylith|raylith|shop|here' getwindowname %@ || true
 	kill -0 $app 2>/dev/null || { echo "$1: Raylith stopped by itself"; cat "$seen/$1.log"; exit 1; }
 	[ $good = yes ] || { echo "$1: it didn't get that far"; cat "$seen/$1.log"; ps -ef | grep -i raylith; exit 1; }
 	kill $app
 	wait $app 2>/dev/null || true
+	[ $drawn = yes ] || { echo "$1: Raylith's window is blank"; blank "$1"; exit 1; }
 	echo "$1: fine"
 }
 rm -f ~/.config/Raylith/reopen.json
