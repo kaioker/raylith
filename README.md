@@ -1,8 +1,8 @@
 # Raylith Editor
 
-An AI-first code editor for the machines your code lives on. Claude Code (or Codex) leads; a file tree, an editor, git and a terminal sit beside it. You pick a host from your `~/.ssh/config`, pick a folder, and work there as if it were local.
+An editor for agentic work on the machines your code lives on. You pick a host from your `~/.ssh/config`, pick a folder, and say what you need done. The agent works right there, with a file tree, an editor, git and a terminal beside it. It runs Claude Code and Codex, and a conversation can move from one to the other.
 
-Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd`, a single Go binary it installs next to your code. The agents run on the host, inside the daemon, so they keep working when you close the laptop.
+Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd`, a single Go binary it installs on the host. The agents run there, under raylithd, so they keep working when you close the laptop.
 
 **[kaioker.github.io/raylith](https://kaioker.github.io/raylith/)** shows what it looks like.
 
@@ -111,7 +111,7 @@ On your own computer raylithd ends with the window, and trash and the like are i
 
 ### The window
 
-The conversation with Claude leads: it's the first tab, and files, diffs and more conversations open in tabs beside it. On the left, **Files** and **Changes**; below, the terminal (`` Ctrl+` ``); along the bottom, the status bar. Panel sizes are remembered for new windows, and Raylith opens where its window last was, at the size it had (or in full screen). It always fits the monitor: on a smaller one it's made smaller, and if the monitor it was on is gone, it opens in the middle of the main one.
+The conversation with the agent leads: it's the first tab, and files, diffs and more conversations open in tabs beside it. On the left, **Files** and **Changes**; below, the terminal (`` Ctrl+` ``); along the bottom, the status bar. Panel sizes are remembered for new windows, and Raylith opens where its window last was, at the size it had (or in full screen). It always fits the monitor: on a smaller one it's made smaller, and if the monitor it was on is gone, it opens in the middle of the main one.
 
 - **Tabs** stack like a deck: the one in front stands on top. Drag one to reorder; pull it off the bar for a window of its own (or right-click, **Move to New Window**), or drop it on another window's bar on the same project. Unsaved edits and half-written messages go along. Double-click a tab's title to rename it: a conversation (kept the way Claude Code keeps its names, so `claude --resume` shows it too), a file on disk, or a new document. Close with ×, and the next tab's × slides under the pointer so you can close several in a row; right-click for Close, Close Others and Close All.
 - **The + after the last tab** opens a new conversation, as does a double-click on the empty bar; right-click either for **New Agent**, **New Claude**, **New Codex** or **New Document** (whose first save asks for its path, folders made as needed).
