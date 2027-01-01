@@ -11,7 +11,8 @@
 [data-server="birch"] { --server: #1f63d1; }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+/* the page's own background is what shows past its ends: dark, as the top bar and the footer are */
+html { background: var(--ink); scroll-behavior: smooth; scroll-padding-top: 72px; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 18px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
 img { max-width: 100%; height: auto; display: block; }
 .wrap { max-width: 1200px; margin: 0 auto; padding-left: 28px; padding-right: 28px; }
