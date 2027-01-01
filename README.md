@@ -13,10 +13,10 @@ Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd
 
 ## Install
 
-On a Mac with Apple silicon, with the [GitHub CLI](https://cli.github.com) signed in (`brew install gh`, then `gh auth login`):
+On a Mac with Apple silicon, in Terminal:
 
 ```bash
-gh api repos/kaioker/raylith/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh
 ```
 
 It puts the newest [release](https://github.com/kaioker/raylith/releases/latest) in Applications. Run it again to update.

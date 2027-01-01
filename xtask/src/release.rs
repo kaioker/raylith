@@ -6,10 +6,10 @@ use std::path::Path;
 use std::process::Command;
 
 /// What a release starts with; what's new since the last one comes after.
-const HOW_TO: &str = "**On a Mac with Apple silicon**, install it or update it with the [GitHub CLI](https://cli.github.com), signed in:
+const HOW_TO: &str = "**On a Mac with Apple silicon**, install it or update it in Terminal:
 
 ```bash
-gh api repos/kaioker/raylith/contents/install.sh -H \"Accept: application/vnd.github.raw\" | sh
+curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh
 ```
 
 Or download the `.dmg` below, open it and drag Raylith Editor to Applications. It isn't notarized by Apple, so the first time macOS won't open it: go to System Settings > Privacy & Security and press **Open Anyway**.";

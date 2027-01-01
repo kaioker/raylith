@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs Raylith Editor on a Mac, or updates it, from the newest release on GitHub:
 #
-#   gh api repos/kaioker/raylith/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+#   curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh
 #
 # What's installed isn't touched until the download has passed its checks: the checksum
 # it was released with, macOS's own check of the app, and that it's Raylith. Then the new
@@ -30,15 +30,8 @@ fail() {
 	exit 1
 }
 
-# fetch NAME: a file of the newest release, into $tmp. While the repository is private
-# only the GitHub CLI, signed in, can.
-fetch() {
-	if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
-		gh release download --repo "$repo" --pattern "$1" --dir "$tmp"
-	else
-		curl -fL --progress-bar -o "$tmp/$1" "https://github.com/$repo/releases/latest/download/$1"
-	fi
-}
+# fetch NAME HOW: a file of the newest release, into $tmp; HOW is how curl shows it's coming
+fetch() { curl -fL "$2" -o "$tmp/$1" "https://github.com/$repo/releases/latest/download/$1"; }
 
 is_sound() { codesign --verify --deep --strict "$1" 2>/dev/null; }
 about() { /usr/libexec/PlistBuddy -c "Print :$1" "$2/Contents/Info.plist" 2>/dev/null; }
@@ -50,13 +43,13 @@ arch=$(uname -m)
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then arch=arm64; fi
 if [ "$arch" = x86_64 ]; then arch=amd64; fi
 
-fetch SHA256SUMS || fail "couldn't get the release. The repository is private: install the GitHub CLI (brew install gh), sign in with 'gh auth login', and run this again."
+fetch SHA256SUMS -sS || fail "couldn't get the newest release. Check your connection to github.com and run this again."
 image=$(awk -v end="-$arch.dmg" 'substr($2, length($2) - length(end) + 1) == end { print $2; exit }' "$tmp/SHA256SUMS")
 [ -n "$image" ] || fail "the newest release has no build for this kind of Mac ($arch)."
 case $image in */*) fail "the release's list of files is damaged." ;; esac
 
 echo "Downloading $image…"
-fetch "$image" || fail "the download didn't finish."
+fetch "$image" --progress-bar || fail "the download didn't finish."
 (cd "$tmp" && grep -F "  $image" SHA256SUMS | shasum -a 256 -c - >/dev/null 2>&1) || fail "the download is damaged (its checksum is wrong)."
 
 mkdir "$disk"
