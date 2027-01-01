@@ -1,0 +1,38 @@
+# For finding out why Raylith's window is blank on GitHub's Linux machines: opens a build
+# that's already made, several ways at once. To be removed once that's known.
+name: Look into the blank window
+
+on:
+  workflow_dispatch:
+    inputs:
+      run: { description: "The run that made the build", required: true }
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: What it needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb openbox xdotool x11-utils imagemagick \
+            vulkan-tools vulkan-validationlayers mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0 fonts-dejavu gdb
+      - name: The build
+        env: { GH_TOKEN: "${{ github.token }}", RUN: "${{ inputs.run }}" }
+        run: gh run download "$RUN" -n release-linux-amd64 -D build && mkdir app && tar -xzf build/*.tar.gz -C app && find app -type f | head
+      - name: Look
+        run: bash scripts/ci/blank.sh seen
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: blank-${{ matrix.on }}
+          path: seen

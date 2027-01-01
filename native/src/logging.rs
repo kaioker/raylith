@@ -3,8 +3,8 @@
 
 struct Stderr(log::LevelFilter);
 
-/// Chatter between programs, and none of it about what you see.
-const LEFT_OUT: [&str; 2] = ["zbus", "tracing"];
+/// Chatter between programs and the shader compiler's thinking: none of it about what you see.
+const LEFT_OUT: [&str; 3] = ["zbus", "tracing", "naga"];
 
 impl log::Log for Stderr {
     fn enabled(&self, of: &log::Metadata) -> bool {

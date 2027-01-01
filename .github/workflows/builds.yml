@@ -4,8 +4,8 @@
 # made, signs it with the Mac build and publishes them together. Nothing here publishes
 # anything or knows the release key. "Run workflow" on the Actions tab builds any commit.
 #
-# Each build keeps two things on the run's page: release-* (what ships) and seen-* (pictures
-# of the app running, and its logs).
+# Each build keeps two things on the run's page: release-* (what ships, if the whole run
+# passes) and seen-* (pictures of the app running, and its logs).
 name: Linux and Windows builds
 
 on:
@@ -63,6 +63,11 @@ jobs:
       - name: Build
         id: build
         run: cargo run --quiet --manifest-path xtask/Cargo.toml -- build --same-version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/raylith-*.tar.gz
+          if-no-files-found: error
       - name: Install it and open it
         timeout-minutes: 8
         run: scripts/ci/linux.sh seen
@@ -78,11 +83,6 @@ jobs:
         with:
           name: seen-linux-${{ matrix.arch }}
           path: seen
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: release-linux-${{ matrix.arch }}
-          path: dist/raylith-*.tar.gz
-          if-no-files-found: error
 
   windows:
     name: Windows (x64)
@@ -113,6 +113,11 @@ jobs:
       - name: Build
         id: build
         run: cargo run --quiet --manifest-path xtask/Cargo.toml -- build --same-version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-windows
+          path: dist/Raylith-Editor-*-setup.exe
+          if-no-files-found: error
       - name: Install it and open it
         timeout-minutes: 8
         run: scripts/ci/windows.ps1 seen
@@ -128,8 +133,3 @@ jobs:
         with:
           name: seen-windows
           path: seen
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: release-windows
-          path: dist/Raylith-Editor-*-setup.exe
-          if-no-files-found: error
