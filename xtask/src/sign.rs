@@ -1,5 +1,6 @@
-//! Raylith's release key. Each release's SHA256SUMS is signed with it, and install.sh, which
-//! the app updates itself with too, installs nothing that isn't (the public half is in there).
+//! Raylith's release key. Each release's SHA256SUMS is signed with it, and the installers
+//! (install.sh, and install.ps1 on Windows), which the app updates itself with too, install
+//! nothing that isn't. The public half is in both.
 //!
 //! The private half is in the login Keychain of each Mac releases are made on, and is only
 //! ever handed to Apple's `security` and `openssl` on their standard input. Keep a backup
@@ -14,8 +15,9 @@ use std::process::{Command, Stdio};
 
 const SERVICE: &str = "com.raylith.editor.release-key";
 const ACCOUNT: &str = "raylith";
-/// macOS's own, the one install.sh checks with.
-const OPENSSL: &str = "/usr/bin/openssl";
+/// macOS's own, the one install.sh checks with there.
+const OPENSSL: &str = if cfg!(target_os = "macos") { "/usr/bin/openssl" } else { "openssl" };
+const INSTALLERS: [&str; 2] = ["install.sh", "install.ps1"];
 const BEGIN: &str = "-----BEGIN PUBLIC KEY-----";
 const END: &str = "-----END PUBLIC KEY-----";
 
@@ -28,18 +30,21 @@ pub fn key(args: &[String]) -> Res {
     }
 }
 
-/// Makes the key, once ever, and puts its public half in install.sh.
+/// Makes the key, once ever, and puts its public half in the installers.
 fn create() -> Res {
     if stored().is_ok() {
         return Err("there's a release key in this Mac's Keychain already".into());
     }
-    let script = install_sh()?;
-    if in_script(&script).is_some() {
-        return Err("install.sh has a release key already: import that one, or nobody's Raylith can update".into());
+    for name in INSTALLERS {
+        if in_script(&installer(name)?).is_some() {
+            return Err(format!("{name} has a release key already: import that one, or nobody's Raylith can update"));
+        }
     }
     let private = pipe(OPENSSL, &["ecparam", "-genkey", "-name", "prime256v1", "-noout"], b"")?;
     store(&private)?;
-    fs::write(root().join("install.sh"), with_key(&script, &public(&private)?)?).map_err(|e| e.to_string())?;
+    for name in INSTALLERS {
+        fs::write(root().join(name), with_key(&installer(name)?, &public(&private)?)?).map_err(|e| format!("{name}: {e}"))?;
+    }
     println!("Made the release key, in this Mac's Keychain. Back it up: cargo xtask release-key export FILE");
     Ok(())
 }
@@ -63,7 +68,7 @@ fn import(file: &Path) -> Res {
     Ok(())
 }
 
-/// Signs `file` into `file`.sig, as install.sh will check it.
+/// Signs `file` into `file`.sig, as the installers will check it.
 pub fn sign(file: &Path) -> Res {
     let private = stored()?;
     is_ours(&private)?;
@@ -82,9 +87,15 @@ pub fn ready() -> Res {
     is_ours(&stored()?)
 }
 
-/// The key has to be the one install.sh checks against.
+/// The key has to be the one both installers check against.
 fn is_ours(private: &[u8]) -> Res {
-    if in_script(&install_sh()?).as_deref() == Some(public(private)?.trim()) { Ok(()) } else { Err("that isn't the release key install.sh has".into()) }
+    let public = public(private)?;
+    for name in INSTALLERS {
+        if in_script(&installer(name)?).as_deref() != Some(public.trim()) {
+            return Err(format!("that isn't the release key {name} has"));
+        }
+    }
+    Ok(())
 }
 
 fn public(private: &[u8]) -> Res<String> {
@@ -103,22 +114,22 @@ fn store(private: &[u8]) -> Res {
     if stored()? == private { Ok(()) } else { Err("the Keychain didn't keep the key".into()) }
 }
 
-fn install_sh() -> Res<String> {
-    fs::read_to_string(root().join("install.sh")).map_err(|e| format!("install.sh: {e}"))
+fn installer(name: &str) -> Res<String> {
+    fs::read_to_string(root().join(name)).map_err(|e| format!("{name}: {e}"))
 }
 
-/// The public key in install.sh, if it has one yet.
+/// The public key in an installer, if it has one yet.
 fn in_script(script: &str) -> Option<String> {
     let from = script.find(BEGIN)?;
     let to = script[from..].find(END)? + from + END.len();
     Some(script[from..to].to_string())
 }
 
-/// install.sh with `key` where it keeps the release key.
+/// An installer with `key` where it keeps the release key.
 fn with_key(script: &str, key: &str) -> Res<String> {
     let old = in_script(script).unwrap_or_else(|| "NO KEY YET".into());
     if script.matches(&old).count() != 1 {
-        return Err("install.sh has no place for the release key".into());
+        return Err("the installer has no place for the release key".into());
     }
     Ok(script.replace(&old, key.trim()))
 }
@@ -131,108 +142,27 @@ fn pipe(program: &str, args: &[&str], input: &[u8]) -> Res<Vec<u8>> {
     if out.status.success() { Ok(out.stdout) } else { Err(format!("{program} {} failed", args.first().unwrap_or(&""))) }
 }
 
-/// install.sh against a release made here, signed with a key made here.
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-
-    const RELEASES: &str = "https://github.com/$repo/releases";
-
-    struct Releases {
-        dir: PathBuf,
-        key: Vec<u8>,
-    }
-
-    impl Drop for Releases {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    fn sh(script: &str, dir: &Path) {
-        let ok = Command::new("/bin/sh").args(["-euc", script]).current_dir(dir).status().expect("sh").success();
-        assert!(ok, "{script}");
-    }
-
-    impl Releases {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("raylith-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(dir.join("apps")).expect("folder");
-            let key = pipe(OPENSSL, &["ecparam", "-genkey", "-name", "prime256v1", "-noout"], b"").expect("key");
-            let script = with_key(&install_sh().expect("install.sh"), &public(&key).expect("public")).expect("a place for the key");
-            assert_eq!(script.matches(RELEASES).count(), 1, "where install.sh downloads from");
-            fs::write(dir.join("install.sh"), script.replace(RELEASES, &format!("file://{}", dir.display()))).expect("script");
-            Self { dir, key }
-        }
-
-        /// Puts out v26.01.`number`: a little app in a disk image, listed and signed.
-        fn release(&self, number: u8) -> PathBuf {
-            let ver = format!("26.01.{number:02}");
-            let at = self.dir.join("download").join(format!("v{ver}"));
-            fs::create_dir_all(&at).expect("folder");
-            let plist = format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.raylith.editor</string><key>CFBundleExecutable</key><string>raylith</string><key>CFBundleShortVersionString</key><string>{ver}</string></dict></plist>");
-            let script = format!(
-                "A='stage/Raylith Editor.app/Contents'; mkdir -p \"$A/MacOS\"; cp /usr/bin/true \"$A/MacOS/raylith\"; printf '%s' '{plist}' > \"$A/Info.plist\"
-                 codesign --force --deep --sign - 'stage/Raylith Editor.app' 2>/dev/null
-                 hdiutil create -quiet -volname x -format UDZO -srcfolder stage Raylith-Editor-{ver}-arm64.dmg
-                 cp Raylith-Editor-{ver}-arm64.dmg Raylith-Editor-{ver}-amd64.dmg
-                 rm -r stage; shasum -a 256 *.dmg > SHA256SUMS"
-            );
-            sh(&script, &at);
-            sign_with(&self.key, &at.join("SHA256SUMS")).expect("signed");
-            at
-        }
-
-        /// Runs install.sh for `ver`: the version that's in place after, and what it said.
-        fn install(&self, ver: &str) -> (bool, String, String) {
-            let out = Command::new("/bin/sh").arg(self.dir.join("install.sh")).env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").env("RAYLITH_INSTALL_DIR", self.dir.join("apps")).env("RAYLITH_INSTALL_VERSION", ver).output().expect("install.sh");
-            let plist = self.dir.join("apps/Raylith Editor.app/Contents/Info.plist");
-            let have = Command::new("/usr/libexec/PlistBuddy").args(["-c", "Print :CFBundleShortVersionString"]).arg(plist).output().expect("PlistBuddy");
-            (out.status.success(), String::from_utf8_lossy(&have.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).to_string())
-        }
-    }
 
     #[test]
-    fn installs_signed_releases_and_nothing_else() {
-        let r = Releases::new("signed");
-        // the images take a few seconds each, so all at once
-        let at = std::thread::scope(|s| {
-            let making: Vec<_> = (1..=5).map(|n| s.spawn({ let r = &r; move || r.release(n) })).collect();
-            making.into_iter().map(|m| m.join().expect("a release")).collect::<Vec<_>>()
-        });
-        let (ok, have, said) = r.install("26.01.01");
-        assert!(ok && have == "26.01.01", "{have} {said}");
-
-        // each of these leaves what's installed alone
-        let refused = |ver: &str, why: &str| {
-            let (ok, have, said) = r.install(ver);
-            assert!(!ok && have == "26.01.01" && said.contains(why), "{ver}: {have} {said}");
-            let left: Vec<_> = fs::read_dir(r.dir.join("apps")).expect("apps").filter_map(Result::ok).map(|e| e.file_name()).collect();
-            assert_eq!(left, ["Raylith Editor.app"], "left something behind");
-        };
-        sh("printf ' ' >> SHA256SUMS", &at[1]);
-        refused("26.01.02", "isn't signed");
-        sh("for f in *.dmg; do printf x >> $f; done", &at[2]);
-        refused("26.01.03", "checksum");
-        sh("rm SHA256SUMS.sig", &at[3]);
-        refused("26.01.04", "couldn't get");
-        // an old release, truly signed, passed off as a new one
-        sh("cp -R v26.01.01 v26.01.08", &r.dir.join("download"));
-        refused("26.01.08", "no build");
-        refused("26.01.99", "couldn't get");
-
-        let (ok, have, said) = r.install("26.01.05");
-        assert!(ok && have == "26.01.05", "{have} {said}");
-    }
-
-    #[test]
-    fn the_key_goes_in_install_sh_once() {
+    fn the_key_goes_in_an_installer_once() {
         let pem = format!("{BEGIN}\nabc\n{END}");
         let made = with_key("KEY\nNO KEY YET\nKEY\n", &format!("{pem}\n")).expect("put in");
         assert_eq!(in_script(&made).as_deref(), Some(pem.as_str()));
         assert_eq!(made, format!("KEY\n{pem}\nKEY\n"));
         assert!(with_key("nowhere", &pem).is_err());
     }
+
+    #[test]
+    fn the_installers_have_the_same_key() {
+        let [sh, ps1] = INSTALLERS.map(|name| in_script(&installer(name).expect("installer")).expect("its key"));
+        assert_eq!(sh, ps1);
+        assert!(installer("install.ps1").expect("installer").is_ascii(), "Windows PowerShell 5.1 would misread it");
+    }
 }
+
+/// The installers against releases made here, signed with a key made here.
+#[cfg(test)]
+mod install_tests;

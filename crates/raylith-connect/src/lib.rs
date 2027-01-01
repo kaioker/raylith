@@ -328,10 +328,17 @@ fn forward(host: &str, remote_addr: &str, session: &Session) -> Result<u16, Stri
     Ok(local)
 }
 
+/// The app's own binary, as it was when first asked (askpass::prepare does, at the start):
+/// once an update has swapped the app, Linux names the old one, which is gone.
+pub fn app_exe() -> Option<&'static Path> {
+    static EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| std::env::current_exe().ok()).as_deref()
+}
+
 /// raylithd ships next to the app binary, or is found on PATH.
 pub fn local_daemon() -> PathBuf {
     let name = if cfg!(windows) { "raylithd.exe" } else { "raylithd" };
-    if let Ok(exe) = std::env::current_exe() {
+    if let Some(exe) = app_exe() {
         if let Some(dir) = exe.parent() {
             let p = dir.join(name);
             if p.exists() {
@@ -414,7 +421,7 @@ fn list_dirs_local(dir: &str) -> Result<Vec<String>, String> {
 /// Who and where "This computer" is, shown like an ssh host's user@hostname.
 pub fn local_identity() -> String {
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-    let host = std::process::Command::new("hostname")
+    let host = quiet_command("hostname")
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())

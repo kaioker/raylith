@@ -1,7 +1,7 @@
 //! Updates: when Raylith starts (and from Check for Updates…) it asks GitHub for the
-//! newest release, and offers it. Update runs the install.sh this app came with, which
-//! checks the release's signature and swaps the app; then Raylith restarts with the
-//! same folders open.
+//! newest release, and offers it. Update runs the installer this app came with (install.sh,
+//! or install.ps1 on Windows), which checks the release's signature and swaps the app;
+//! then Raylith restarts with the same folders open.
 
 use crate::connect::Start;
 use crate::store::{self, Mode};
@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 
 const LATEST: &str = "https://github.com/kaioker/raylith/releases/latest";
 const APP: &str = "Raylith Editor.app";
-/// What install.sh starts its reasons with.
+const LINUX_APP: &str = "raylith-editor";
+/// What the installers start its reasons with.
 const REFUSED: &str = "Raylith wasn't installed: ";
 /// How many windows come back after an update.
 const REOPENED: usize = 12;
@@ -43,6 +44,9 @@ fn set(to: Updating, cx: &mut App) {
 
 /// As Raylith starts: says something only if there's an update. Not in a build that has no version.
 pub fn on_start(cx: &mut App) {
+    if cfg!(windows) {
+        let _ = std::fs::remove_dir_all(fetched()); // the last update's, if there was one
+    }
     if numbers(VERSION).is_some() {
         check(false, cx);
     }
@@ -111,7 +115,7 @@ fn say(title: &str, detail: &str, cx: &mut App) {
 
 fn offer(v: String, have: &str, cx: &mut App) {
     let Some(w) = a_window(cx) else { return };
-    let app = bundle();
+    let app = installed();
     let (detail, yes) = match &app {
         Some(_) => (format!("You have v{have}. Update now? Raylith will restart, with the same folders open."), "Update"),
         None => (format!("You have v{have}. This copy can't update itself, but you can get the new one from GitHub."), "Open GitHub"),
@@ -133,33 +137,48 @@ fn offer(v: String, have: &str, cx: &mut App) {
     .detach();
 }
 
-/// The app this runs from, if install.sh can put a new one in its place.
-fn bundle() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let app = bundle_of(&exe)?;
-    script(&app).is_file().then_some(app)
+/// A copy that the installer it came with can replace.
+#[derive(Clone, PartialEq, Debug)]
+struct Installed {
+    exe: PathBuf,
+    /// what the app is in, which the installer is told
+    folder: PathBuf,
+    script: PathBuf,
 }
 
-/// …/Raylith Editor.app/Contents/MacOS/raylith → …/Raylith Editor.app. Not when macOS runs a
-/// download from a read-only place of its own (translocation): the real app is elsewhere.
-fn bundle_of(exe: &Path) -> Option<PathBuf> {
-    let app = exe.ancestors().nth(3)?;
+/// The copy this runs from, if it can be replaced.
+fn installed() -> Option<Installed> {
+    let at = installed_at(raylith_connect::app_exe()?, std::env::consts::OS)?;
+    at.script.is_file().then_some(at)
+}
+
+/// Where the installers put it: …/Raylith Editor.app on a Mac, …/raylith-editor on Linux, and
+/// any folder with an install.ps1 on Windows, where only the installer leaves one. Not when
+/// macOS runs a download from a read-only place of its own (translocation): the real app is
+/// elsewhere.
+fn installed_at(exe: &Path, os: &str) -> Option<Installed> {
+    let (app, script) = match os {
+        "macos" => (exe.ancestors().nth(3).filter(|a| is_named(a, APP))?, "Contents/Resources/install.sh"),
+        "linux" => (exe.parent().filter(|a| is_named(a, LINUX_APP))?, "install.sh"),
+        "windows" => (exe.parent()?, "install.ps1"),
+        _ => return None,
+    };
     let moved = app.components().any(|c| c.as_os_str() == "AppTranslocation");
-    (app.file_name()? == APP && !moved).then(|| app.to_path_buf())
+    (!moved).then_some(Installed { exe: exe.into(), folder: app.parent()?.into(), script: app.join(script) })
 }
 
-fn script(app: &Path) -> PathBuf {
-    app.join("Contents/Resources/install.sh")
+fn is_named(folder: &Path, name: &str) -> bool {
+    folder.file_name().is_some_and(|n| n == name)
 }
 
-fn install(app: PathBuf, v: String, cx: &mut App) {
+fn install(app: Installed, v: String, cx: &mut App) {
     set(Updating::Installing(v.clone()), cx);
     cx.spawn(async move |cx| {
-        let done = cx.background_spawn(run_script(app, v)).await;
+        let done = cx.background_spawn(run_script(app.clone(), v)).await;
         cx.update(|cx| {
             set(Updating::No, cx);
             match done {
-                Ok(()) => workspace::restart(cx),
+                Ok(()) => workspace::restart(move |cx| start_new(&app, cx), cx),
                 Err(why) => say("The update wasn't installed.", &format!("{why}\n\nNothing was changed: you still have v{VERSION}."), cx),
             }
         });
@@ -167,16 +186,51 @@ fn install(app: PathBuf, v: String, cx: &mut App) {
     .detach();
 }
 
-/// Runs the app's install.sh for version `v`, with only the tools macOS comes with.
-async fn run_script(app: PathBuf, v: String) -> Result<(), String> {
-    let folder = app.parent().ok_or("It isn't in a folder.")?;
-    let mut sh = smol::process::Command::new("/bin/sh");
-    sh.arg(script(&app)).env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").env("RAYLITH_INSTALL_DIR", folder).env("RAYLITH_INSTALL_VERSION", v);
-    let out = sh.output().await.map_err(|e| format!("The installer couldn't start ({e})."))?;
+/// Runs the installer the app came with for version `v`. On a Mac and Linux that swaps the
+/// app; Windows can't replace one that's running, so there it only fetches and checks the
+/// new one (`start_new` runs it).
+async fn run_script(app: Installed, v: String) -> Result<(), String> {
+    let mut cmd = if cfg!(windows) {
+        let mut ps = raylith_connect::quiet_command("powershell");
+        ps.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&app.script).env("RAYLITH_INSTALL_DOWNLOAD", fetched());
+        ps
+    } else {
+        let mut sh = std::process::Command::new("/bin/sh");
+        sh.arg(&app.script).env("RAYLITH_INSTALL_DIR", &app.folder);
+        if cfg!(target_os = "macos") {
+            sh.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"); // only the tools macOS comes with
+        }
+        sh
+    };
+    cmd.env("RAYLITH_INSTALL_VERSION", v);
+    let out = smol::process::Command::from(cmd).output().await.map_err(|e| format!("The installer couldn't start ({e})."))?;
     if out.status.success() { Ok(()) } else { Err(reason(&String::from_utf8_lossy(&out.stderr))) }
 }
 
-/// Why install.sh stopped, as a sentence.
+/// Where install.ps1 leaves the new version's setup.exe, and nothing else is.
+fn fetched() -> PathBuf {
+    std::env::temp_dir().join("raylith-update")
+}
+
+/// Leaves for the new version, which has the folders to open from `keep_open`.
+fn start_new(app: &Installed, cx: &mut App) {
+    if !cfg!(windows) {
+        if cfg!(target_os = "linux") {
+            cx.set_restart_path(app.exe.clone()); // else it's the old one's, which is gone
+        }
+        return cx.restart();
+    }
+    // the setup waits for this to close, and opens Raylith whether it worked or not
+    let (pid, exe) = (std::process::id(), app.exe.display());
+    let mut setup = std::process::Command::new(fetched().join("setup.exe"));
+    setup.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).arg(format!("/waitfor={pid}")).arg(format!("/relaunch={exe}"));
+    match setup.spawn() {
+        Ok(_) => cx.quit(),
+        Err(e) => say("The update wasn't installed.", &format!("Its installer couldn't start ({e})."), cx),
+    }
+}
+
+/// Why the installer stopped, as a sentence.
 fn reason(said: &str) -> String {
     let Some(why) = said.lines().rev().find_map(|l| l.strip_prefix(REFUSED)) else { return "The installer stopped without saying why.".into() };
     let mut letters = why.chars();
@@ -230,7 +284,7 @@ pub fn take_open() -> Vec<Start> {
 #[cfg(test)]
 mod tests {
     // by name: gpui_kit has a `test` of its own
-    use super::{Mode, Updating, answer, bundle_of, is_newer, keep_open, now, reason, take_open, version_in};
+    use super::{Mode, Updating, answer, installed_at, is_newer, keep_open, now, reason, take_open, version_in};
     use std::path::Path;
 
     struct Blank;
@@ -298,10 +352,16 @@ mod tests {
 
     #[test]
     fn only_an_installed_app_replaces_itself() {
-        let at = |p: &str| bundle_of(Path::new(p));
-        assert_eq!(at("/Applications/Raylith Editor.app/Contents/MacOS/raylith"), Some("/Applications/Raylith Editor.app".into()));
+        let at = |os: &str, p: &str| installed_at(Path::new(p), os).map(|i| (i.folder, i.script));
+        let both = |folder: &str, script: &str| Some((folder.into(), script.into()));
+        assert_eq!(at("macos", "/Applications/Raylith Editor.app/Contents/MacOS/raylith"), both("/Applications", "/Applications/Raylith Editor.app/Contents/Resources/install.sh"));
+        assert_eq!(at("linux", "/home/ann/.local/share/raylith-editor/raylith"), both("/home/ann/.local/share", "/home/ann/.local/share/raylith-editor/install.sh"));
+        assert_eq!(at("windows", "/Programs/Raylith Editor/raylith.exe"), both("/Programs", "/Programs/Raylith Editor/install.ps1"));
         for other in ["/src/raylith/native/target/debug/raylith", "/Applications/Other.app/Contents/MacOS/raylith", "/private/var/x/AppTranslocation/1/d/Raylith Editor.app/Contents/MacOS/raylith", "raylith"] {
-            assert_eq!(at(other), None, "{other}");
+            assert_eq!(at("macos", other), None, "{other}");
+        }
+        for other in ["/src/raylith/native/target/debug/raylith", "/home/ann/raylith-26.53.30-linux-amd64/raylith", "raylith"] {
+            assert_eq!(at("linux", other), None, "{other}");
         }
     }
 

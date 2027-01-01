@@ -1,0 +1,108 @@
+# Builds Raylith for Linux and Windows, installs each build the way people do, and opens it.
+#
+# It starts when a new VERSION is pushed: `cargo xtask release` waits for it, takes what it
+# made, signs it with the Mac build and publishes them together. Nothing here publishes
+# anything or knows the release key. "Run workflow" on the Actions tab builds any commit.
+#
+# Each build keeps two things on the run's page: release-* (what ships) and seen-* (pictures
+# of the app running, and its logs).
+name: Linux and Windows builds
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION, .github/workflows/builds.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # the Go in daemon/go.mod and no other, so raylithd is the same file on every system
+  GOTOOLCHAIN: local
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # the oldest Ubuntu there is: what's built here runs on glibc 2.35 and later
+          - { arch: amd64, on: ubuntu-22.04 }
+          - { arch: arm64, on: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: native-${{ matrix.on }}-${{ hashFiles('native/Cargo.lock', 'rust-toolchain.toml') }}
+      - name: What building and opening it needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential clang cmake pkg-config libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev \
+            xvfb openbox xdotool imagemagick mesa-vulkan-drivers libgl1-mesa-dri fonts-dejavu openssh-server
+      - name: Test the installer and the connecting
+        run: |
+          cargo test --manifest-path xtask/Cargo.toml
+          cargo test --manifest-path crates/raylith-connect/Cargo.toml --lib
+      - name: Build
+        run: cargo run --quiet --manifest-path xtask/Cargo.toml -- build --same-version
+      - name: Install it and open it
+        run: scripts/ci/linux.sh seen
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: seen-linux-${{ matrix.arch }}
+          path: seen
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/raylith-*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: native-windows-${{ hashFiles('native/Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Inno Setup, which makes the setup.exe
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Test the installer
+        run: cargo test --manifest-path xtask/Cargo.toml
+      - name: Build
+        run: cargo run --quiet --manifest-path xtask/Cargo.toml -- build --same-version
+      - name: Install it and open it
+        run: scripts/ci/windows.ps1 seen
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: seen-windows
+          path: seen
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-windows
+          path: dist/Raylith-Editor-*-setup.exe
+          if-no-files-found: error

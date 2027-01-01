@@ -1076,7 +1076,7 @@ fn restarting_asks_like_quitting_and_keeps_the_folder() {
     editor.update_in(cx, |e, window, cx| e.replace_all("changed\n", window, cx));
     assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.tabs[i].dirty)));
     let restart = |cx: &mut VisualTestContext, answer: &str| {
-        cx.update(|_, cx| super::restart(cx));
+        cx.update(|_, cx| super::restart(|cx| cx.restart(), cx));
         assert!(settle(cx, |cx| cx.cx.has_pending_prompt()), "didn't ask about a.txt");
         cx.cx.simulate_prompt_answer(answer);
         cx.run_until_parked();

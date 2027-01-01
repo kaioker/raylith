@@ -1,0 +1,3 @@
+# The same bytes everywhere: a checkout on Windows mustn't change line endings, or the
+# raylithd it builds would differ from the others' and hosts would reinstall it.
+* -text

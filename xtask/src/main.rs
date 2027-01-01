@@ -6,10 +6,14 @@
 //!                    this computer (dist/daemon/raylithd), where `cargo run` in
 //!                    native/ finds them
 //!   build [--debug]  a numbered build of the native app, bundled with its
-//!                    daemons: on macOS dist/Raylith Editor.app and a .dmg,
-//!                    elsewhere a folder and a .tar.gz (.zip on Windows)
-//!   release          puts the last build on GitHub, where install.sh gets it; what it
-//!                    was built from has to be committed and pushed
+//!                    daemons: on macOS dist/Raylith Editor.app and a .dmg, on
+//!                    Windows a folder and its setup.exe (made by Inno Setup 6),
+//!                    elsewhere a folder and a .tar.gz
+//!   build --same-version   the same, of the version VERSION has: how GitHub builds
+//!                    a release for Linux and Windows (.github/workflows/builds.yml)
+//!   release          puts the last build on GitHub, with GitHub's own for Linux and
+//!                    Windows, where the installers get them; what it was built from
+//!                    has to be committed and pushed
 //!   release-key      the key releases are signed with: create, export FILE, import FILE
 //!   notices          THIRD_PARTY_NOTICES.txt in dist/: the licenses of the libraries
 //!                    in a build, which `build` puts in the bundle
@@ -55,7 +59,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let res = match args.first().map(String::as_str) {
         Some("daemon") => daemon().map(|_| ()),
-        Some("build") => build(args.iter().any(|a| a == "--debug")),
+        Some("build") => build(args.iter().any(|a| a == "--debug"), args.iter().any(|a| a == "--same-version")),
         Some("release") => release::publish(),
         Some("release-key") => sign::key(&args[1..]),
         Some("notices") => notices().map(|p| println!("wrote {}", p.display())),
@@ -64,7 +68,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         _ => {
-            eprintln!("usage: cargo xtask <daemon | build [--debug] | release | release-key | notices | version>");
+            eprintln!("usage: cargo xtask <daemon | build [--debug] [--same-version] | release | release-key | notices | version>");
             return ExitCode::from(2);
         }
     };
@@ -213,8 +217,8 @@ fn names_no_home(file: &Path) -> Res {
     }
 }
 
-fn build(debug: bool) -> Res {
-    let ver = next_version(&last_version(), Local::now().date_naive());
+fn build(debug: bool, same_version: bool) -> Res {
+    let ver = if same_version { last_version() } else { next_version(&last_version(), Local::now().date_naive()) };
     println!("Building {PRODUCT} v{ver}");
     let daemons = daemon()?;
 
@@ -240,11 +244,10 @@ fn build(debug: bool) -> Res {
     let remotes: Vec<PathBuf> = TARGETS.iter().map(|(o, a)| daemons.join(format!("raylithd-{o}-{a}.gz"))).collect();
 
     let dist = root().join("dist");
-    let made = if cfg!(target_os = "macos") {
-        bundle_mac(&dist, &ver, goarch, &app_bin, &local_daemon, &remotes)?
-    } else {
-        bundle_folder(&dist, &ver, goos, goarch, &app_bin, &local_daemon, &remotes)?
-    };
+    #[cfg(target_os = "macos")]
+    let made = bundle_mac(&dist, &ver, goarch, &app_bin, &local_daemon, &remotes)?;
+    #[cfg(not(target_os = "macos"))]
+    let made = bundle_folder(&dist, &ver, goos, goarch, &app_bin, &local_daemon, &remotes)?;
     if !debug {
         fs::write(root().join("VERSION"), format!("{ver}\n")).map_err(|e| e.to_string())?;
     }
@@ -265,6 +268,7 @@ fn fresh_dir(p: &Path) -> Res {
 
 /// dist/Raylith Editor.app (raylithd next to the app binary, the host builds in
 /// Resources/remote, where native/src/connect.rs looks) and a .dmg of it.
+#[cfg(target_os = "macos")]
 fn bundle_mac(dist: &Path, ver: &str, arch: &str, app_bin: &Path, daemon: &Path, remotes: &[PathBuf]) -> Res<PathBuf> {
     let app = dist.join(format!("{PRODUCT}.app"));
     fresh_dir(&app)?;
@@ -318,7 +322,9 @@ fn bundle_mac(dist: &Path, ver: &str, arch: &str, app_bin: &Path, daemon: &Path,
     Ok(dmg)
 }
 
-/// Linux, FreeBSD and Windows: a folder (raylith, raylithd, remote/) and an archive of it.
+/// Linux, FreeBSD and Windows: a folder (raylith, raylithd, remote/, and the script it updates
+/// itself with) and a package of it.
+#[cfg(not(target_os = "macos"))]
 fn bundle_folder(dist: &Path, ver: &str, os: &str, arch: &str, app_bin: &Path, daemon: &Path, remotes: &[PathBuf]) -> Res<PathBuf> {
     let name = format!("raylith-{ver}-{os}-{arch}");
     let dir = dist.join(&name);
@@ -328,14 +334,31 @@ fn bundle_folder(dist: &Path, ver: &str, os: &str, arch: &str, app_bin: &Path, d
     for r in remotes {
         copy(r, &dir.join("remote").join(r.file_name().unwrap()))?;
     }
-    copy(&root().join("native/resources/icon.png"), &dir.join("icon.png"))?;
     copy_licenses(&dir)?;
-    let archive = dist.join(if os == "windows" { format!("{name}.zip") } else { format!("{name}.tar.gz") });
+    if os == "windows" {
+        copy(&root().join("install.ps1"), &dir.join("install.ps1"))?;
+        return windows_setup(dist, ver, &dir);
+    }
+    copy(&root().join("install.sh"), &dir.join("install.sh"))?;
+    copy(&root().join("native/resources/icon.png"), &dir.join("icon.png"))?; // for its place in the menu
+    let archive = dist.join(format!("{name}.tar.gz"));
     let _ = fs::remove_file(&archive);
-    // bsdtar ships with Windows 10+ and makes a .zip from -a
-    let flags = if os == "windows" { "-acf" } else { "-czf" };
-    run(Command::new("tar").arg(flags).arg(&archive).arg("-C").arg(dist).arg(&name))?;
+    run(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(dist).arg(&name))?;
     Ok(archive)
+}
+
+/// The setup.exe of the app in `dir`, by Inno Setup (raylith.iss).
+#[cfg(not(target_os = "macos"))]
+fn windows_setup(dist: &Path, ver: &str, dir: &Path) -> Res<PathBuf> {
+    let name = format!("Raylith-Editor-{ver}-windows-x64-setup"); // install.ps1 knows it by its end
+    let programs = env::var_os("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Inno Setup 6").join("ISCC.exe"));
+    let iscc = programs.filter(|p| p.is_file()).unwrap_or_else(|| "iscc".into());
+    let define = |key: &str, value: &Path| format!("/D{key}={}", value.display());
+    run(Command::new(iscc)
+        .arg("/Qp")
+        .args([format!("/DVersion={ver}"), format!("/DName={name}"), define("From", dir), define("To", dist)])
+        .arg(root().join("xtask").join("raylith.iss")))?;
+    Ok(dist.join(format!("{name}.exe")))
 }
 
 #[cfg(test)]

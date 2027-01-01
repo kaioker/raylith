@@ -23,11 +23,12 @@ pub fn quit(cx: &mut App) {
 }
 
 /// Quits as ⌘Q does, asking too, and starts again with the same folders open (updates.rs).
-pub fn restart(cx: &mut App) {
+/// `start` sees to the starting.
+pub fn restart(start: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     let again = |cx: &mut App| {
         let open = carry::windows(cx).into_iter().map(|(_, ws)| ws.read(cx)).map(|ws| (ws.server.clone(), ws.target.root.clone()));
         crate::updates::keep_open(open.collect());
-        cx.restart();
+        start(cx);
     };
     leave_app(again, cx);
 }

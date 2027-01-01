@@ -164,7 +164,7 @@ pub static CANCELS: AtomicU64 = AtomicU64::new(0);
 pub fn prepare() -> Option<(TcpListener, String)> {
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
     let addr = listener.local_addr().ok()?;
-    let exe = std::env::current_exe().ok()?;
+    let exe = crate::app_exe()?;
     let token = token();
     // SSH_ASKPASS_REQUIRE=force: use the helper even without DISPLAY (OpenSSH 8.4+).
     std::env::set_var("SSH_ASKPASS", exe);

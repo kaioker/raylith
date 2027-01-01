@@ -26,6 +26,10 @@ async-tungstenite = "0.31"
 dirs = "6"
 alacritty_terminal = "0.26.0"
 
+# the .exe's icon and name (build.rs); GPUI uses the same one
+[build-dependencies]
+embed-resource = "3"
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

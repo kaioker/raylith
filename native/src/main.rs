@@ -1,4 +1,6 @@
 #![recursion_limit = "512"]
+// a window of its own on Windows, without a console behind it
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Raylith Editor, native: GPUI with gpui-component, no web view anywhere.
 //! A window starts on the connect screen; connecting swaps in the workspace
 //! (file tree, editor, terminal, Claude) talking to raylithd over its WebSocket.

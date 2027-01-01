@@ -172,7 +172,7 @@ pub(crate) fn remote_dir() -> PathBuf {
         return d.into();
     }
     // next to the app (packaged), else the repo's build output (development)
-    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
+    let exe_dir = raylith_connect::app_exe().and_then(|e| e.parent());
     let bundled = exe_dir.map(|d| if cfg!(target_os = "macos") { d.join("../Resources/remote") } else { d.join("remote") });
     match bundled {
         Some(b) if b.exists() => b,
