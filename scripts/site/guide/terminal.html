@@ -1,0 +1,43 @@
+title: Terminals
+about: Terminals on your server that stay when you leave, side by side, with the open and attach commands that bring files to the window and the agent.
+---
+<p class="sub">The terminal at the bottom is a shell on the server, in your project. [[⌃ `|Ctrl `]] shows and hides it. Hiding it stops nothing.</p>
+
+<h2 id="open-and-attach">Open and attach: from the terminal to the window</h2>
+<p>Logs, exports and pictures often land outside your project. Two commands bring them in, from wherever they are on the server. There's nothing to install: terminals in Raylith already have them.</p>
+<pre><code><b>$</b> open /tmp/report/sales.png       <i># see it in a tab</i>
+<b>$</b> open src/Cart.php                <i># edit it, and save it where it is</i>
+<b>$</b> open public/images               <i># show this folder in the explorer</i>
+<b>$</b> open /var/log/shop               <i># a folder somewhere else gets its own window</i>
+
+<b>$</b> attach /var/log/shop/error.log   <i># give it to the agent, with your next message</i></code></pre>
+<p>After <code>attach</code> you stay in the terminal, so you can attach a few more. Each is a chip over the message box until you send it, and its × takes it off.</p>
+<p class="tip"><b>Only on a server.</b> On your own computer <code>open</code> is the system's own command, and it stays that way. The same goes for zsh on a server that is a Mac.</p>
+
+<h2 id="split" data-also="side by side panes">More than one</h2>
+<p>The button at the right of the terminal's bar, or [[⌘ \|Ctrl Shift D]], opens another beside the ones you have, as many as fit. Drag the line between two to divide the room. The × closes one and ends what's running in it. Each is named after what's running in it, like <b>npm run dev</b>.</p>
+[[shot guide-terminals|Two terminals side by side: one has run the tests, the other is watching for changes]]
+
+<h2 id="to-the-agent">Showing the agent what it says</h2>
+<p>Select the part that matters and press [[⌘ L|Ctrl L]]. It goes along with your next message. The other way round, commands in an answer have a button that puts them at your prompt. They run when you press [[Enter]], not before.</p>
+
+<h2 id="keys">Mouse and keys</h2>
+<div class="over"><table class="keys2">
+  <tr><th>To</th><th>Do this</th></tr>
+  <tr><td>Copy, paste</td><td>[[⌘ C|Ctrl Shift C]], [[⌘ V|Ctrl Shift V]]</td></tr>
+  <tr><td>Clear it</td><td>[[⌘ K|Ctrl Shift K]]</td></tr>
+  <tr><td>Select a word, or a line</td><td>Double-click, or three clicks</td></tr>
+  <tr><td>Select more, or less</td><td>[[⇧|Shift]]-click</td></tr>
+  <tr><td>Go to the start or end of the line</td><td><span class="mac"><kbd>⌘</kbd><kbd>←</kbd>, <kbd>⌘</kbd><kbd>→</kbd></span><span class="pc"><kbd>Home</kbd>, <kbd>End</kbd></span></td></tr>
+  <tr><td>Complete a name</td><td>[[Tab]]</td></tr>
+  <tr><td>Stop what's running</td><td>[[⌃ C|Ctrl C]]</td></tr>
+</table></div>
+
+<h2 id="later" data-also="background persistent">They're still there tomorrow</h2>
+<p>On a server, terminals outlive the window. Close Raylith during a long import, connect again, and the same terminal is there with its last 5,000 lines or so, and the import still going. You don't need <code>screen</code> or <code>tmux</code> for it.</p>
+<ul>
+  <li><b>A command that's running</b> keeps the server from stopping. When it has said nothing for 24 hours it no longer counts, and the time under <a href="leaving.html#how-long">When you leave</a> begins. Something you started with <code>&amp;</code> doesn't count either.</li>
+  <li><b>A shell that's only waiting for you</b> stays for as long as the server is kept ready: 24 hours, unless you chose otherwise. One you never typed in goes with its window.</li>
+  <li><b>On your own computer</b> terminals end with the window.</li>
+</ul>
+<p>A terminal is in one window at a time. Once that window is closed, or its computer is asleep, the terminal is in the next one you open, on any computer. While the first window is still connected, a second one gets a terminal of its own.</p>

@@ -1317,7 +1317,7 @@ impl GitPanel {
                 let b = if primary { buttons::main(id) } else { buttons::other(id, cx) };
                 b.disabled(!can).label(label(push)).on_click(cx.listener(move |this, _, window, cx| this.commit(push, window, cx)))
             };
-            let buttons = if s.remote { h_flex().gap(px(6.)).child(go("commit-push", true, true)).child(go("commit-only", false, false)) } else { h_flex().gap(px(6.)).child(go("commit-only", false, true)) };
+            let buttons = if s.remote { h_flex().flex_wrap().gap(px(6.)).child(go("commit-push", true, true)).child(go("commit-only", false, false)) } else { h_flex().gap(px(6.)).child(go("commit-only", false, true)) };
             let cancel = buttons::other("commit-cancel", cx).label("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_commit(cx)));
             let which = if k == n { format!("All {n} changed file{} below.", if n == 1 { "" } else { "s" }) } else { format!("{k} of {n} files below: untick any to leave it out.") };
             let error = (!f.error.is_empty()).then(|| div().text_xs().text_color(hex(theme::DANGER_SOFT)).child(theme::copyable("commit-error", f.error.clone())));

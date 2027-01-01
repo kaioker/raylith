@@ -4,7 +4,7 @@ An editor for agentic work on the machines your code lives on. You pick a host f
 
 Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd`, a single Go binary it installs on the host. The agents run there, under raylithd, so they keep working when you close the laptop.
 
-**[kaioker.github.io/raylith](https://kaioker.github.io/raylith/)** shows what it looks like.
+**[kaioker.github.io/raylith](https://kaioker.github.io/raylith/)** shows what it looks like, and **[the guide](https://kaioker.github.io/raylith/guide/)** says how to use it, step by step.
 
 > Work in progress: see [Status](#status).
 
@@ -112,7 +112,7 @@ Two folders, the same on every server, with nothing to set up. `~/.raylith` is a
 
 - **Why the helper isn't in the project:** its token is as good as a shell as your login, and a site's owner and permissions are often reset by scripts. Nothing in the project's `.raylith` is run or trusted.
 - **Why the rest isn't in your home folder:** it can get big, and home folders are often on a small system partition.
-- **What's in the activity log:** a line for each file saved, created, renamed, deleted, uploaded or attached, each commit and push, each file an agent changed (once a turn) and how many commands it ran, and when you connected, sent the agent a message or opened a terminal. Never what's in a file, a message or a command, as those can hold passwords, and not what's typed in a terminal. Whoever may use the project can read it; its owner can also change it, so it's a record, not proof.
+- **What's in the activity log:** a line for each file saved, created, renamed, deleted, uploaded or attached, each commit and push, each file an agent changed (once a turn) and how many commands it ran, and when you connected, sent the agent a message or opened a terminal. Never what's in a file, a message or a command, as those can hold passwords, and not what's typed in a terminal. Its owner and the project's group can read it; its owner can also change it, so it's a record, not proof.
 - **Several people:** each login has its own helper, token and conversations, also on the same project. People who share a login share all of it.
 - **It guards itself.** `~/.raylith` is checked on every connect and every second while raylithd runs. If its permissions were loosened they're put back, and logged. If other accounts could have read the token, or the folder was replaced or given to another account, raylithd stops, which ends what's running in it, and the window says why; the next connect has a new token.
 - **The program is the one the app shipped:** its SHA-256 is checked when you connect and again right before it starts, so one that somebody swapped in is replaced, never run.
@@ -141,7 +141,7 @@ The conversation with the agent leads: it's the first tab, and files, diffs and 
 
 - **Several conversations at once**, each its own `claude` process on the host. Clicking the title opens a menu that starts a new one and lists the open ones (a spinner for working, a dot for waiting for you) and **past conversations** in this folder, read from Claude Code's own session files. Closing a tab leaves its conversation running.
 - **You see where it is.** The strip under the tabs says what Claude is doing ("Running cargo test"), and the message box has a spinner and how long it's been at it. The conversation glides along as messages come in and fades out where it goes on behind the box. An answer stops moving once its first line is at the top, so you can read it from the start while the rest is written. Scroll up and it stays put; **Jump to current** takes you back.
-- **It sees what you see.** The file you last looked at and your selection in it go with your message, and so do files you select in the tree (chips above the box; click one to stop sharing it). `@` completes project files and folders, and you can paste images. **Attach** under the box opens a file browser for files on this computer, or drop them on the conversation: each is an "attached" chip (× takes it off). Images go in the message, anything else is uploaded to the project's `.raylith` and the agent is told where. Messages, thinking, warnings and what commands said can be selected and copied; errors also have a copy button. `Cmd/Ctrl+L` brings the tree's selection or the terminal's along.
+- **It sees what you see.** The file you last looked at and your selection in it go with your message, and so do files you select in the tree (chips above the box; click one to stop sharing it). `@` completes project files and folders. **Attach** under the box opens a file browser for files on this computer, or drop them on the conversation: each is an "attached" chip (× takes it off). Images go in the message, anything else is uploaded to the project's `.raylith` and the agent is told where. Messages, thinking, warnings and what commands said can be selected and copied; errors also have a copy button. `Cmd/Ctrl+L` brings the tree's selection or the terminal's along.
 - **Permission prompts are cards**: Allow, Deny, or "Tell Claude instead…" to deny with your own words. In "Ask before edits" mode an edit opens as a diff you can change before **Accept**, or **Reject**.
 - **Plans and questions.** A plan arrives as a card: approve it into editing (automatic or with prompts) or keep planning with feedback. Multiple-choice questions are buttons.
 - **The answer stands out.** The final message of each turn has a border in the server's color.
@@ -259,8 +259,8 @@ UI tests run headless: nothing opens on your screen.
 | `crates/raylith-connect/` | ssh and the daemon: `~/.ssh/config` and its includes, installing raylithd, starting or reattaching to it, port forwarding, ssh's prompts (askpass), your login shell's PATH |
 | `install.sh`, `install.ps1` | install the newest release on a Mac or Linux, and on Windows, or update to it |
 | `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles (`raylith.iss`, the Windows setup), releases |
-| `scripts/` | `site/` the website's pictures; `ci/` what GitHub does with each Linux and Windows build |
-| `docs/` | the website (`index.html`, `assets/`; how to change it is in `scripts/site/README.md`); `design.md`, the rules the interface follows (read it before changing how anything looks); `vscode-extensions.md`, older notes on VS Code extensions Raylith could learn from |
+| `scripts/` | `site/` the website's pictures and the guide; `ci/` what GitHub does with each Linux and Windows build |
+| `docs/` | the website (`index.html`, `assets/`, and `guide/`, made from `scripts/site/guide/`; how to change it is in `scripts/site/README.md`); `design.md`, the rules the interface follows (read it before changing how anything looks); `vscode-extensions.md`, older notes on VS Code extensions Raylith could learn from |
 
 ## Keys
 

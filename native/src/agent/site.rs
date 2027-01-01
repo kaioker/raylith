@@ -1,6 +1,6 @@
 //! The conversations in the website's pictures (workspace/site.rs). All made up.
 
-use super::{AgentPane, CODEX, Choice, ClaudeStatus, CodexLimits, ContextUsage, Item, LimitWindow, Probe, State};
+use super::{AgentPane, CODEX, Choice, ClaudeStatus, CodexLimits, ContextUsage, Item, LimitWindow, Past, Probe, Rewind, RewindState, SessionInfo, State};
 use gpui_kit::Context;
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -68,6 +68,38 @@ impl AgentPane {
 
     pub(crate) fn site_ask(&mut self, why: &str, cmd: &str, cx: &mut Context<Self>) {
         self.permission("ask".into(), &json!({ "tool_name": "Bash", "input": { "command": cmd }, "description": why }));
+        cx.notify();
+    }
+
+    /// The list under the title: two more conversations open, and some from before.
+    pub(crate) fn site_conversations(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_millis() as i64;
+        for (sid, title, busy, waiting) in [("b", "Rebuild the index", true, false), ("c", "Ship the new rates", true, true)] {
+            self.sessions.insert(sid.into(), SessionInfo { sid: sid.into(), title: title.into(), busy, waiting, updated: now, ..Default::default() });
+        }
+        if let Some(s) = self.sessions.get_mut("pretend") {
+            s.updated = now - 4 * 60_000;
+        }
+        self.menu_open.open();
+        let past = [("Add a cart", 1), ("Why are the pictures slow?", 3), ("Tidy the styles", 9)];
+        self.past = Some(Ok(past.iter().map(|(title, days)| Past { claude_id: title.to_string(), title: title.to_string(), updated: now - days * 86_400_000 }).collect()));
+        cx.notify();
+    }
+
+    pub(crate) fn site_conversations_done(&mut self, cx: &mut Context<Self>) {
+        self.menu_open.close();
+        for sid in ["b", "c"] {
+            self.sessions.remove(sid);
+        }
+        cx.notify();
+    }
+
+    /// Rewind, clicked on the first thing asked.
+    pub(crate) fn site_rewind(&mut self, files: Option<&[&str]>, cx: &mut Context<Self>) {
+        self.rewind = files.map(|files| {
+            let could = json!({ "files": { "canRewind": true, "filesChanged": files, "insertions": 5, "deletions": 1 } });
+            Rewind { at: 0, sid: "pretend".into(), uuid: "u".into(), text: "".into(), state: RewindState::Ready(could) }
+        });
         cx.notify();
     }
 }

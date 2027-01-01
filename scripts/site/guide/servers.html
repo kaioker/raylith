@@ -1,0 +1,63 @@
+title: Servers and connecting
+about: How Raylith lists the servers in your SSH config, and how to group them, pick folders, answer prompts, set colors and use machines that can't have anything installed.
+---
+<p class="sub">Raylith reads the <code>~/.ssh/config</code> you already have and connects with the same <code>ssh</code>, keys and agent your terminal uses. If <code>ssh cedar</code> works there, it works here.</p>
+[[shot hosts|The hosts screen: servers in groups on the left, each with its folders, and the form to connect on the right]]
+
+<h2 id="adding">Adding a server</h2>
+<p>Add it to your SSH config and it's in the list. The gear beside a group opens that group's file in Raylith, on this computer.</p>
+<pre><code>Host cedar
+    HostName cedar.example.com
+    User ann</code></pre>
+<p>You can also type one straight into the form, like <code>ann@10.0.0.5</code>. It's listed under <b>Other hosts</b> until your config has a host with that address and user. Its folders then move there.</p>
+
+<h2 id="groups">Groups</h2>
+<p>Each file your config brings in with <code>Include</code> is a group, named after the file. To give it a better name, start the file with a comment:</p>
+<pre><code><i># ~/.ssh/config</i>
+Include config.d/*
+
+<i># ~/.ssh/config.d/live</i>
+# Group: Live servers
+Host cedar
+    HostName cedar.example.com</code></pre>
+<p>The arrow on a group's bar folds it away. The box on the top line finds servers and folders by name.</p>
+
+<h2 id="folders" data-also="remove project path">Folders</h2>
+<p>A folder you've opened is listed with its server. Click it to fill in the form, or double-click to connect right away. [[⌘|Ctrl]]-click opens it in a new window.</p>
+<p>In the form, folders on the server are suggested as you type:</p>
+<ul>
+  <li>[[↑]] [[↓]] and [[Enter]], or a click, pick one.</li>
+  <li>[[Tab]] takes the first, or the one the arrows are on, and lists what's in it. That's the fastest way down a deep path.</li>
+  <li>[[Esc]] closes the list, and so does [[Enter]] with nothing picked. Once it's closed, [[Enter]] connects.</li>
+</ul>
+<p>Right-click a folder for <b>Connect</b>, <b>Open in New Window</b>, <b>Copy Path</b> and <b>Remove from List</b>, which only forgets it: the folder itself stays as it is.</p>
+
+<h2 id="colors" data-also="colour theme">Colors</h2>
+<p>Every server gets a color, so a message meant for one doesn't go to another. It's picked the first time you connect. To change it, click the server's name in the bottom left corner of its window: Teal, Purple, Orange, Blue, Pink, Green, Red or Brown.</p>
+<p>A new server gets the color you've used least. With more than eight servers, some share one. If you'd rather have them all start with one, choose it in the settings, under <b>Look</b>.</p>
+
+<h2 id="prompts" data-also="passphrase yubikey fido 2fa">Keys, PINs and passwords</h2>
+<p>When SSH needs something from you, it asks in Raylith's window: a passphrase, a PIN, a password, a touch of a security key, or whether you trust a server it hasn't seen. What you type goes to <code>ssh</code> and isn't kept. <b>Close</b> stops the connect.</p>
+<p class="tip"><b>Security keys on a Mac.</b> The <code>ssh</code> that comes with macOS can't use hardware keys such as <code>id_ed25519_sk</code>. Install one that can with <code>brew install openssh</code>, and Raylith uses it as soon as your terminal does.</p>
+
+<h2 id="ssh-only" data-also="firewall switch router exempt">Machines that only take SSH</h2>
+<p>On a firewall, a switch or a locked-down server you can't, or shouldn't, install anything. Put the comment <code># raylith-exempt</code> in its block:</p>
+<pre><code>Host firewall
+    HostName 10.0.0.1
+    User admin
+    <b># raylith-exempt</b></code></pre>
+<p>Raylith then marks it <b>ssh only</b>. Connecting opens a window with just a terminal, logged in with your own <code>ssh</code>. Nothing is put on the machine. When the login ends, any key starts it again. SSH itself ignores the comment.</p>
+
+<h2 id="renaming">When a server's name or address changes</h2>
+<ul>
+  <li><b>You renamed it in your config:</b> its folders, color and settings go along, as long as the address stayed the same.</li>
+  <li><b>The address changed too:</b> the old one is under <b>Other hosts</b>. Right-click it and pick the new name under <b>This Host Is Now</b>.</li>
+</ul>
+
+<h2 id="this-computer">This computer</h2>
+<p>The first entry in the list isn't a server. It opens a folder on the computer you're at, with the same agents, files, git and terminals. One thing is different: there, the work ends when you close the window.</p>
+
+<h2 id="lost" data-also="disconnected reconnect offline network">When the connection drops</h2>
+<p>The window stays, greyed out, and says so. What was running on the server is still running.</p>
+[[shot guide-lost|The window after losing the connection: it says anything that was running is still going, with Back to hosts and Reconnect]]
+<p><b>Reconnect</b> goes back to the same folder in the same window, asking for your PIN or key if it has to. Your tabs, terminals, unsent messages and unsaved files are still there. If a file changed on the server in the meantime, its tab is marked, and saving it asks you first.</p>

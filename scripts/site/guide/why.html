@@ -1,0 +1,32 @@
+title: Why Raylith
+about: What makes Raylith different from other ways to run a coding agent on your own servers, what it costs you, and when something else suits you better.
+---
+<p class="sub">There are plenty of ways to run a coding agent. Most start from the computer in front of you. Raylith starts from the server: it's for people whose code already lives on machines they reach over SSH, and who have to answer for those machines.</p>
+
+<h2 id="leave">You can leave</h2>
+<p>The agent runs on the server, and so do your terminals. Close the laptop halfway through a job and it goes on. If it needs a yes, it waits. Open the same folder from another computer and you get the window back as you left it, with the whole conversation and the terminals. There's no tmux to set up, and no session to remember the name of. <a href="leaving.html">Leave it running</a></p>
+
+<h2 id="light" data-also="disk space size storage">It's light on your server, and honest about it</h2>
+<p>Raylith came out of cleaning up after other tools: a server with a small system disk, filled by an editor's leftovers. So it puts <b>one program of about 7.5&nbsp;MB</b> in your home folder, and replaces it when there's a new one instead of collecting them. Whatever can get big stays on the project's own disk.</p>
+<p>What it did in a project is written down in that project, in a file you can read: who saved, deleted, committed or uploaded what, and when. Its trash empties itself, and it clears out old versions of Claude Code, which are about 300&nbsp;MB each. Nothing needs root, and nothing listens to the network. <a href="on-your-server.html">Each file it puts there</a></p>
+<p>The agents themselves aren't small. Claude Code takes about 300&nbsp;MB and Codex about 400, wherever you run them from. You install only the ones you want.</p>
+
+<h2 id="wrong-server">It's hard to do it on the wrong server</h2>
+<p>Every server has a color, and it's all over that server's windows: the message box, your messages, the buttons. With live and staging open side by side, you see which is which before you press Send. Live can also have its own rules, such as asking before every command, while staging lets the agent get on with it. <a href="servers.html#colors">Colors</a> · <a href="window.html#settings">Settings per server</a></p>
+
+<h2 id="two-agents">One conversation, either agent</h2>
+<p>Claude and Codex work in the same window, with the same cards, diffs and questions. Stuck with one, or out of its limit for the day? Pick the other's model and it takes over, told what has happened so far. You use the plans you already pay for, and nothing goes through us: there is no Raylith account, and no Raylith server. <a href="conversations.html#switching">Switching agents</a></p>
+
+<h2 id="around-it">What you need around an agent, and not more</h2>
+<p>The files, an editor, diffs, git and terminals are there because you need them to check what an agent did. They're about the same folder on the same server, so a file you select, a line you mark or an error in the terminal can go straight into your message. It's a native app written in Rust, not a web page in a window.</p>
+
+<h2 id="others" data-also="alternatives compare vscode cursor">When something else suits you better</h2>
+<p>Raylith isn't the only one that can work over SSH, and it isn't right for everybody. As of January 2027:</p>
+<ul>
+  <li><b>You write most of the code yourself.</b> Use <a href="https://code.visualstudio.com/docs/remote/ssh">VS Code with Remote SSH</a>, or an editor like it. Raylith has no search across files, no language servers and no extensions.</li>
+  <li><b>You only use Claude.</b> Anthropic's own desktop app <a href="https://code.claude.com/docs/en/desktop-ssh">works over SSH</a> too, and a task there can also go on after you close your laptop.</li>
+  <li><b>You want many different agents on copies of one project.</b> <a href="https://github.com/generalaction/emdash">Emdash</a> runs dozens of kinds, each on its own git worktree, and over SSH as well.</li>
+  <li><b>You're happy in a terminal.</b> An agent in tmux over SSH costs nothing and works.</li>
+  <li><b>Your servers run Windows.</b> Raylith doesn't connect to those yet.</li>
+</ul>
+<p>If you look after a handful of servers, hand agents real work on them, and want to see what's installed there and what was done, Raylith is made for you. It's free and open source under the MIT License, and <a href="start.html">takes a few minutes to try</a>.</p>

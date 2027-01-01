@@ -1,0 +1,161 @@
+<!doctype html>
+<!-- Made by scripts/site/guide.pl from scripts/site/guide/conversations.html: change that one. -->
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Several conversations · The Raylith guide</title>
+  <meta name="description" content="How to run several conversations at once, find the one that needs you, go back to an old one, and move a job between Claude and Codex.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Several conversations · The Raylith guide">
+  <meta property="og:description" content="How to run several conversations at once, find the one that needs you, go back to an old one, and move a job between Claude and Codex.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/guide/conversations.html">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://kaioker.github.io/raylith/guide/conversations.html">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="../assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <script src="../assets/guide.js?v=211f3b65"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="../"><img src="../assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Site">
+      <a href="../">What it is</a>
+      <a href="index.html" aria-current="true">Guide</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="../#install">Install</a>
+  </div>
+</header>
+
+<div class="wrap guide">
+  <aside>
+    <search>
+      <input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <ol id="found" hidden></ol>
+      <p id="count" role="status"></p>
+    </search>
+    <details class="contents" open>
+      <summary>All pages</summary>
+      <h2>Start here</h2>
+      <ul>
+        <li><a href="index.html">The guide</a></li>
+        <li><a href="why.html">Why Raylith</a></li>
+        <li><a href="start.html">First steps</a></li>
+      </ul>
+      <h2>Every day</h2>
+      <ul>
+        <li><a href="servers.html">Servers and connecting</a></li>
+        <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="conversations.html" aria-current="page">Several conversations</a>
+          <ol><li><a href="#new">Starting another</a></li><li><a href="#list">The list</a></li><li><a href="#waiting">Finding the one that needs you</a></li><li><a href="#closing">Closing and stopping</a></li><li><a href="#naming">Naming</a></li><li><a href="#moving">Beside each other</a></li><li><a href="#switching">Switching agents</a></li><li><a href="#differences">What's different with Codex</a></li><li><a href="#usage">How much of your plan is left</a></li></ol></li>
+        <li><a href="files.html">Files and the editor</a></li>
+        <li><a href="terminal.html">Terminals</a></li>
+        <li><a href="git.html">Changes and git</a></li>
+      </ul>
+      <h2>Good to know</h2>
+      <ul>
+        <li><a href="leaving.html">Leave it running</a></li>
+        <li><a href="on-your-server.html">What's on your server</a></li>
+        <li><a href="window.html">The window and settings</a></li>
+        <li><a href="shortcuts.html">Shortcuts and menus</a></li>
+        <li><a href="help.html">When something goes wrong</a></li>
+      </ul>
+    </details>
+    <script>if (innerWidth < 941) document.querySelector(".contents").open = false;</script>
+    <fieldset class="which">
+      <legend>Show shortcuts for</legend>
+      <label><input type="radio" name="which" value="mac"> Mac</label>
+      <label><input type="radio" name="which" value="pc"> Windows, Linux</label>
+    </fieldset>
+  </aside>
+
+  <main>
+    <article>
+      <h1>Several conversations</h1>
+<p class="sub">Each conversation is its own agent at its own job. One can rebuild an index while you ask another about a bug, in the same project or on another server.</p>
+
+<h2 id="new">Starting another</h2>
+<p>Press the <b>+</b> after the last tab, or <span class="mac"><kbd>⌘</kbd><kbd>T</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd></span>. A double-click on the empty part of the tab bar does it too. Right-click either to choose between <b>New Claude</b>, <b>New Codex</b> and <b>New Document</b>.</p>
+<p class="tip"><b>They share the same files.</b> Two agents that edit the same code at the same time get in each other's way. Give them different parts of the project, or let one only look.</p>
+
+<h2 id="list" data-also="resume history old past">The list</h2>
+<p>Click the conversation's name, under the tabs, or press <span class="mac"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>L</kbd></span>.</p>
+<img class="shot" src="../assets/guide-conversations.webp?v=4f8b03f5" width="2400" height="1580" loading="lazy" alt="The conversations menu: a new one, three that are open with one waiting and one working, and past conversations in this folder">
+<ul>
+  <li><b>Open</b> has the ones you haven't closed. It says which are working, which are waiting for you, and how long ago you used the others.</li>
+  <li><b>Past conversations in this folder</b> has the last 40 with Claude, also those you had with <code>claude</code> in a terminal. Click one to go on with it.</li>
+</ul>
+
+<h2 id="waiting">Finding the one that needs you</h2>
+<p><span class="mac"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>A</kbd></span> goes to an agent that's waiting for an answer. Answer it, and press again for the next one. If none is waiting, it goes to one that's working. The bar at the bottom says how many there are, such as <b>1 waiting for you · 1 working</b>, and a click on it does the same. Tabs of working agents have a spinner.</p>
+
+<h2 id="closing">Closing and stopping</h2>
+<ul>
+  <li><b>Closing the tab</b> leaves the conversation running. Find it under <b>Open</b> in the list.</li>
+  <li><b>The × in the list</b> ends it: the agent stops, and it moves to the past conversations. You can still go on with it later, but not with one that Codex is in: that one is gone.</li>
+  <li><b>Stop</b> interrupts what it's doing now. The conversation stays open.</li>
+</ul>
+
+<h2 id="naming" data-also="rename">Naming</h2>
+<p>A conversation is named after your first message. Double-click its tab to call it something else. For Claude's conversations, Claude Code keeps that name too, so you'll see it in <code>claude --resume</code>.</p>
+
+<h2 id="moving">Beside each other</h2>
+<p>Pull a conversation's tab off the bar for a window of its own. Put two side by side, and drop the tab back on the bar when you're done. <a href="window.html#tabs">More about tabs</a></p>
+
+<h2 id="switching" data-also="codex gpt openai chatgpt change">Switching agents</h2>
+<p>A conversation can move from Claude to Codex and back. Between two answers, pick the other agent's model in the model menu, or change <b>Agent</b> beside it. The one that takes over is told what happened since it last spoke, so you don't have to explain it again. Each keeps its own mode and model.</p>
+<p>That's useful when:</p>
+<ul>
+  <li>one is stuck, and you'd like another pair of eyes on it;</li>
+  <li>you've reached the limit of one plan, and the other has room left;</li>
+  <li>you want one to check the other's work.</li>
+</ul>
+
+<h2 id="differences">What's different with Codex</h2>
+<p>Thinking, edits, commands, pictures and permission cards work the same, and a job goes on when you leave. This is different:</p>
+<div class="over"><table>
+  <tr><th></th><th>Claude</th><th>Codex</th></tr>
+  <tr><td>Rewind</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Past conversations in the list</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Still open after the server <a href="leaving.html#how-long">stopped waiting for you</a></td><td>Yes</td><td>No</td></tr>
+  <tr><td>Changing an edit before you allow it</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Refusing with a reason</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Messages while it works</td><td>Yes</td><td>One at a time</td></tr>
+  <tr><td>A suggested next message</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Servers with FreeBSD</td><td>If you can install it there</td><td>No</td></tr>
+</table></div>
+<p>A conversation that moved from one agent to the other counts as Codex's for rewinding, and for being opened again.</p>
+
+<h2 id="usage" data-also="limit quota tokens">How much of your plan is left</h2>
+<p>The bottom right corner shows how much you've used of the limit you're closest to. It turns amber at 80% and red at 95%. Click it for all of them, and when they start again. With Codex in front it shows your ChatGPT plan's limits instead. Looking doesn't use any of your plan.</p>
+    </article>
+    <nav class="turn" aria-label="Before and after this page">
+      <a rel="prev" href="agent.html"><span>Before this</span>Working with the agent</a>
+      <a rel="next" href="files.html"><span>Next</span>Files and the editor</a>
+    </nav>
+  </main>
+</div>
+
+<footer>
+  <div class="status"><b>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <a class="pine" href="https://projectpine.com/"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 1 6.6 8.4h2.2L4.9 13.8h2.5L3 20h7.6v3h2.8v-3H21l-4.4-6.2h2.5l-3.9-5.4h2.2z"/></svg> More by kaioker at projectpine.com</a>
+    <nav aria-label="More">
+      <a href="../">Raylith Editor</a>
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/issues">Report a problem</a>
+      <a href="https://github.com/kaioker/raylith/edit/main/scripts/site/guide/conversations.html">Improve this page</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+</body>
+</html>

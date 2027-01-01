@@ -1,0 +1,73 @@
+title: When something goes wrong
+about: Raylith won't open, a server won't connect, work stops when you leave, the agent won't start or bills an API key: what it means and what to do.
+---
+<p class="sub">Find what you're seeing below. Messages in Raylith can be selected and copied, which helps when you search for one or ask somebody.</p>
+
+<h2 id="wont-open" data-also="gatekeeper smartscreen damaged blocked">Raylith won't open the first time</h2>
+<p>A downloaded copy isn't signed with an Apple or Microsoft certificate, so your system stops it once. The <a href="start.html#install">install command</a> avoids this.</p>
+<ul>
+  <li><b>Mac:</b> try to open it, then go to System Settings, Privacy &amp; Security, and press <b>Open Anyway</b>.</li>
+  <li><b>Windows:</b> press <b>More info</b>, then <b>Run anyway</b>.</li>
+  <li><b>Linux, and nothing happens:</b> it needs a system from 2022 or later (glibc 2.35), and a graphics driver with Vulkan.</li>
+  <li><b>A Mac with an Intel processor:</b> there's no ready-made version. You can <a href="https://github.com/kaioker/raylith#build-run-and-test">build it yourself</a>.</li>
+</ul>
+
+<h2 id="wont-connect" data-also="ssh error timeout refused">A server won't connect</h2>
+<p>Raylith uses your own <code>ssh</code>, so try it in a terminal first: <code>ssh cedar</code>. If that fails too, the problem is between you and the server, and what SSH says there is the place to start.</p>
+<p>If it works there and not here:</p>
+<ul>
+  <li><b>A security key is ignored, on a Mac:</b> the <code>ssh</code> of macOS can't use it. <code>brew install openssh</code> gives you one that can.</li>
+  <li><b>Raylith doesn't ask for your passphrase:</b> it needs OpenSSH 8.4 or later. See yours with <code>ssh -V</code>.</li>
+  <li><b>It says it has no raylithd build for your server:</b> that's a system or processor Raylith doesn't know. It can still be used as <a href="servers.html#ssh-only">ssh only</a>.</li>
+  <li><b>It could not install raylithd:</b> see whether your home folder has room, with <code>df -h ~</code>, and whether you may write there. The server also needs <code>gzip</code>.</li>
+</ul>
+
+<h2 id="stops-when-i-leave" data-also="killed disconnect background logind">It stops when I leave</h2>
+<ol>
+  <li><b>Look at the setting.</b> Under <b>When you leave</b>, <b>Work that's still running</b> should be at <b>Keep going</b>, also under <b>Only on</b> this server.</li>
+  <li><b>See whether it was waiting for you.</b> In <b>Ask</b>, an agent stops at the first question, and then it isn't working but waiting.</li>
+  <li><b>See whether the server ends it.</b> Some Linux servers end everything you run once you log out. This tells you:
+    <pre><code>busctl get-property org.freedesktop.login1 \
+  /org/freedesktop/login1 \
+  org.freedesktop.login1.Manager KillUserProcesses</code></pre>
+    <p>If it says <code>b true</code>, ask whoever looks after the server to add your login to <code>KillExcludeUsers</code> in <code>logind.conf</code>.</p></li>
+  <li><b>Was it a folder on your own computer?</b> There, work always ends with the window.</li>
+</ol>
+
+<h2 id="raylith-stopped">The helper stopped by itself</h2>
+<p>If the window says that other accounts could read Raylith's token, something loosened the permissions of <code>~/.raylith</code>, usually a script that resets a whole home folder. The helper then stops to be safe. Connect again and you get a new password. If it keeps happening, have that script leave <code>~/.raylith</code> alone.</p>
+
+<h2 id="agent-wont-start">The agent won't start, or wants you to sign in</h2>
+<ul>
+  <li><b>Your sign-in has run out:</b> press <b>Sign in</b> on the message, or type <code>/login</code>.</li>
+  <li><b>Claude Code acts up:</b> type <code>/doctor</code>, which has it check itself in the terminal. If it was installed but isn't found, install it again with the button.</li>
+  <li><b>“Claude here bills an API account”:</b> this server is signed in with an API key, so each message costs money. <b>Use my subscription</b> signs you in with your plan.</li>
+  <li><b>Codex can't run here:</b> there's no Codex for FreeBSD. On other servers, <b>Install Codex</b> gets it.</li>
+  <li><b>You've reached your limit:</b> click the usage at the bottom right to see when it starts again, or <a href="conversations.html#switching">go on with the other agent</a>.</li>
+</ul>
+
+<h2 id="wrong-work">The agent made a mess</h2>
+<ol>
+  <li>Press <b>Stop</b>.</li>
+  <li><a href="agent.html#rewind">Rewind</a> to before the message that started it. That brings back what it edited. It isn't there when Codex took part.</li>
+  <li>For what its commands did, look at <a href="git.html#changes">Changes</a> and put back single files from there.</li>
+</ol>
+
+<h2 id="saving">Saving doesn't work, or asks to overwrite</h2>
+<ul>
+  <li><b>“Changed on disk since you opened it”:</b> somebody, or an agent, saved that file too. <b>Cancel</b>, look at what's there now with <code>git diff src/Cart.php</code> in the terminal, and then decide.</li>
+  <li><b>Permission denied:</b> Raylith can do what your login can, and no more. See who owns the file with <b>Inspect</b> in its right-click menu.</li>
+</ul>
+
+<h2 id="open-missing">“open” or “attach” isn't there</h2>
+<p>They only work in Raylith's own terminals, and only on a server. A terminal that was open from before an update may not have them: open a new one. On a server that is a Mac, zsh keeps the system's <code>open</code>.</p>
+
+<h2 id="logs" data-also="debug logs">Looking deeper</h2>
+<ul>
+  <li><b>On the server:</b> <code>~/.raylith/projects/</code> has a folder for each project, with the helper's <code>daemon.log</code>.</li>
+  <li><b>On your computer:</b> when the window itself acts up, on a Mac or Linux, start Raylith from a terminal with <code>RAYLITH_LOG=info</code> set. It then says what happens with its windows and graphics. On a Mac:
+    <pre><code>RAYLITH_LOG=info "/Applications/Raylith Editor.app/Contents/MacOS/raylith"</code></pre></li>
+</ul>
+
+<h2 id="ask" data-also="bug support contact">Still stuck?</h2>
+<p><a href="https://github.com/kaioker/raylith/issues">Open an issue on GitHub</a>. Say what you did, what happened, and which version you have. That's in the settings, at the bottom left. Logs can name your servers and folders, so read them before you paste.</p>

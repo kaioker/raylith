@@ -1,0 +1,72 @@
+title: What's on your server
+about: Every file Raylith puts on a server, what it's for, how it's kept safe and small, and how to remove it.
+---
+<p class="sub">Two folders, the same on every server. One is about Raylith, and only your login can open it. The other is about your project, and lives in it. Both have a <code>README</code> that says what they are, for whoever finds them.</p>
+
+<h2 id="home" data-also="disk space size daemon">In your home folder</h2>
+<pre><code><b>~/.raylith/</b>
+├── README
+├── raylithd             <i>the helper, one copy for all your projects, about 7.5 MB</i>
+├── bin/                 <i>the open and attach commands for your terminals</i>
+├── version, .gitignore  <i>which helper this is, and a note to git to skip it</i>
+├── install-codex.sh     <i>only if you used Install Codex</i>
+└── projects/
+    └── srv+shop/        <i>for the project in /srv/shop</i>
+        ├── folder       <i>the project's path</i>
+        ├── daemon.json  <i>the running helper's port and its password</i>
+        ├── daemon.log   <i>how the helper is doing, at most 512 KB</i>
+        └── open.json    <i>while it's stopped: which conversations to open again</i></code></pre>
+
+<h2 id="project">In the project</h2>
+<pre><code><b>/srv/shop/.raylith/</b>
+├── README
+├── .gitignore           <i>keeps all of this out of your commits</i>
+└── ann/                 <i>one for each login that used it</i>
+    ├── activity.log     <i>what ann did here through Raylith, at most 512 KB</i>
+    ├── trash/           <i>what ann deleted; only ann can open it</i>
+    └── attachments/     <i>what ann gave the agent; only ann can open it</i></code></pre>
+<p>These can get big, and that's why they're here and not in your home folder: home folders are often on a small system disk. Nothing in this folder is ever run.</p>
+
+<h2 id="activity-log">The activity log</h2>
+<p>It's plain text, with one line for each thing that happened:</p>
+<pre><code>2027-01-01 14:02:11  connected
+2027-01-01 14:02:40  sent the agent a message
+2027-01-01 14:05:09  deleted src/Old.php
+2027-01-01 14:06:30  committed 2 files as 4f1c2ab</code></pre>
+<p>It has files saved, made, renamed, deleted, uploaded and attached, commits and pushes, each file an agent changed, and how many commands it ran. It never has what's in a file, a message or a command, because those can hold passwords. What you type in a terminal isn't in it either.</p>
+<p>You and the project's group can read it. You can also change it, so treat it as a record and not as proof.</p>
+
+<h2 id="agents" data-also="size disk space">What the agents bring</h2>
+<p>If you install them, Claude Code and Codex are programs of their own, in your home folder: about 300&nbsp;MB for Claude Code, and 400 for Codex, with 200 more if the server has no Node.js yet. They keep their conversations and sign-ins in <code>~/.claude</code> and <code>~/.codex</code>, as they do without Raylith.</p>
+
+<h2 id="tidy" data-also="disk space storage full size">It cleans up after itself</h2>
+<div class="over"><table>
+  <tr><th>What</th><th>When it goes</th></tr>
+  <tr><td>An older helper</td><td>When you connect with a newer one. If it's busy, it finishes first.</td></tr>
+  <tr><td>Older versions of Claude Code</td><td>When nothing uses them any more</td></tr>
+  <tr><td>Your trash</td><td>After 30 days, or sooner when it's over 200&nbsp;MB, but never within a day</td></tr>
+  <tr><td>Attachments</td><td>After 90 days</td></tr>
+  <tr><td>A project nobody opened for 90 days</td><td>Its folder in <code>~/.raylith</code> goes. The project itself isn't touched.</td></tr>
+</table></div>
+
+<h2 id="safe" data-also="security privacy token telemetry">How it's kept safe</h2>
+<ul>
+  <li><b>It runs as the login you connect with</b>, and can do what that login can. It never asks for more, so don't connect as root if you can help it.</li>
+  <li><b>It doesn't listen to the network.</b> Raylith reaches it through your own SSH connection, with a new password each time the helper starts.</li>
+  <li><b>It watches its own folder.</b> Each second it checks that only you can get into <code>~/.raylith</code>. If the permissions were loosened, it puts them back. If someone else could have read the password, it stops, and the window tells you why.</li>
+  <li><b>It can't be swapped.</b> When you connect, Raylith checks that the helper is exactly the one it came with, and replaces it if it isn't.</li>
+  <li><b>Your sign-ins stay with the agents.</b> Raylith doesn't read or keep them, and nothing is sent to its makers.</li>
+</ul>
+
+<h2 id="api-key" data-also="billing cost subscription charge">Your plan, not an API bill</h2>
+<p>If the server has an <code>ANTHROPIC_API_KEY</code> lying around, Claude Code would normally use it and charge you for each message. Raylith keeps it away from Claude, so it uses your plan.</p>
+
+<h2 id="colleagues">Several people on one server</h2>
+<p>Each login has its own helper, conversations, trash and log, also when you work on the same project. People who share one login share all of it.</p>
+
+<h2 id="remove" data-also="uninstall delete">Removing it</h2>
+<p>Close Raylith's windows on this server. Then stop its helpers, which ends what's still running for all of your projects, and delete both folders. <b>This also deletes your trash and attachments</b>, so see whether there's anything in them you need.</p>
+<pre><code>pkill -u "$(id -un)" raylithd; sleep 2
+rm -rf ~/.raylith
+rm -rf /srv/shop/.raylith/ann</code></pre>
+<p>If you're the only one who used Raylith on the project, you can delete the whole <code>/srv/shop/.raylith</code>. The agents are separate, and stay.</p>

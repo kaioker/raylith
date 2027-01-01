@@ -233,3 +233,105 @@ fn site_hosts() {
     });
     save(&mut cx, w.into(), "site-hosts");
 }
+
+/// What the guide (docs/guide) shows of a window at work on the shop.
+#[test]
+#[ignore]
+fn site_guide() {
+    let d = testkit::local_daemon("site-guide");
+    shop(d.repo().expect("local"));
+    for (key, to) in [("user.name", "Ann"), ("user.email", "ann@example.com")] {
+        let set = std::process::Command::new("git").args(["config", key, to]).current_dir(d.repo().expect("local")).status();
+        assert!(set.expect("git").success(), "git config {key}");
+    }
+    let mut cx = shots::app();
+    let (w, ws) = open(&mut cx, &d, "CEDAR", "/srv/shop", "Purple", (1200., 790.));
+    let tree = cx.update(|cx| ws.read(cx).tree.clone());
+    for dir in ["public", "src", "tests"] {
+        cx.update(|cx| tree.update(cx, |t, cx| t.expand(dir, cx)));
+        shots::run(&mut cx, 400);
+    }
+    cart_fix(&mut cx, &ws);
+    let pane = cx.update(|cx| ws.read(cx).agent.pane.clone());
+    cx.update(|cx| pane.update(cx, |p, cx| p.site_conversations(cx)));
+    save(&mut cx, w.into(), "site-guide-conversations");
+    cx.update(|cx| pane.update(cx, |p, cx| p.site_conversations_done(cx)));
+    // what goes along with a message
+    let log = std::env::temp_dir().join("error.log");
+    std::fs::write(&log, "a line\n").expect("written");
+    cx.update(|cx| {
+        w.update(cx, |_, window, cx| {
+            pane.update(cx, |p, cx| {
+                p.attach(vec![log], window, cx);
+                p.set_tree_selection(vec!["src/Cart.php".into(), "src/Item.php".into()], cx);
+                p.pretend_typed("Customers say checkout failed around noon. Is it in this log?", window, cx);
+            });
+        })
+        .expect("window");
+    });
+    shots::run(&mut cx, 800);
+    save(&mut cx, w.into(), "site-guide-attached");
+    // terminals side by side
+    for cmd in ["clear; printf 'PASS  CartTest\\nPASS  CheckoutTest\\n\\n12 tests, 0 failures\\n'", "printf '\\033]2;npm run dev\\007'; clear; printf 'Watching public/ for changes\\n'; sleep 60"] {
+        cx.update(|cx| ws.update(cx, |w, cx| w.run_in_terminal(cmd, cx)));
+        shots::run(&mut cx, 1200);
+        if cmd.starts_with("clear") {
+            cx.update(|cx| w.update(cx, |ws, window, cx| ws.split_terminal(window, cx)).expect("window"));
+            shots::run(&mut cx, 600);
+        }
+    }
+    save(&mut cx, w.into(), "site-guide-terminals");
+    // an edit to go over before it's made
+    let asked = crate::agent::ReviewRequest { sid: "s".into(), id: "r".into(), path: "src/Cart.php".into(), original: CART.into(), proposed: CART.replace(OLD, NEW) };
+    cx.update(|cx| w.update(cx, |ws, window, cx| ws.open_review(&pane, &asked, window, cx)).expect("window"));
+    shots::run(&mut cx, 1000);
+    save(&mut cx, w.into(), "site-guide-review");
+    // a commit, leaving one file out
+    cx.update(|cx| ws.update(cx, |w, cx| w.show_side(true, cx)));
+    cx.update(|cx| w.update(cx, |ws, window, cx| ws.open_diff("src/Cart.php".into(), window, cx)).expect("window"));
+    shots::run(&mut cx, 1500);
+    cx.update(|cx| {
+        w.update(cx, |ws, window, cx| {
+            ws.git.update(cx, |g, cx| {
+                g.start_commit(window, cx);
+                g.set_commit_message("Stop a cart's total at zero", window, cx);
+                g.tick("tests/CartTest.php".into(), false, cx);
+            });
+        })
+        .expect("window");
+    });
+    shots::run(&mut cx, 500);
+    save(&mut cx, w.into(), "site-guide-commit");
+    cx.update(|cx| {
+        ws.update(cx, |w, cx| {
+            w.git.update(cx, |g, cx| g.cancel_commit(cx));
+            w.show_page(Page::Leaving, cx);
+        })
+    });
+    shots::run(&mut cx, 600);
+    save(&mut cx, w.into(), "site-guide-leaving");
+}
+
+/// Rewind, and the window when the connection is gone.
+#[test]
+#[ignore]
+fn site_guide_back() {
+    let d = testkit::local_daemon("site-guide-back");
+    shop(d.repo().expect("local"));
+    let mut cx = shots::app();
+    let (w, ws) = open(&mut cx, &d, "CEDAR", "/srv/shop", "Purple", (1200., 790.));
+    cart_fix(&mut cx, &ws);
+    let pane = cx.update(|cx| ws.read(cx).agent.pane.clone());
+    cx.update(|cx| pane.update(cx, |p, cx| p.site_rewind(Some(&["src/Cart.php", "tests/CartTest.php"]), cx)));
+    save(&mut cx, w.into(), "site-guide-rewind"); // it has to be drawn before it can scroll
+    cx.update(|cx| pane.update(cx, |p, cx| p.scroll_log(-2000., cx)));
+    save(&mut cx, w.into(), "site-guide-rewind");
+    cx.update(|cx| pane.update(cx, |p, cx| p.site_rewind(None, cx)));
+    cx.update(|cx| {
+        ws.update(cx, |w, cx| {
+            w.lost = true;
+            cx.notify();
+        })
+    });
+    save(&mut cx, w.into(), "site-guide-lost");
+}

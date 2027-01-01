@@ -1,0 +1,139 @@
+<!doctype html>
+<!-- Made by scripts/site/guide.pl from scripts/site/guide/index.html: change that one. -->
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Raylith guide</title>
+  <meta name="description" content="How to use Raylith Editor: your servers, the agent, files, git and terminals, leaving work running, every shortcut, and what to do when something goes wrong.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="The Raylith guide">
+  <meta property="og:description" content="How to use Raylith Editor: your servers, the agent, files, git and terminals, leaving work running, every shortcut, and what to do when something goes wrong.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/guide/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://kaioker.github.io/raylith/guide/">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="../assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <script src="../assets/guide.js?v=211f3b65"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="../"><img src="../assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Site">
+      <a href="../">What it is</a>
+      <a href="index.html" aria-current="true">Guide</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="../#install">Install</a>
+  </div>
+</header>
+
+<div class="wrap guide">
+  <aside>
+    <search>
+      <input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <ol id="found" hidden></ol>
+      <p id="count" role="status"></p>
+    </search>
+    <details class="contents" open>
+      <summary>All pages</summary>
+      <h2>Start here</h2>
+      <ul>
+        <li><a href="index.html" aria-current="page">The guide</a></li>
+        <li><a href="why.html">Why Raylith</a></li>
+        <li><a href="start.html">First steps</a></li>
+      </ul>
+      <h2>Every day</h2>
+      <ul>
+        <li><a href="servers.html">Servers and connecting</a></li>
+        <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="conversations.html">Several conversations</a></li>
+        <li><a href="files.html">Files and the editor</a></li>
+        <li><a href="terminal.html">Terminals</a></li>
+        <li><a href="git.html">Changes and git</a></li>
+      </ul>
+      <h2>Good to know</h2>
+      <ul>
+        <li><a href="leaving.html">Leave it running</a></li>
+        <li><a href="on-your-server.html">What's on your server</a></li>
+        <li><a href="window.html">The window and settings</a></li>
+        <li><a href="shortcuts.html">Shortcuts and menus</a></li>
+        <li><a href="help.html">When something goes wrong</a></li>
+      </ul>
+    </details>
+    <script>if (innerWidth < 941) document.querySelector(".contents").open = false;</script>
+    <fieldset class="which">
+      <legend>Show shortcuts for</legend>
+      <label><input type="radio" name="which" value="mac"> Mac</label>
+      <label><input type="radio" name="which" value="pc"> Windows, Linux</label>
+    </fieldset>
+  </aside>
+
+  <main>
+    <article>
+      <h1>The guide</h1>
+<p class="sub">Everything Raylith does and how to do it. New here? Start with <a href="start.html">First steps</a>. Looking for one thing? Press <kbd>/</kbd> and search.</p>
+
+<h2 id="pages">What's in it</h2>
+<ul class="pages">
+  <li><a href="why.html"><b>Why Raylith</b><span>What it does differently, and when something else suits you better</span></a></li>
+  <li><a href="start.html"><b>First steps</b><span>From nothing to an agent at work on your server</span></a></li>
+  <li><a href="servers.html"><b>Servers and connecting</b><span>Groups, folders, colors, keys and PINs, and machines that take nothing but a terminal</span></a></li>
+  <li><a href="agent.html"><b>Working with the agent</b><span>Asking, giving it files, allowing and refusing, plans, and rewinding</span></a></li>
+  <li><a href="conversations.html"><b>Several conversations</b><span>More than one job at once, and moving a job between Claude and Codex</span></a></li>
+  <li><a href="files.html"><b>Files and the editor</b><span>Selecting, opening, uploading, and getting back what you deleted</span></a></li>
+  <li><a href="terminal.html"><b>Terminals</b><span>Side by side, still there tomorrow, and the open and attach commands</span></a></li>
+  <li><a href="git.html"><b>Changes and git</b><span>Diffs, commits, history, and a first home on GitHub or GitLab</span></a></li>
+  <li><a href="leaving.html"><b>Leave it running</b><span>What goes on without you, for how long, and coming back to it</span></a></li>
+  <li><a href="on-your-server.html"><b>What's on your server</b><span>Each file Raylith puts there, why, and how to remove it all</span></a></li>
+  <li><a href="window.html"><b>The window and settings</b><span>Tabs, the status bar, and each setting</span></a></li>
+  <li><a href="shortcuts.html"><b>Shortcuts and menus</b><span>All of them, for every system</span></a></li>
+  <li><a href="help.html"><b>When something goes wrong</b><span>What the messages mean, and what to do about them</span></a></li>
+</ul>
+
+<h2 id="easy-to-miss">Easy to miss</h2>
+<p>Things people are glad to find, and that nothing on the screen points at.</p>
+<ul>
+  <li><b>One click doesn't open a file, it selects it</b>, and the agent is told which files you selected. A double-click opens. <a href="files.html#selecting">Selecting files</a></li>
+  <li><b>Type <code>attach error.log</code> in a terminal</b> to hand that file to the agent, or <code>open picture.png</code> to see it in a tab. <a href="terminal.html#open-and-attach">Open and attach</a></li>
+  <li><b><span class="mac"><kbd>⌘</kbd><kbd>L</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>L</kbd></span> takes what you selected to the agent</b>, also from a terminal: select an error, press it, and ask. <a href="agent.html#what-it-sees">What goes along</a></li>
+  <li><b>Hover one of your messages</b> to put the code, the conversation or both back to how they were before it. <a href="agent.html#rewind">Rewind</a></li>
+  <li><b><span class="mac"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>A</kbd></span> goes to an agent that's waiting for you.</b> <a href="conversations.html#waiting">Who needs you</a></li>
+  <li><b>Closing a conversation's tab doesn't stop it.</b> It's in the menu under the conversation's name. <a href="conversations.html#closing">Closing and stopping</a></li>
+  <li><b>You can change an edit before you allow it</b>, and your version is what gets saved. <a href="agent.html#review">Review an edit</a></li>
+  <li><b>Pick another agent's model halfway</b> and it takes over the conversation, knowing what happened so far. <a href="conversations.html#switching">Switching agents</a></li>
+  <li><b>Double-click a tab's title</b> to rename the conversation, or the file. <a href="window.html#tabs">Tabs</a></li>
+  <li><b>Pull a tab off the bar</b> and it gets a window of its own. <a href="window.html#tabs">Tabs</a></li>
+  <li><b>Add a comment to your SSH config</b> and a firewall or a switch gets a terminal, with nothing installed on it. <a href="servers.html#ssh-only">SSH only</a></li>
+  <li><b>Deleted files aren't gone.</b> They're in your trash in the project, usually for 30 days. <a href="files.html#trash">Getting a file back</a></li>
+</ul>
+    </article>
+    <nav class="turn" aria-label="Before and after this page">
+      <span></span>
+      <a rel="next" href="why.html"><span>Next</span>Why Raylith</a>
+    </nav>
+  </main>
+</div>
+
+<footer>
+  <div class="status"><b>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <a class="pine" href="https://projectpine.com/"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 1 6.6 8.4h2.2L4.9 13.8h2.5L3 20h7.6v3h2.8v-3H21l-4.4-6.2h2.5l-3.9-5.4h2.2z"/></svg> More by kaioker at projectpine.com</a>
+    <nav aria-label="More">
+      <a href="../">Raylith Editor</a>
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/issues">Report a problem</a>
+      <a href="https://github.com/kaioker/raylith/edit/main/scripts/site/guide/index.html">Improve this page</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+</body>
+</html>

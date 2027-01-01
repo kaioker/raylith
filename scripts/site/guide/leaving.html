@@ -1,0 +1,33 @@
+title: Leave it running
+about: What keeps going on the server when you close the window, how long it waits for you, and what comes back when you connect again.
+---
+<p class="sub">The agent doesn't run in the window, it runs on the server. Close the laptop, lose the network, or quit Raylith: the work goes on.</p>
+
+<h2 id="what-goes-on" data-also="background disconnect tmux screen nohup">What goes on without you</h2>
+<ul>
+  <li><b>An agent at work</b> finishes its job.</li>
+  <li><b>An agent with a question</b> waits for your answer, however long that takes.</li>
+  <li><b>Commands in your terminals</b> run on, such as an import or a server you're trying out. Something you put in the background with <code>&amp;</code> doesn't count as work, though: once the rest is done, it only lasts as long as the server <a href="#how-long">waits for you</a>.</li>
+</ul>
+<p>It needs nothing from you: no command to start it with, and no session to name.</p>
+<p class="tip"><b>Before you walk away,</b> look at the permission mode. In <b>Ask</b> it stops at the first edit, and you come back to a question instead of a result. For a long job, choose <b>Edit automatically</b> or <b>Auto</b>.</p>
+
+<h2 id="coming-back" data-also="reconnect resume restore">Coming back</h2>
+<p>Connect to the same folder, from this computer or another one. The window opens as you left it: the tabs in their order, the folders you had open, the terminals with what they said, and each conversation with everything that happened since. Only diffs, and new documents you never saved, don't come back.</p>
+<p>Text you hadn't sent yet, and files you attached to it, are kept on the computer you typed them on for 90 days. They never go to the server until you press Send.</p>
+
+<h2 id="how-long" data-also="timeout idle">How long it waits for you</h2>
+<p>Once nothing is running and no window is open, the helper on the server stays ready for a while, and then it stops. In the settings, <b>When you leave</b> says how long: 24 hours to begin with, and anything from <b>No time</b> to <b>Always</b>.</p>
+[[shot guide-leaving|The settings under When you leave: Keep going or Stop, and how long the server stays ready, from no time to always]]
+<p>When that time is over, your conversations with Claude are still there, and the window opens with the latest one. Your other tabs and the terminals start fresh, and conversations that Codex was in can't be picked up again.</p>
+
+<h2 id="stop">If you'd rather have it stop</h2>
+<p>Under <b>Work that's still running</b>, choose <b>Stop</b>. Closing your last window on a project, on this computer, then ends what was going on there, also if another computer still has it open. Losing the connection doesn't. You can set it for every server, or only for this one: <a href="window.html#settings">how that works</a>.</p>
+
+<h2 id="what-ends-it">What does end it</h2>
+<ul>
+  <li><b>The server restarts.</b> Work that was going on stops. Your conversations with Claude are still in the list of past ones, to go on with. Those with Codex can't be picked up again.</li>
+  <li><b>The server ends everything you run when you log out.</b> Some are set up that way: see <a href="help.html#stops-when-i-leave">It stops when I leave</a>.</li>
+  <li><b>A folder on your own computer.</b> There, the work ends with the window, and with your computer's sleep it pauses.</li>
+  <li><b>Your plan's limit</b> or a sign-in that has run out. The conversation says so, and you can go on when it's sorted out.</li>
+</ul>

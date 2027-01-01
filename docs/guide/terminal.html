@@ -1,0 +1,145 @@
+<!doctype html>
+<!-- Made by scripts/site/guide.pl from scripts/site/guide/terminal.html: change that one. -->
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terminals · The Raylith guide</title>
+  <meta name="description" content="Terminals on your server that stay when you leave, side by side, with the open and attach commands that bring files to the window and the agent.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Terminals · The Raylith guide">
+  <meta property="og:description" content="Terminals on your server that stay when you leave, side by side, with the open and attach commands that bring files to the window and the agent.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/guide/terminal.html">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://kaioker.github.io/raylith/guide/terminal.html">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="../assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <script src="../assets/guide.js?v=211f3b65"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="../"><img src="../assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Site">
+      <a href="../">What it is</a>
+      <a href="index.html" aria-current="true">Guide</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="../#install">Install</a>
+  </div>
+</header>
+
+<div class="wrap guide">
+  <aside>
+    <search>
+      <input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <ol id="found" hidden></ol>
+      <p id="count" role="status"></p>
+    </search>
+    <details class="contents" open>
+      <summary>All pages</summary>
+      <h2>Start here</h2>
+      <ul>
+        <li><a href="index.html">The guide</a></li>
+        <li><a href="why.html">Why Raylith</a></li>
+        <li><a href="start.html">First steps</a></li>
+      </ul>
+      <h2>Every day</h2>
+      <ul>
+        <li><a href="servers.html">Servers and connecting</a></li>
+        <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="conversations.html">Several conversations</a></li>
+        <li><a href="files.html">Files and the editor</a></li>
+        <li><a href="terminal.html" aria-current="page">Terminals</a>
+          <ol><li><a href="#open-and-attach">Open and attach: from the terminal to the window</a></li><li><a href="#split">More than one</a></li><li><a href="#to-the-agent">Showing the agent what it says</a></li><li><a href="#keys">Mouse and keys</a></li><li><a href="#later">They're still there tomorrow</a></li></ol></li>
+        <li><a href="git.html">Changes and git</a></li>
+      </ul>
+      <h2>Good to know</h2>
+      <ul>
+        <li><a href="leaving.html">Leave it running</a></li>
+        <li><a href="on-your-server.html">What's on your server</a></li>
+        <li><a href="window.html">The window and settings</a></li>
+        <li><a href="shortcuts.html">Shortcuts and menus</a></li>
+        <li><a href="help.html">When something goes wrong</a></li>
+      </ul>
+    </details>
+    <script>if (innerWidth < 941) document.querySelector(".contents").open = false;</script>
+    <fieldset class="which">
+      <legend>Show shortcuts for</legend>
+      <label><input type="radio" name="which" value="mac"> Mac</label>
+      <label><input type="radio" name="which" value="pc"> Windows, Linux</label>
+    </fieldset>
+  </aside>
+
+  <main>
+    <article>
+      <h1>Terminals</h1>
+<p class="sub">The terminal at the bottom is a shell on the server, in your project. <span class="mac"><kbd>⌃</kbd><kbd>`</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>`</kbd></span> shows and hides it. Hiding it stops nothing.</p>
+
+<h2 id="open-and-attach">Open and attach: from the terminal to the window</h2>
+<p>Logs, exports and pictures often land outside your project. Two commands bring them in, from wherever they are on the server. There's nothing to install: terminals in Raylith already have them.</p>
+<pre><code><b>$</b> open /tmp/report/sales.png       <i># see it in a tab</i>
+<b>$</b> open src/Cart.php                <i># edit it, and save it where it is</i>
+<b>$</b> open public/images               <i># show this folder in the explorer</i>
+<b>$</b> open /var/log/shop               <i># a folder somewhere else gets its own window</i>
+
+<b>$</b> attach /var/log/shop/error.log   <i># give it to the agent, with your next message</i></code></pre>
+<p>After <code>attach</code> you stay in the terminal, so you can attach a few more. Each is a chip over the message box until you send it, and its × takes it off.</p>
+<p class="tip"><b>Only on a server.</b> On your own computer <code>open</code> is the system's own command, and it stays that way. The same goes for zsh on a server that is a Mac.</p>
+
+<h2 id="split" data-also="side by side panes">More than one</h2>
+<p>The button at the right of the terminal's bar, or <span class="mac"><kbd>⌘</kbd><kbd>\</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd></span>, opens another beside the ones you have, as many as fit. Drag the line between two to divide the room. The × closes one and ends what's running in it. Each is named after what's running in it, like <b>npm run dev</b>.</p>
+<img class="shot" src="../assets/guide-terminals.webp?v=e1359e19" width="2400" height="1580" loading="lazy" alt="Two terminals side by side: one has run the tests, the other is watching for changes">
+
+<h2 id="to-the-agent">Showing the agent what it says</h2>
+<p>Select the part that matters and press <span class="mac"><kbd>⌘</kbd><kbd>L</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>L</kbd></span>. It goes along with your next message. The other way round, commands in an answer have a button that puts them at your prompt. They run when you press <kbd>Enter</kbd>, not before.</p>
+
+<h2 id="keys">Mouse and keys</h2>
+<div class="over"><table class="keys2">
+  <tr><th>To</th><th>Do this</th></tr>
+  <tr><td>Copy, paste</td><td><span class="mac"><kbd>⌘</kbd><kbd>C</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd></span>, <span class="mac"><kbd>⌘</kbd><kbd>V</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>V</kbd></span></td></tr>
+  <tr><td>Clear it</td><td><span class="mac"><kbd>⌘</kbd><kbd>K</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>K</kbd></span></td></tr>
+  <tr><td>Select a word, or a line</td><td>Double-click, or three clicks</td></tr>
+  <tr><td>Select more, or less</td><td><span class="mac"><kbd>⇧</kbd></span><span class="pc"><kbd>Shift</kbd></span>-click</td></tr>
+  <tr><td>Go to the start or end of the line</td><td><span class="mac"><kbd>⌘</kbd><kbd>←</kbd>, <kbd>⌘</kbd><kbd>→</kbd></span><span class="pc"><kbd>Home</kbd>, <kbd>End</kbd></span></td></tr>
+  <tr><td>Complete a name</td><td><kbd>Tab</kbd></td></tr>
+  <tr><td>Stop what's running</td><td><span class="mac"><kbd>⌃</kbd><kbd>C</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>C</kbd></span></td></tr>
+</table></div>
+
+<h2 id="later" data-also="background persistent">They're still there tomorrow</h2>
+<p>On a server, terminals outlive the window. Close Raylith during a long import, connect again, and the same terminal is there with its last 5,000 lines or so, and the import still going. You don't need <code>screen</code> or <code>tmux</code> for it.</p>
+<ul>
+  <li><b>A command that's running</b> keeps the server from stopping. When it has said nothing for 24 hours it no longer counts, and the time under <a href="leaving.html#how-long">When you leave</a> begins. Something you started with <code>&amp;</code> doesn't count either.</li>
+  <li><b>A shell that's only waiting for you</b> stays for as long as the server is kept ready: 24 hours, unless you chose otherwise. One you never typed in goes with its window.</li>
+  <li><b>On your own computer</b> terminals end with the window.</li>
+</ul>
+<p>A terminal is in one window at a time. Once that window is closed, or its computer is asleep, the terminal is in the next one you open, on any computer. While the first window is still connected, a second one gets a terminal of its own.</p>
+    </article>
+    <nav class="turn" aria-label="Before and after this page">
+      <a rel="prev" href="files.html"><span>Before this</span>Files and the editor</a>
+      <a rel="next" href="git.html"><span>Next</span>Changes and git</a>
+    </nav>
+  </main>
+</div>
+
+<footer>
+  <div class="status"><b>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <a class="pine" href="https://projectpine.com/"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 1 6.6 8.4h2.2L4.9 13.8h2.5L3 20h7.6v3h2.8v-3H21l-4.4-6.2h2.5l-3.9-5.4h2.2z"/></svg> More by kaioker at projectpine.com</a>
+    <nav aria-label="More">
+      <a href="../">Raylith Editor</a>
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/issues">Report a problem</a>
+      <a href="https://github.com/kaioker/raylith/edit/main/scripts/site/guide/terminal.html">Improve this page</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+</body>
+</html>

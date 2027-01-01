@@ -1,0 +1,155 @@
+<!doctype html>
+<!-- Made by scripts/site/guide.pl from scripts/site/guide/start.html: change that one. -->
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>First steps · The Raylith guide</title>
+  <meta name="description" content="Install Raylith, connect to your first server, sign in to an agent and give it a first job.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="First steps · The Raylith guide">
+  <meta property="og:description" content="Install Raylith, connect to your first server, sign in to an agent and give it a first job.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/guide/start.html">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://kaioker.github.io/raylith/guide/start.html">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="../assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <script src="../assets/guide.js?v=211f3b65"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="../"><img src="../assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Site">
+      <a href="../">What it is</a>
+      <a href="index.html" aria-current="true">Guide</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="../#install">Install</a>
+  </div>
+</header>
+
+<div class="wrap guide">
+  <aside>
+    <search>
+      <input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <ol id="found" hidden></ol>
+      <p id="count" role="status"></p>
+    </search>
+    <details class="contents" open>
+      <summary>All pages</summary>
+      <h2>Start here</h2>
+      <ul>
+        <li><a href="index.html">The guide</a></li>
+        <li><a href="why.html">Why Raylith</a></li>
+        <li><a href="start.html" aria-current="page">First steps</a>
+          <ol><li><a href="#install">Install it</a></li><li><a href="#connect">Connect to a server</a></li><li><a href="#agent">Get an agent ready</a></li><li><a href="#first-job">Give it a first job</a></li><li><a href="#then">And then?</a></li><li><a href="#updates">Keeping it up to date</a></li></ol></li>
+      </ul>
+      <h2>Every day</h2>
+      <ul>
+        <li><a href="servers.html">Servers and connecting</a></li>
+        <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="conversations.html">Several conversations</a></li>
+        <li><a href="files.html">Files and the editor</a></li>
+        <li><a href="terminal.html">Terminals</a></li>
+        <li><a href="git.html">Changes and git</a></li>
+      </ul>
+      <h2>Good to know</h2>
+      <ul>
+        <li><a href="leaving.html">Leave it running</a></li>
+        <li><a href="on-your-server.html">What's on your server</a></li>
+        <li><a href="window.html">The window and settings</a></li>
+        <li><a href="shortcuts.html">Shortcuts and menus</a></li>
+        <li><a href="help.html">When something goes wrong</a></li>
+      </ul>
+    </details>
+    <script>if (innerWidth < 941) document.querySelector(".contents").open = false;</script>
+    <fieldset class="which">
+      <legend>Show shortcuts for</legend>
+      <label><input type="radio" name="which" value="mac"> Mac</label>
+      <label><input type="radio" name="which" value="pc"> Windows, Linux</label>
+    </fieldset>
+  </aside>
+
+  <main>
+    <article>
+      <h1>First steps</h1>
+<p class="sub">You need a computer with Raylith on it, a server you can reach with <code>ssh</code>, and a plan for Claude or ChatGPT. You can also try it on a folder of your own computer, with no server at all.</p>
+
+<h2 id="install" data-also="uninstall remove download">Install it</h2>
+<p>On a <b>Mac with Apple silicon</b>, or <b>Linux</b> from 2022 or later, paste this in a terminal:</p>
+<div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
+<p>On <b>Windows 10 or 11</b>, in PowerShell:</p>
+<div class="cmd"><code class="ps">irm https://raw.githubusercontent.com/kaioker/raylith/main/install.ps1 | iex</code><button type="button" data-copy>Copy</button></div>
+<p>On Windows and Linux it installs for you alone, without an administrator. On a Mac it goes in Applications, where your account has to be allowed to put things. There are also <a href="https://github.com/kaioker/raylith/releases/latest">files to download</a>. Those aren't signed with an Apple or Microsoft certificate, so your system warns you the first time: see <a href="help.html#wont-open">Raylith won't open</a>.</p>
+<div class="over"><table>
+  <tr><th>System</th><th>Where it goes</th><th>To remove it</th></tr>
+  <tr><td>Mac</td><td><code>/Applications/Raylith Editor.app</code></td><td>Drag it to the Trash</td></tr>
+  <tr><td>Linux</td><td><code>~/.local/share/raylith-editor</code>, your applications menu, and the command <code>raylith</code></td><td><code>sh ~/.local/share/raylith-editor/install.sh remove</code></td></tr>
+  <tr><td>Windows</td><td><code>%LOCALAPPDATA%\Programs\Raylith Editor</code> and the Start menu</td><td>Settings, Apps</td></tr>
+</table></div>
+
+<h2 id="connect">Connect to a server</h2>
+<ol>
+  <li><b>Open Raylith.</b> On the left are the servers in your <code>~/.ssh/config</code>, with <b>This computer</b> first. A server that isn't in the list can be typed in the form: <code>ann@cedar.example.com</code>.</li>
+  <li><b>Click a server.</b> Its home folder is filled in on the right.</li>
+  <li><b>Type where your project is</b>, such as <code>/srv/shop</code>. Folders on the server are suggested as you type: <kbd>Tab</kbd> takes the first one and looks inside it.</li>
+  <li><b>Press Connect.</b> If SSH wants a passphrase, a PIN or a touch of your security key, it asks in the window.</li>
+</ol>
+<p>The first time, Raylith puts its helper on the server, a program of about 7.5&nbsp;MB, and that takes a moment. Next time the folder is in the list: double-click it.</p>
+<p class="tip"><b>What the server needs.</b> Linux, macOS or FreeBSD, with <code>git</code>, <code>gzip</code>, and <code>curl</code> or <code>wget</code>. You don't need to be root, and nothing has to be installed beforehand.</p>
+
+<h2 id="agent" data-also="login sign in subscription">Get an agent ready</h2>
+<p>If the server doesn't have the agent yet, the conversation says so and offers to install it. The command it runs is under the button, and the install happens in the terminal below, in your home folder and without sudo.</p>
+<ul>
+  <li><b>Install Claude Code</b> runs Anthropic's installer, then opens Claude's sign-in page in your browser. Paste the code it gives you into the box in Raylith. On your own computer there's usually no code.</li>
+  <li><b>Install Codex</b> gets OpenAI's Codex. Pick <b>Agent: Codex</b> under the message box to see it. It signs in with your first message: a page opens, and the code to type there is copied for you.</li>
+</ul>
+<p>You sign in once per server, with the plan you already have. Raylith never sees or keeps your password.</p>
+
+<h2 id="first-job">Give it a first job</h2>
+<ol>
+  <li><b>Choose how much it may do</b> under the message box, at <b>Permission mode</b>. Claude starts in <b>Auto</b>, which works by itself. <b>Ask</b> is a good first choice: it asks before each edit and each command.</li>
+  <li><b>Say what you want</b>, as you'd say it to a colleague: “Some orders come out at less than zero. Find out why and fix it.” <kbd>Enter</kbd> sends it, and <kbd>Shift</kbd><kbd>Enter</kbd> starts a new line.</li>
+  <li><b>Answer when it asks.</b> An edit shows as a diff. A command shows as it will be run.</li>
+  <li><b>Look at the result.</b> The last message of a job has a border in the server's color. <b>Changes</b>, at the top left, lists every file that's different.</li>
+  <li><b>Commit it</b> from there, or hover your message and <a href="agent.html#rewind">rewind</a> if it went wrong.</li>
+</ol>
+<img class="shot" src="../assets/hero.webp?v=94daf78c" width="2400" height="1580" loading="lazy" alt="A finished job: the agent says what it found, shows the lines it changed and the test it ran, with the files on the left and a terminal below">
+<p class="under">A finished job. The thinking, the edit and the command each have their own card, and the answer has the border.</p>
+
+<h2 id="then">And then?</h2>
+<p>Close the laptop, if you like: <a href="leaving.html">it goes on without you</a>. The <a href="index.html#easy-to-miss">things that are easy to miss</a> are worth two minutes, and <a href="agent.html">Working with the agent</a> has the rest.</p>
+
+<h2 id="updates" data-also="upgrade version">Keeping it up to date</h2>
+<p>Raylith asks GitHub for the newest version each time it starts, and sends nothing about you. If there is one, <b>Update</b> downloads it, checks that it carries Raylith's own signature, and restarts with the same folders open. <b>Later</b> leaves it for next time. To look for one yourself, use <b>Check for Updates…</b>, in the <b>Raylith Editor</b> menu on a Mac and in <b>Help</b> elsewhere.</p>
+<p>Servers need no looking after: the next time you connect, each gets the helper that belongs to your version.</p>
+    </article>
+    <nav class="turn" aria-label="Before and after this page">
+      <a rel="prev" href="why.html"><span>Before this</span>Why Raylith</a>
+      <a rel="next" href="servers.html"><span>Next</span>Servers and connecting</a>
+    </nav>
+  </main>
+</div>
+
+<footer>
+  <div class="status"><b>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <a class="pine" href="https://projectpine.com/"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 1 6.6 8.4h2.2L4.9 13.8h2.5L3 20h7.6v3h2.8v-3H21l-4.4-6.2h2.5l-3.9-5.4h2.2z"/></svg> More by kaioker at projectpine.com</a>
+    <nav aria-label="More">
+      <a href="../">Raylith Editor</a>
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/issues">Report a problem</a>
+      <a href="https://github.com/kaioker/raylith/edit/main/scripts/site/guide/start.html">Improve this page</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+</body>
+</html>

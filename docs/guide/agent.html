@@ -1,0 +1,207 @@
+<!doctype html>
+<!-- Made by scripts/site/guide.pl from scripts/site/guide/agent.html: change that one. -->
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Working with the agent · The Raylith guide</title>
+  <meta name="description" content="How to ask, give the agent files and pictures, choose what it may do, review its edits, answer its questions, and undo what went wrong.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Working with the agent · The Raylith guide">
+  <meta property="og:description" content="How to ask, give the agent files and pictures, choose what it may do, review its edits, answer its questions, and undo what went wrong.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/guide/agent.html">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://kaioker.github.io/raylith/guide/agent.html">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="../assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <script src="../assets/guide.js?v=211f3b65"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="../"><img src="../assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Site">
+      <a href="../">What it is</a>
+      <a href="index.html" aria-current="true">Guide</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="../#install">Install</a>
+  </div>
+</header>
+
+<div class="wrap guide">
+  <aside>
+    <search>
+      <input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <ol id="found" hidden></ol>
+      <p id="count" role="status"></p>
+    </search>
+    <details class="contents" open>
+      <summary>All pages</summary>
+      <h2>Start here</h2>
+      <ul>
+        <li><a href="index.html">The guide</a></li>
+        <li><a href="why.html">Why Raylith</a></li>
+        <li><a href="start.html">First steps</a></li>
+      </ul>
+      <h2>Every day</h2>
+      <ul>
+        <li><a href="servers.html">Servers and connecting</a></li>
+        <li><a href="agent.html" aria-current="page">Working with the agent</a>
+          <ol><li><a href="#asking">Asking</a></li><li><a href="#what-it-sees">What goes along with your message</a></li><li><a href="#attach">Giving it files and pictures</a></li><li><a href="#modes">How much it may do</a></li><li><a href="#allowing">When it asks</a></li><li><a href="#reading">Reading along</a></li><li><a href="#rewind">Rewind: take it back</a></li><li><a href="#models">Models, and how full it is</a></li><li><a href="#commands">Commands</a></li><li><a href="#not-sent">A message that didn't get there</a></li></ol></li>
+        <li><a href="conversations.html">Several conversations</a></li>
+        <li><a href="files.html">Files and the editor</a></li>
+        <li><a href="terminal.html">Terminals</a></li>
+        <li><a href="git.html">Changes and git</a></li>
+      </ul>
+      <h2>Good to know</h2>
+      <ul>
+        <li><a href="leaving.html">Leave it running</a></li>
+        <li><a href="on-your-server.html">What's on your server</a></li>
+        <li><a href="window.html">The window and settings</a></li>
+        <li><a href="shortcuts.html">Shortcuts and menus</a></li>
+        <li><a href="help.html">When something goes wrong</a></li>
+      </ul>
+    </details>
+    <script>if (innerWidth < 941) document.querySelector(".contents").open = false;</script>
+    <fieldset class="which">
+      <legend>Show shortcuts for</legend>
+      <label><input type="radio" name="which" value="mac"> Mac</label>
+      <label><input type="radio" name="which" value="pc"> Windows, Linux</label>
+    </fieldset>
+  </aside>
+
+  <main>
+    <article>
+      <h1>Working with the agent</h1>
+<p class="sub">You say what should happen, and the agent reads, edits and runs commands in your project until it's done. This page is about everything around that: what it gets to see, what it may do, and how to take something back.</p>
+
+<h2 id="asking">Asking</h2>
+<p>Type in the message box and press <kbd>Enter</kbd>. <kbd>Shift</kbd><kbd>Enter</kbd> starts a new line. <span class="mac"><kbd>⌘</kbd><kbd>L</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>L</kbd></span> puts you in the box from anywhere.</p>
+<ul>
+  <li><b><code>@</code> names a file or folder.</b> Type a few letters of it after the <code>@</code>, choose with <kbd>↑</kbd> <kbd>↓</kbd>, and take it with <kbd>Enter</kbd> or <kbd>Tab</kbd>.</li>
+  <li><b><code>/</code> lists commands</b>: <a href="#commands">see below</a>.</li>
+  <li><b>A suggestion in grey</b> may be waiting in the empty box after an answer: what you might say next. <kbd>Tab</kbd> puts it there, to change or send. Claude does this, if your Claude Code is recent enough.</li>
+  <li><b>You needn't wait for it to finish.</b> Send Claude another message while it works, and it reads it when it gets there. Codex takes one message at a time.</li>
+</ul>
+<p>To stop it, press <b>Stop</b>. What it has done so far stays done.</p>
+
+<h2 id="what-it-sees" data-also="context selection">What goes along with your message</h2>
+<p>The agent is told what you're looking at, so “fix this” means something. Whatever goes along is shown as a chip above the message box.</p>
+<img class="shot" src="../assets/guide-attached.webp?v=1c330642" width="2400" height="1580" loading="lazy" alt="The message box with two chips above it: two selected files, and an attached error log">
+<ul>
+  <li><b>The file you last looked at</b>, and the lines you selected in it.</li>
+  <li><b>Files and folders you selected</b> on the left.</li>
+  <li><b>Files you attached.</b></li>
+</ul>
+<p>The first two send the names and the lines you selected, not whole files: the agent opens what it needs. Click one of those chips to cross it out, and again to share it after all. What you attached has an × to take it off.</p>
+<p class="tip"><b>An error in the terminal?</b> Select it and press <span class="mac"><kbd>⌘</kbd><kbd>L</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>L</kbd></span>. It goes along as a chip called <b>terminal output</b>, and you can type your question right away. Pressed in the explorer, the same key puts the names of the files you selected in your message.</p>
+
+<h2 id="attach" data-also="screenshot image upload paste">Giving it files and pictures</h2>
+<ul>
+  <li><b>From your computer:</b> press <b>Attach</b>, or drop files and folders on the conversation.</li>
+  <li><b>A picture you copied:</b> save it as a file first. Raylith can't paste pictures yet.</li>
+  <li><b>From anywhere on the server:</b> type <code>attach /var/log/shop/error.log</code> in a terminal. <a href="terminal.html#open-and-attach">More about that</a></li>
+</ul>
+<p>A PNG, JPEG, GIF or WebP of up to 5&nbsp;MB goes inside the message. Anything else is uploaded to your own folder in the project, and the agent is told where it is. Those copies are deleted after 90 days.</p>
+
+<h2 id="modes" data-also="approve permissions accept edits yolo bypass">How much it may do</h2>
+<p><b>Permission mode</b>, under the box, decides what it does without asking. New conversations with Claude start in <b>Auto</b>. You can change it halfway through a job.</p>
+<div class="over"><table>
+  <tr><th>Mode</th><th>What it does</th><th>Good for</th></tr>
+  <tr><td>Ask</td><td>Asks before it edits a file or runs a command.</td><td>A live server, or a project you don't know yet</td></tr>
+  <tr><td>Edit automatically</td><td>Edits files by itself, asks before it runs anything else.</td><td>Most work, with git to fall back on</td></tr>
+  <tr><td>Plan</td><td>Looks around and proposes. Changes nothing until you agree.</td><td>Big changes, and finding out how something works</td></tr>
+  <tr><td>Auto</td><td>Works by itself, with a safety check on what it does.</td><td>Long jobs you want to leave alone</td></tr>
+</table></div>
+<p>These are Claude's. Codex has its own list, in the same place, called <b>Mode</b>. What a new conversation starts with is in the <a href="window.html#settings">settings</a>, for every server or just one.</p>
+
+<h2 id="allowing" data-also="approve permission prompt">When it asks</h2>
+<p>The question is a card in the conversation, with the command or the edit in it.</p>
+<ul>
+  <li><b>Allow</b> lets it do this one thing.</li>
+  <li><b>Deny</b> refuses, and the agent looks for another way.</li>
+  <li><b>Tell Claude instead…</b> refuses and says why, which is often quicker: “use the staging database”.</li>
+</ul>
+<p>On a server it waits for as long as you need, also when your computer is off, unless you've chosen to have work <a href="leaving.html#stop">stop when you leave</a>.</p>
+
+<h3 id="review">Look at an edit first, or change it</h3>
+<p>An edit shows as a diff in its card. With Claude, <b>Review &amp; edit…</b> opens it in a tab, with the old file and the new one side by side.</p>
+<img class="shot" src="../assets/guide-review.webp?v=0b3238d1" width="2400" height="1580" loading="lazy" alt="An edit to Cart.php under review: the old lines and the new ones side by side, with Accept and Reject">
+<p><b>Edit Claude's version</b> lets you change the new one yourself. <b>Accept with my changes</b> then saves yours instead of Claude's. Closed the tab? The same button opens it again.</p>
+
+<h3 id="plans">Plans and questions</h3>
+<p>In <b>Plan</b>, the agent ends with a plan. <b>Approve, edit automatically</b> and <b>Approve, ask before edits</b> both start the work. <b>Keep planning…</b> sends your remarks and gets you a new plan.</p>
+<p>Sometimes it asks you to choose. Click an answer, and that's it. When there are several questions, or you may choose more than one answer, press <b>Answer</b> when you're done. <b>Skip</b> leaves it up to the agent.</p>
+
+<h2 id="reading">Reading along</h2>
+<ul>
+  <li><b>Where it is:</b> the strip under the tabs says what it's doing now, and the message box shows how long it has been at it.</li>
+  <li><b>An answer stops moving</b> once its first line reaches the top, so you can read while it's still being written. Scroll up and the conversation stays where you put it. <b>Jump to current</b> brings you back.</li>
+  <li><b>Thinking, edits and commands open and fold</b> with a click on their first line. An open command folds with the arrow at its right. Folding one folds all of its kind, in every conversation, until you open one again. A command that fails opens by itself.</li>
+  <li><b>Code has buttons.</b> One copies it. On commands, another puts them at the terminal's prompt, where you press <kbd>Enter</kbd> to run them.</li>
+  <li><b>A link to a file</b> in an answer opens it, at the line if it names one.</li>
+  <li><b>Back to what you asked:</b> <b>↑ Prompt</b> over the conversation, or <span class="mac"><kbd>⌥</kbd><kbd>↑</kbd></span><span class="pc"><kbd>Alt</kbd><kbd>Up</kbd></span>, goes to your last message, and again to the one before. <span class="mac"><kbd>⌥</kbd><kbd>↓</kbd></span><span class="pc"><kbd>Alt</kbd><kbd>Down</kbd></span> goes the other way.</li>
+</ul>
+
+<h2 id="rewind" data-also="undo revert restore go back checkpoint">Rewind: take it back</h2>
+<p>Hover one of your messages and press <b>Rewind</b> under it. You see which files would change back before anything happens.</p>
+<img class="shot" src="../assets/guide-rewind.webp?v=4a8e721b" width="2400" height="1580" loading="lazy" alt="The Rewind card: it names the two files it would restore, and offers code and conversation, conversation only, or code only">
+<ul>
+  <li><b>Code and conversation:</b> as if you never sent it. Your message comes back in the box, to put differently.</li>
+  <li><b>Conversation only:</b> keeps the files, but the agent forgets what came after.</li>
+  <li><b>Code only:</b> puts the files back, and the agent still knows what it tried.</li>
+</ul>
+<p>If there are no files to put back, there's just <b>Rewind conversation</b>. Press <b>Stop</b> first if the agent is still working. The old conversation isn't lost either: once you've sent your next message, it's in the list of past ones.</p>
+<p class="tip"><b>It knows the agent's edits, not what its commands did.</b> A file that a script deleted, or a change to a database, doesn't come back with a rewind. Commit before a big job. Rewind is there for Claude, and not in a conversation that has been with Codex.</p>
+
+<h2 id="models" data-also="opus sonnet haiku context tokens full memory">Models, and how full it is</h2>
+<p>The menu beside the permission mode picks the model. The meter at the top right of the conversation shows how much of the agent's memory it takes up. When it's full, Claude sums up what came before by itself. <code>/compact</code> has it do that now, and a new conversation starts afresh.</p>
+
+<h2 id="commands">Commands</h2>
+<p>Type <code>/</code> at the start of a message for the list. It has the agent's own commands on this server, and any you, your skills or your plugins added.</p>
+<div class="over"><table>
+  <tr><th>Command</th><th>What it does</th></tr>
+  <tr><td><code>/clear</code>, <code>/new</code></td><td>Starts a new conversation</td></tr>
+  <tr><td><code>/resume</code></td><td>Lists the conversations in this folder, to open one again</td></tr>
+  <tr><td><code>/model opus</code></td><td>Changes the model: <code>opus</code>, <code>sonnet</code>, <code>haiku</code> or <code>default</code></td></tr>
+  <tr><td><code>/plan</code></td><td>Goes to Plan mode</td></tr>
+  <tr><td><code>/login</code></td><td>Signs in again</td></tr>
+  <tr><td><code>/doctor</code></td><td>Checks the Claude Code install, in the terminal</td></tr>
+  <tr><td><code>/help</code></td><td>Lists the commands</td></tr>
+  <tr><td><code>/compact</code>, <code>/context</code>, <code>/init</code>, …</td><td>Go to Claude Code itself</td></tr>
+</table></div>
+<p>In a conversation with Codex, <code>/model</code>, <code>/plan</code>, <code>/login</code> and <code>/doctor</code> go to Codex.</p>
+
+<h2 id="not-sent">A message that didn't get there</h2>
+<p>One that's slow to arrive is a dashed outline marked <b>Sending…</b>. If it fails, it stays above the message box and says why, with <b>Send again</b>, <b>Edit</b> and <b>Discard</b>. What you were still typing is kept too, if you close the window or lose the connection: it's there when you open the project again.</p>
+<p>To see when the agent has picked up each message, turn on <b>Show when a message is waiting</b> in the settings, under <b>Look</b>.</p>
+    </article>
+    <nav class="turn" aria-label="Before and after this page">
+      <a rel="prev" href="servers.html"><span>Before this</span>Servers and connecting</a>
+      <a rel="next" href="conversations.html"><span>Next</span>Several conversations</a>
+    </nav>
+  </main>
+</div>
+
+<footer>
+  <div class="status"><b>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <a class="pine" href="https://projectpine.com/"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 1 6.6 8.4h2.2L4.9 13.8h2.5L3 20h7.6v3h2.8v-3H21l-4.4-6.2h2.5l-3.9-5.4h2.2z"/></svg> More by kaioker at projectpine.com</a>
+    <nav aria-label="More">
+      <a href="../">Raylith Editor</a>
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/issues">Report a problem</a>
+      <a href="https://github.com/kaioker/raylith/edit/main/scripts/site/guide/agent.html">Improve this page</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+</body>
+</html>

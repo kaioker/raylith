@@ -1,0 +1,54 @@
+title: The window and settings
+about: Tabs, moving them between windows, what the status bar says, and every setting, for all servers or just one.
+---
+<p class="sub">A window is one folder on one server. The conversation comes first, with the files on the left, the terminal below, and a bar at the bottom that says where you are.</p>
+
+<h2 id="tabs">Tabs</h2>
+<p>Conversations, files, diffs and documents are all tabs.</p>
+<ul>
+  <li><b>Reorder</b> them by dragging.</li>
+  <li><b>Pull one off the bar</b> and it gets its own window. Drop it on the bar of another window on the same project to move it there. Unsaved changes and half-written messages go along.</li>
+  <li><b>Double-click the title</b> to rename: a conversation, a file on the server, or a new document.</li>
+  <li><b>Right-click</b> for <b>Close Others</b>, <b>Close All</b> and <b>Move to New Window</b>.</li>
+  <li><b>Close several in a row</b> without moving the mouse: the next × slides under it.</li>
+  <li>[[⌘ 1 – 9|Alt 1 – 9]] goes to a tab by its place, and [[⌃ Tab|Ctrl Tab]] to the next one.</li>
+</ul>
+
+<h2 id="top-bar">The top bar</h2>
+<p>At the right are three buttons. The <b>house</b> disconnects and goes back to your servers. The <b>window</b> opens a new one. The <b>gear</b> opens the settings. On Windows and Linux the menus are in this bar too.</p>
+
+<h2 id="status-bar">The bar at the bottom</h2>
+<p>From left to right:</p>
+<div class="over"><table>
+  <tr><th>What</th><th>Click it to</th></tr>
+  <tr><td>The server's name, in its color</td><td>Change the color</td></tr>
+  <tr><td>Its system, such as <code>linux</code></td><td></td></tr>
+  <tr><td>The branch, and how many files changed</td><td>Go to Changes</td></tr>
+  <tr><td>Line, column and language, in an editor</td><td></td></tr>
+  <tr><td>Agents working, or waiting for you</td><td>Go to the next one waiting</td></tr>
+  <tr><td>This conversation's model and permission mode</td><td></td></tr>
+  <tr><td>How full the conversation is</td><td></td></tr>
+  <tr><td>How much of your plan you've used</td><td>See every limit, and when it starts again</td></tr>
+  <tr><td>The agent's version, and your plan</td><td>See your plan on the web</td></tr>
+</table></div>
+
+<h2 id="room">Making room</h2>
+<p>[[⌘ B|Ctrl Shift B]] hides the left side, and [[⌃ `|Ctrl `]] the terminal. Drag the lines between the parts to size them. Raylith remembers the sizes, and opens where its window last was.</p>
+
+<h2 id="settings" data-also="preferences options override">Settings</h2>
+<p>The gear, or [[⌘ ,|Ctrl ,]]. A small window beside the choices acts out what you pick. What you change counts right away.</p>
+[[shot settings|The settings, under Agents: who a new conversation starts with, its model and what it may do, with a preview]]
+<div class="over"><table>
+  <tr><th>Tab</th><th>What you choose there</th></tr>
+  <tr><td>Agents</td><td>Who a new conversation starts with, and the model and permission mode of each agent</td></tr>
+  <tr><td>When you leave</td><td>Whether work goes on, and how long the server stays ready for you</td></tr>
+  <tr><td>Look</td><td>This server's color, the one new servers get, and whether a message shows that it's waiting to be picked up</td></tr>
+  <tr><td>Git</td><td>Where this project lives, whether new repositories are private, and the name of their first branch</td></tr>
+</table></div>
+
+<h3 id="per-server">For every server, or only this one</h3>
+<p>The first two tabs start with a switch. <b>Everywhere</b> is for every server that has nothing of its own. <b>Only on CEDAR</b> is for the one you're on, and goes first there. <b>Reset</b> takes that away again.</p>
+<p>Say you want Claude to edit by itself, but not on your live server. Choose <b>Edit automatically</b> under <b>Everywhere</b>. Then, with a window open on the live server, choose <b>Ask</b> under <b>Only on</b> that one.</p>
+
+<h2 id="kept" data-also="config folder">Where settings are kept</h2>
+<p>On your own computer, in Raylith's folder among your system's settings: <code>settings.json</code>, <code>colors.json</code> for the servers' colors, <code>state.json</code> for the folders you opened, and <code>drafts</code> for what you hadn't sent. They don't go to your servers, or to us.</p>

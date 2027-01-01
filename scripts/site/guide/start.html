@@ -1,0 +1,53 @@
+title: First steps
+about: Install Raylith, connect to your first server, sign in to an agent and give it a first job.
+---
+<p class="sub">You need a computer with Raylith on it, a server you can reach with <code>ssh</code>, and a plan for Claude or ChatGPT. You can also try it on a folder of your own computer, with no server at all.</p>
+
+<h2 id="install" data-also="uninstall remove download">Install it</h2>
+<p>On a <b>Mac with Apple silicon</b>, or <b>Linux</b> from 2022 or later, paste this in a terminal:</p>
+<div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
+<p>On <b>Windows 10 or 11</b>, in PowerShell:</p>
+<div class="cmd"><code class="ps">irm https://raw.githubusercontent.com/kaioker/raylith/main/install.ps1 | iex</code><button type="button" data-copy>Copy</button></div>
+<p>On Windows and Linux it installs for you alone, without an administrator. On a Mac it goes in Applications, where your account has to be allowed to put things. There are also <a href="https://github.com/kaioker/raylith/releases/latest">files to download</a>. Those aren't signed with an Apple or Microsoft certificate, so your system warns you the first time: see <a href="help.html#wont-open">Raylith won't open</a>.</p>
+<div class="over"><table>
+  <tr><th>System</th><th>Where it goes</th><th>To remove it</th></tr>
+  <tr><td>Mac</td><td><code>/Applications/Raylith Editor.app</code></td><td>Drag it to the Trash</td></tr>
+  <tr><td>Linux</td><td><code>~/.local/share/raylith-editor</code>, your applications menu, and the command <code>raylith</code></td><td><code>sh ~/.local/share/raylith-editor/install.sh remove</code></td></tr>
+  <tr><td>Windows</td><td><code>%LOCALAPPDATA%\Programs\Raylith Editor</code> and the Start menu</td><td>Settings, Apps</td></tr>
+</table></div>
+
+<h2 id="connect">Connect to a server</h2>
+<ol>
+  <li><b>Open Raylith.</b> On the left are the servers in your <code>~/.ssh/config</code>, with <b>This computer</b> first. A server that isn't in the list can be typed in the form: <code>ann@cedar.example.com</code>.</li>
+  <li><b>Click a server.</b> Its home folder is filled in on the right.</li>
+  <li><b>Type where your project is</b>, such as <code>/srv/shop</code>. Folders on the server are suggested as you type: [[Tab]] takes the first one and looks inside it.</li>
+  <li><b>Press Connect.</b> If SSH wants a passphrase, a PIN or a touch of your security key, it asks in the window.</li>
+</ol>
+<p>The first time, Raylith puts its helper on the server, a program of about 7.5&nbsp;MB, and that takes a moment. Next time the folder is in the list: double-click it.</p>
+<p class="tip"><b>What the server needs.</b> Linux, macOS or FreeBSD, with <code>git</code>, <code>gzip</code>, and <code>curl</code> or <code>wget</code>. You don't need to be root, and nothing has to be installed beforehand.</p>
+
+<h2 id="agent" data-also="login sign in subscription">Get an agent ready</h2>
+<p>If the server doesn't have the agent yet, the conversation says so and offers to install it. The command it runs is under the button, and the install happens in the terminal below, in your home folder and without sudo.</p>
+<ul>
+  <li><b>Install Claude Code</b> runs Anthropic's installer, then opens Claude's sign-in page in your browser. Paste the code it gives you into the box in Raylith. On your own computer there's usually no code.</li>
+  <li><b>Install Codex</b> gets OpenAI's Codex. Pick <b>Agent: Codex</b> under the message box to see it. It signs in with your first message: a page opens, and the code to type there is copied for you.</li>
+</ul>
+<p>You sign in once per server, with the plan you already have. Raylith never sees or keeps your password.</p>
+
+<h2 id="first-job">Give it a first job</h2>
+<ol>
+  <li><b>Choose how much it may do</b> under the message box, at <b>Permission mode</b>. Claude starts in <b>Auto</b>, which works by itself. <b>Ask</b> is a good first choice: it asks before each edit and each command.</li>
+  <li><b>Say what you want</b>, as you'd say it to a colleague: “Some orders come out at less than zero. Find out why and fix it.” [[Enter]] sends it, and [[Shift Enter]] starts a new line.</li>
+  <li><b>Answer when it asks.</b> An edit shows as a diff. A command shows as it will be run.</li>
+  <li><b>Look at the result.</b> The last message of a job has a border in the server's color. <b>Changes</b>, at the top left, lists every file that's different.</li>
+  <li><b>Commit it</b> from there, or hover your message and <a href="agent.html#rewind">rewind</a> if it went wrong.</li>
+</ol>
+[[shot hero|A finished job: the agent says what it found, shows the lines it changed and the test it ran, with the files on the left and a terminal below]]
+<p class="under">A finished job. The thinking, the edit and the command each have their own card, and the answer has the border.</p>
+
+<h2 id="then">And then?</h2>
+<p>Close the laptop, if you like: <a href="leaving.html">it goes on without you</a>. The <a href="index.html#easy-to-miss">things that are easy to miss</a> are worth two minutes, and <a href="agent.html">Working with the agent</a> has the rest.</p>
+
+<h2 id="updates" data-also="upgrade version">Keeping it up to date</h2>
+<p>Raylith asks GitHub for the newest version each time it starts, and sends nothing about you. If there is one, <b>Update</b> downloads it, checks that it carries Raylith's own signature, and restarts with the same folders open. <b>Later</b> leaves it for next time. To look for one yourself, use <b>Check for Updates…</b>, in the <b>Raylith Editor</b> menu on a Mac and in <b>Help</b> elsewhere.</p>
+<p>Servers need no looking after: the next time you connect, each gets the helper that belongs to your version.</p>

@@ -1,0 +1,175 @@
+<!doctype html>
+<!-- Made by scripts/site/guide.pl from scripts/site/guide/help.html: change that one. -->
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>When something goes wrong · The Raylith guide</title>
+  <meta name="description" content="Raylith won't open, a server won't connect, work stops when you leave, the agent won't start or bills an API key: what it means and what to do.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="When something goes wrong · The Raylith guide">
+  <meta property="og:description" content="Raylith won't open, a server won't connect, work stops when you leave, the agent won't start or bills an API key: what it means and what to do.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/guide/help.html">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://kaioker.github.io/raylith/guide/help.html">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="../assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <script src="../assets/guide.js?v=211f3b65"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="../"><img src="../assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Site">
+      <a href="../">What it is</a>
+      <a href="index.html" aria-current="true">Guide</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="../#install">Install</a>
+  </div>
+</header>
+
+<div class="wrap guide">
+  <aside>
+    <search>
+      <input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <ol id="found" hidden></ol>
+      <p id="count" role="status"></p>
+    </search>
+    <details class="contents" open>
+      <summary>All pages</summary>
+      <h2>Start here</h2>
+      <ul>
+        <li><a href="index.html">The guide</a></li>
+        <li><a href="why.html">Why Raylith</a></li>
+        <li><a href="start.html">First steps</a></li>
+      </ul>
+      <h2>Every day</h2>
+      <ul>
+        <li><a href="servers.html">Servers and connecting</a></li>
+        <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="conversations.html">Several conversations</a></li>
+        <li><a href="files.html">Files and the editor</a></li>
+        <li><a href="terminal.html">Terminals</a></li>
+        <li><a href="git.html">Changes and git</a></li>
+      </ul>
+      <h2>Good to know</h2>
+      <ul>
+        <li><a href="leaving.html">Leave it running</a></li>
+        <li><a href="on-your-server.html">What's on your server</a></li>
+        <li><a href="window.html">The window and settings</a></li>
+        <li><a href="shortcuts.html">Shortcuts and menus</a></li>
+        <li><a href="help.html" aria-current="page">When something goes wrong</a>
+          <ol><li><a href="#wont-open">Raylith won't open the first time</a></li><li><a href="#wont-connect">A server won't connect</a></li><li><a href="#stops-when-i-leave">It stops when I leave</a></li><li><a href="#raylith-stopped">The helper stopped by itself</a></li><li><a href="#agent-wont-start">The agent won't start, or wants you to sign in</a></li><li><a href="#wrong-work">The agent made a mess</a></li><li><a href="#saving">Saving doesn't work, or asks to overwrite</a></li><li><a href="#open-missing">“open” or “attach” isn't there</a></li><li><a href="#logs">Looking deeper</a></li><li><a href="#ask">Still stuck?</a></li></ol></li>
+      </ul>
+    </details>
+    <script>if (innerWidth < 941) document.querySelector(".contents").open = false;</script>
+    <fieldset class="which">
+      <legend>Show shortcuts for</legend>
+      <label><input type="radio" name="which" value="mac"> Mac</label>
+      <label><input type="radio" name="which" value="pc"> Windows, Linux</label>
+    </fieldset>
+  </aside>
+
+  <main>
+    <article>
+      <h1>When something goes wrong</h1>
+<p class="sub">Find what you're seeing below. Messages in Raylith can be selected and copied, which helps when you search for one or ask somebody.</p>
+
+<h2 id="wont-open" data-also="gatekeeper smartscreen damaged blocked">Raylith won't open the first time</h2>
+<p>A downloaded copy isn't signed with an Apple or Microsoft certificate, so your system stops it once. The <a href="start.html#install">install command</a> avoids this.</p>
+<ul>
+  <li><b>Mac:</b> try to open it, then go to System Settings, Privacy &amp; Security, and press <b>Open Anyway</b>.</li>
+  <li><b>Windows:</b> press <b>More info</b>, then <b>Run anyway</b>.</li>
+  <li><b>Linux, and nothing happens:</b> it needs a system from 2022 or later (glibc 2.35), and a graphics driver with Vulkan.</li>
+  <li><b>A Mac with an Intel processor:</b> there's no ready-made version. You can <a href="https://github.com/kaioker/raylith#build-run-and-test">build it yourself</a>.</li>
+</ul>
+
+<h2 id="wont-connect" data-also="ssh error timeout refused">A server won't connect</h2>
+<p>Raylith uses your own <code>ssh</code>, so try it in a terminal first: <code>ssh cedar</code>. If that fails too, the problem is between you and the server, and what SSH says there is the place to start.</p>
+<p>If it works there and not here:</p>
+<ul>
+  <li><b>A security key is ignored, on a Mac:</b> the <code>ssh</code> of macOS can't use it. <code>brew install openssh</code> gives you one that can.</li>
+  <li><b>Raylith doesn't ask for your passphrase:</b> it needs OpenSSH 8.4 or later. See yours with <code>ssh -V</code>.</li>
+  <li><b>It says it has no raylithd build for your server:</b> that's a system or processor Raylith doesn't know. It can still be used as <a href="servers.html#ssh-only">ssh only</a>.</li>
+  <li><b>It could not install raylithd:</b> see whether your home folder has room, with <code>df -h ~</code>, and whether you may write there. The server also needs <code>gzip</code>.</li>
+</ul>
+
+<h2 id="stops-when-i-leave" data-also="killed disconnect background logind">It stops when I leave</h2>
+<ol>
+  <li><b>Look at the setting.</b> Under <b>When you leave</b>, <b>Work that's still running</b> should be at <b>Keep going</b>, also under <b>Only on</b> this server.</li>
+  <li><b>See whether it was waiting for you.</b> In <b>Ask</b>, an agent stops at the first question, and then it isn't working but waiting.</li>
+  <li><b>See whether the server ends it.</b> Some Linux servers end everything you run once you log out. This tells you:
+    <pre><code>busctl get-property org.freedesktop.login1 \
+  /org/freedesktop/login1 \
+  org.freedesktop.login1.Manager KillUserProcesses</code></pre>
+    <p>If it says <code>b true</code>, ask whoever looks after the server to add your login to <code>KillExcludeUsers</code> in <code>logind.conf</code>.</p></li>
+  <li><b>Was it a folder on your own computer?</b> There, work always ends with the window.</li>
+</ol>
+
+<h2 id="raylith-stopped">The helper stopped by itself</h2>
+<p>If the window says that other accounts could read Raylith's token, something loosened the permissions of <code>~/.raylith</code>, usually a script that resets a whole home folder. The helper then stops to be safe. Connect again and you get a new password. If it keeps happening, have that script leave <code>~/.raylith</code> alone.</p>
+
+<h2 id="agent-wont-start">The agent won't start, or wants you to sign in</h2>
+<ul>
+  <li><b>Your sign-in has run out:</b> press <b>Sign in</b> on the message, or type <code>/login</code>.</li>
+  <li><b>Claude Code acts up:</b> type <code>/doctor</code>, which has it check itself in the terminal. If it was installed but isn't found, install it again with the button.</li>
+  <li><b>“Claude here bills an API account”:</b> this server is signed in with an API key, so each message costs money. <b>Use my subscription</b> signs you in with your plan.</li>
+  <li><b>Codex can't run here:</b> there's no Codex for FreeBSD. On other servers, <b>Install Codex</b> gets it.</li>
+  <li><b>You've reached your limit:</b> click the usage at the bottom right to see when it starts again, or <a href="conversations.html#switching">go on with the other agent</a>.</li>
+</ul>
+
+<h2 id="wrong-work">The agent made a mess</h2>
+<ol>
+  <li>Press <b>Stop</b>.</li>
+  <li><a href="agent.html#rewind">Rewind</a> to before the message that started it. That brings back what it edited. It isn't there when Codex took part.</li>
+  <li>For what its commands did, look at <a href="git.html#changes">Changes</a> and put back single files from there.</li>
+</ol>
+
+<h2 id="saving">Saving doesn't work, or asks to overwrite</h2>
+<ul>
+  <li><b>“Changed on disk since you opened it”:</b> somebody, or an agent, saved that file too. <b>Cancel</b>, look at what's there now with <code>git diff src/Cart.php</code> in the terminal, and then decide.</li>
+  <li><b>Permission denied:</b> Raylith can do what your login can, and no more. See who owns the file with <b>Inspect</b> in its right-click menu.</li>
+</ul>
+
+<h2 id="open-missing">“open” or “attach” isn't there</h2>
+<p>They only work in Raylith's own terminals, and only on a server. A terminal that was open from before an update may not have them: open a new one. On a server that is a Mac, zsh keeps the system's <code>open</code>.</p>
+
+<h2 id="logs" data-also="debug logs">Looking deeper</h2>
+<ul>
+  <li><b>On the server:</b> <code>~/.raylith/projects/</code> has a folder for each project, with the helper's <code>daemon.log</code>.</li>
+  <li><b>On your computer:</b> when the window itself acts up, on a Mac or Linux, start Raylith from a terminal with <code>RAYLITH_LOG=info</code> set. It then says what happens with its windows and graphics. On a Mac:
+    <pre><code>RAYLITH_LOG=info "/Applications/Raylith Editor.app/Contents/MacOS/raylith"</code></pre></li>
+</ul>
+
+<h2 id="ask" data-also="bug support contact">Still stuck?</h2>
+<p><a href="https://github.com/kaioker/raylith/issues">Open an issue on GitHub</a>. Say what you did, what happened, and which version you have. That's in the settings, at the bottom left. Logs can name your servers and folders, so read them before you paste.</p>
+    </article>
+    <nav class="turn" aria-label="Before and after this page">
+      <a rel="prev" href="shortcuts.html"><span>Before this</span>Shortcuts and menus</a>
+      <span></span>
+    </nav>
+  </main>
+</div>
+
+<footer>
+  <div class="status"><b>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <a class="pine" href="https://projectpine.com/"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 1 6.6 8.4h2.2L4.9 13.8h2.5L3 20h7.6v3h2.8v-3H21l-4.4-6.2h2.5l-3.9-5.4h2.2z"/></svg> More by kaioker at projectpine.com</a>
+    <nav aria-label="More">
+      <a href="../">Raylith Editor</a>
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/issues">Report a problem</a>
+      <a href="https://github.com/kaioker/raylith/edit/main/scripts/site/guide/help.html">Improve this page</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+</body>
+</html>

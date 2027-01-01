@@ -1,0 +1,141 @@
+<!doctype html>
+<!-- Made by scripts/site/guide.pl from scripts/site/guide/git.html: change that one. -->
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Changes and git · The Raylith guide</title>
+  <meta name="description" content="See what an agent changed, commit exactly the files you want, read the history, and give a project its first home on GitHub, GitLab or your own git server.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Changes and git · The Raylith guide">
+  <meta property="og:description" content="See what an agent changed, commit exactly the files you want, read the history, and give a project its first home on GitHub, GitLab or your own git server.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/guide/git.html">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://kaioker.github.io/raylith/guide/git.html">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="../assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <script src="../assets/guide.js?v=211f3b65"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="../"><img src="../assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Site">
+      <a href="../">What it is</a>
+      <a href="index.html" aria-current="true">Guide</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="../#install">Install</a>
+  </div>
+</header>
+
+<div class="wrap guide">
+  <aside>
+    <search>
+      <input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <ol id="found" hidden></ol>
+      <p id="count" role="status"></p>
+    </search>
+    <details class="contents" open>
+      <summary>All pages</summary>
+      <h2>Start here</h2>
+      <ul>
+        <li><a href="index.html">The guide</a></li>
+        <li><a href="why.html">Why Raylith</a></li>
+        <li><a href="start.html">First steps</a></li>
+      </ul>
+      <h2>Every day</h2>
+      <ul>
+        <li><a href="servers.html">Servers and connecting</a></li>
+        <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="conversations.html">Several conversations</a></li>
+        <li><a href="files.html">Files and the editor</a></li>
+        <li><a href="terminal.html">Terminals</a></li>
+        <li><a href="git.html" aria-current="page">Changes and git</a>
+          <ol><li><a href="#changes">What changed</a></li><li><a href="#commit">Committing</a></li><li><a href="#history">History</a></li><li><a href="#publish">Giving a project a home</a></li><li><a href="#links">On the web</a></li></ol></li>
+      </ul>
+      <h2>Good to know</h2>
+      <ul>
+        <li><a href="leaving.html">Leave it running</a></li>
+        <li><a href="on-your-server.html">What's on your server</a></li>
+        <li><a href="window.html">The window and settings</a></li>
+        <li><a href="shortcuts.html">Shortcuts and menus</a></li>
+        <li><a href="help.html">When something goes wrong</a></li>
+      </ul>
+    </details>
+    <script>if (innerWidth < 941) document.querySelector(".contents").open = false;</script>
+    <fieldset class="which">
+      <legend>Show shortcuts for</legend>
+      <label><input type="radio" name="which" value="mac"> Mac</label>
+      <label><input type="radio" name="which" value="pc"> Windows, Linux</label>
+    </fieldset>
+  </aside>
+
+  <main>
+    <article>
+      <h1>Changes and git</h1>
+<p class="sub">Git works as it does in your terminal: the same repository, your own settings, hooks and sign-ins on the server. <b>Changes</b>, at the top left, is where you look at it. <span class="mac"><kbd>⌃</kbd><kbd>⇧</kbd><kbd>G</kbd></span><span class="pc"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>G</kbd></span> goes there.</p>
+
+<h2 id="changes" data-also="undo revert restore discard">What changed</h2>
+<p>The list has every file that differs from your last commit, whoever changed it.</p>
+<img class="shot" src="../assets/changes.webp?v=e40fa285" width="2400" height="1580" loading="lazy" alt="Changes, with two changed files and the history below, beside the diff of Cart.php">
+<ul>
+  <li><b>Click a file</b> for the old and new version side by side. It keeps up while you or the agent go on. <b>Edit file</b> opens it in the editor.</li>
+  <li><b>Click a picture</b> to see it before and after.</li>
+  <li><b>The round arrow</b> at the end of a line puts that file back as it was in your last commit. This can't be undone, and a file that git doesn't know yet is deleted. Raylith asks first.</li>
+</ul>
+
+<h2 id="commit">Committing</h2>
+<ol>
+  <li>Press <b>Commit</b> and write what you did.</li>
+  <li>Untick any file that shouldn't go in. Only the ticked ones are committed, also if others were staged in a terminal.</li>
+  <li><b>Commit &amp; Push</b> sends it on right away. <b>Commit</b> keeps it on the server, and the button then says <b>Push 1 commit</b>.</li>
+</ol>
+<img class="shot" src="../assets/guide-commit.webp?v=fb59c936" width="2400" height="1580" loading="lazy" alt="Writing a commit: a message, one of two files ticked, and the buttons Commit and Push, Commit and Cancel">
+<p>Your hooks run as always. The first push of a branch also sets where it goes from then on.</p>
+<p class="tip"><b>A server where git doesn't know you</b> asks for your name and email here, and keeps them for this project only. Leave them empty to use the private address of the GitHub or GitLab account you're signed in to.</p>
+
+<h2 id="history">History</h2>
+<p>Below the changes are the commits of every branch, with their branches and tags. Click one for its message and files, and a file for what it changed. A click on the commit's id copies it. <b>Show older commits</b> goes further back.</p>
+
+<h2 id="publish" data-also="remote origin repository">Giving a project a home</h2>
+<p>If a project isn't shared anywhere yet, Changes offers three ways:</p>
+<ul>
+  <li><b>Publish to GitHub…</b> or <b>Publish to GitLab…</b> asks for a name, and whether it's private or public. It makes the repository, the first commit and the push.</li>
+  <li><b>Add a remote…</b> takes the address of any git server, or a folder on this one. Raylith can make an empty repository in that folder for you.</li>
+</ul>
+<p><b>Look at the list before you publish.</b> It shows what the first commit would hold. Files that usually shouldn't leave the server are left out and added to <code>.gitignore</code>: <code>.env</code> files, keys, <code>node_modules</code> and files that are too big. The ticked ones are left out: untick one to include it after all.</p>
+<p class="tip"><b>Two things to check yourself.</b> If the project already has commits, there's no list: they go up as they are, so be sure there's no password in them. And the list stops at 60 files. If you see that many, put the rest in <code>.gitignore</code> yourself before you publish.</p>
+<p>This goes through GitHub's or GitLab's own command-line tool on the server. If it's missing, Raylith offers to install it, or shows you how. Then it signs you in through your browser, once per server.</p>
+
+<h2 id="links">On the web</h2>
+<p>The project's name above the changes opens it on GitHub or GitLab. In the settings, <b>Git</b> has links to its pull or merge requests, issues, and Actions or pipelines. New repositories are private and start on <code>main</code>, unless you choose something else there.</p>
+    </article>
+    <nav class="turn" aria-label="Before and after this page">
+      <a rel="prev" href="terminal.html"><span>Before this</span>Terminals</a>
+      <a rel="next" href="leaving.html"><span>Next</span>Leave it running</a>
+    </nav>
+  </main>
+</div>
+
+<footer>
+  <div class="status"><b>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <a class="pine" href="https://projectpine.com/"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 1 6.6 8.4h2.2L4.9 13.8h2.5L3 20h7.6v3h2.8v-3H21l-4.4-6.2h2.5l-3.9-5.4h2.2z"/></svg> More by kaioker at projectpine.com</a>
+    <nav aria-label="More">
+      <a href="../">Raylith Editor</a>
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/issues">Report a problem</a>
+      <a href="https://github.com/kaioker/raylith/edit/main/scripts/site/guide/git.html">Improve this page</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+</body>
+</html>

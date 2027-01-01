@@ -1,0 +1,181 @@
+<!doctype html>
+<!-- Made by scripts/site/guide.pl from scripts/site/guide/shortcuts.html: change that one. -->
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shortcuts and menus · The Raylith guide</title>
+  <meta name="description" content="Every shortcut in Raylith Editor for Mac, Windows and Linux, and what's in each menu.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Shortcuts and menus · The Raylith guide">
+  <meta property="og:description" content="Every shortcut in Raylith Editor for Mac, Windows and Linux, and what's in each menu.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/guide/shortcuts.html">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://kaioker.github.io/raylith/guide/shortcuts.html">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="../assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <script src="../assets/guide.js?v=211f3b65"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="../"><img src="../assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Site">
+      <a href="../">What it is</a>
+      <a href="index.html" aria-current="true">Guide</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="../#install">Install</a>
+  </div>
+</header>
+
+<div class="wrap guide">
+  <aside>
+    <search>
+      <input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <ol id="found" hidden></ol>
+      <p id="count" role="status"></p>
+    </search>
+    <details class="contents" open>
+      <summary>All pages</summary>
+      <h2>Start here</h2>
+      <ul>
+        <li><a href="index.html">The guide</a></li>
+        <li><a href="why.html">Why Raylith</a></li>
+        <li><a href="start.html">First steps</a></li>
+      </ul>
+      <h2>Every day</h2>
+      <ul>
+        <li><a href="servers.html">Servers and connecting</a></li>
+        <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="conversations.html">Several conversations</a></li>
+        <li><a href="files.html">Files and the editor</a></li>
+        <li><a href="terminal.html">Terminals</a></li>
+        <li><a href="git.html">Changes and git</a></li>
+      </ul>
+      <h2>Good to know</h2>
+      <ul>
+        <li><a href="leaving.html">Leave it running</a></li>
+        <li><a href="on-your-server.html">What's on your server</a></li>
+        <li><a href="window.html">The window and settings</a></li>
+        <li><a href="shortcuts.html" aria-current="page">Shortcuts and menus</a>
+          <ol><li><a href="#agent">The agent</a></li><li><a href="#tabs">Files, tabs and windows</a></li><li><a href="#around">Getting around</a></li><li><a href="#explorer">In the explorer</a></li><li><a href="#terminal">In the terminal</a></li><li><a href="#menus">What's in the menus</a></li></ol></li>
+        <li><a href="help.html">When something goes wrong</a></li>
+      </ul>
+    </details>
+    <script>if (innerWidth < 941) document.querySelector(".contents").open = false;</script>
+    <fieldset class="which">
+      <legend>Show shortcuts for</legend>
+      <label><input type="radio" name="which" value="mac"> Mac</label>
+      <label><input type="radio" name="which" value="pc"> Windows, Linux</label>
+    </fieldset>
+  </aside>
+
+  <main>
+    <article>
+      <h1>Shortcuts and menus</h1>
+<p class="sub">Every shortcut, for a Mac and for Windows and Linux. Nearly everything is also in the menus, where an item is grey while it can't be done.</p>
+
+<h2 id="agent">The agent</h2>
+<div class="over"><table class="keys2 both">
+  <tr><th>To</th><th>Mac</th><th>Windows, Linux</th></tr>
+  <tr><td>New conversation</td><td><kbd>⌘</kbd><kbd>T</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd></td></tr>
+  <tr><td>Go to the message box, with what's selected</td><td><kbd>⌘</kbd><kbd>L</kbd></td><td><kbd>Ctrl</kbd><kbd>L</kbd></td></tr>
+  <tr><td>An agent that's waiting for you</td><td><kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>A</kbd></td></tr>
+  <tr><td>All conversations</td><td><kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>L</kbd></td></tr>
+  <tr><td>Your previous, or next, message</td><td><kbd>⌥</kbd><kbd>↑</kbd> <kbd>⌥</kbd><kbd>↓</kbd></td><td><kbd>Alt</kbd><kbd>Up</kbd> <kbd>Alt</kbd><kbd>Down</kbd></td></tr>
+  <tr><td>Send</td><td><kbd>Enter</kbd></td><td><kbd>Enter</kbd></td></tr>
+  <tr><td>New line in a message</td><td><kbd>Shift</kbd><kbd>Enter</kbd></td><td><kbd>Shift</kbd><kbd>Enter</kbd></td></tr>
+  <tr><td>Take the suggested message</td><td><kbd>Tab</kbd></td><td><kbd>Tab</kbd></td></tr>
+  <tr><td>Choose from the <code>@</code> and <code>/</code> lists</td><td><kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd></td><td><kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd></td></tr>
+</table></div>
+
+<h2 id="tabs">Files, tabs and windows</h2>
+<div class="over"><table class="keys2 both">
+  <tr><th>To</th><th>Mac</th><th>Windows, Linux</th></tr>
+  <tr><td>New document</td><td><kbd>⌘</kbd><kbd>N</kbd></td><td><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>N</kbd></td></tr>
+  <tr><td>Save</td><td><kbd>⌘</kbd><kbd>S</kbd></td><td><kbd>Ctrl</kbd><kbd>S</kbd></td></tr>
+  <tr><td>Save all</td><td><kbd>⌥</kbd><kbd>⌘</kbd><kbd>S</kbd></td><td><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>S</kbd></td></tr>
+  <tr><td>Find in the file</td><td><kbd>⌘</kbd><kbd>F</kbd></td><td><kbd>Ctrl</kbd><kbd>F</kbd></td></tr>
+  <tr><td>Close the tab</td><td><kbd>⌘</kbd><kbd>W</kbd></td><td><kbd>Ctrl</kbd><kbd>W</kbd></td></tr>
+  <tr><td>Next, or previous, tab</td><td><kbd>⌃</kbd><kbd>Tab</kbd> <kbd>⌃</kbd><kbd>⇧</kbd><kbd>Tab</kbd></td><td><kbd>Ctrl</kbd><kbd>Tab</kbd> <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Tab</kbd></td></tr>
+  <tr><td>A tab by its place</td><td><kbd>⌘</kbd><kbd>1</kbd>–<kbd>9</kbd></td><td><kbd>Alt</kbd><kbd>1</kbd>–<kbd>9</kbd></td></tr>
+  <tr><td>New window</td><td><kbd>⇧</kbd><kbd>⌘</kbd><kbd>N</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>N</kbd></td></tr>
+  <tr><td>Close the window</td><td><kbd>⇧</kbd><kbd>⌘</kbd><kbd>W</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>W</kbd></td></tr>
+  <tr><td>Settings</td><td><kbd>⌘</kbd><kbd>,</kbd></td><td><kbd>Ctrl</kbd><kbd>,</kbd></td></tr>
+  <tr><td>Full screen</td><td><kbd>⌃</kbd><kbd>⌘</kbd><kbd>F</kbd></td><td><kbd>F11</kbd></td></tr>
+  <tr><td>Quit</td><td><kbd>⌘</kbd><kbd>Q</kbd></td><td><kbd>Ctrl</kbd><kbd>Q</kbd></td></tr>
+</table></div>
+
+<h2 id="around">Getting around</h2>
+<div class="over"><table class="keys2 both">
+  <tr><th>To</th><th>Mac</th><th>Windows, Linux</th></tr>
+  <tr><td>Show or hide the left side</td><td><kbd>⌘</kbd><kbd>B</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>B</kbd></td></tr>
+  <tr><td>Files</td><td><kbd>⇧</kbd><kbd>⌘</kbd><kbd>E</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>E</kbd></td></tr>
+  <tr><td>Changes</td><td><kbd>⌃</kbd><kbd>⇧</kbd><kbd>G</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>G</kbd></td></tr>
+  <tr><td>Show or hide the terminal</td><td><kbd>⌃</kbd><kbd>`</kbd></td><td><kbd>Ctrl</kbd><kbd>`</kbd></td></tr>
+</table></div>
+
+<h2 id="explorer">In the explorer</h2>
+<div class="over"><table class="keys2 both">
+  <tr><th>To</th><th>Mac</th><th>Windows, Linux</th></tr>
+  <tr><td>Move, or select along the way</td><td><kbd>↑</kbd> <kbd>↓</kbd>, with <kbd>⇧</kbd></td><td><kbd>↑</kbd> <kbd>↓</kbd>, with <kbd>Shift</kbd></td></tr>
+  <tr><td>Select all</td><td><kbd>⌘</kbd><kbd>A</kbd></td><td><kbd>Ctrl</kbd><kbd>A</kbd></td></tr>
+  <tr><td>Open</td><td><kbd>Enter</kbd></td><td><kbd>Enter</kbd></td></tr>
+  <tr><td>Rename</td><td><kbd>F2</kbd></td><td><kbd>F2</kbd></td></tr>
+  <tr><td>Move to the trash</td><td><kbd>⌘</kbd><kbd>⌫</kbd> or <kbd>Delete</kbd></td><td><kbd>Ctrl</kbd><kbd>Backspace</kbd> or <kbd>Delete</kbd></td></tr>
+  <tr><td>Select nothing</td><td><kbd>Esc</kbd></td><td><kbd>Esc</kbd></td></tr>
+</table></div>
+
+<h2 id="terminal">In the terminal</h2>
+<div class="over"><table class="keys2 both">
+  <tr><th>To</th><th>Mac</th><th>Windows, Linux</th></tr>
+  <tr><td>Copy, paste</td><td><kbd>⌘</kbd><kbd>C</kbd> <kbd>⌘</kbd><kbd>V</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>V</kbd></td></tr>
+  <tr><td>Clear</td><td><kbd>⌘</kbd><kbd>K</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>K</kbd></td></tr>
+  <tr><td>Another one beside it</td><td><kbd>⌘</kbd><kbd>\</kbd></td><td><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd></td></tr>
+  <tr><td>Start, or end, of the line</td><td><kbd>⌘</kbd><kbd>←</kbd> <kbd>⌘</kbd><kbd>→</kbd></td><td><kbd>Home</kbd> <kbd>End</kbd></td></tr>
+</table></div>
+
+<h2 id="menus">What's in the menus</h2>
+<p>On a Mac they're at the top of the screen, on Windows and Linux in the window's top bar.</p>
+<div class="over"><table>
+  <tr><th>Menu</th><th>What you find there</th></tr>
+  <tr><td>File</td><td>New agent tabs, documents and windows, recent folders, new files and folders, uploads, all you can do with what's selected in the explorer, saving, closing, and disconnecting. On Windows and Linux also the settings.</td></tr>
+  <tr><td>Edit</td><td>Undo, copy and paste, find and replace, indenting, and copying the open file's path</td></tr>
+  <tr><td>View</td><td>The explorer, terminal, files, changes and conversations, how much of your plan is used, and the server's color</td></tr>
+  <tr><td>Go</td><td>Tabs, the next waiting agent, your earlier messages, and straight to the message box, editor, explorer or terminal</td></tr>
+  <tr><td>Agent</td><td>A new conversation, stopping, who you talk to, the model, the permission mode, attaching, what's shared with the agent, and signing in</td></tr>
+  <tr><td>Git</td><td>Committing, pushing, comparing a file with the last commit, discarding its changes, publishing, and the repository on the web</td></tr>
+  <tr><td>Terminal</td><td>Showing it, splitting, closing and clearing</td></tr>
+  <tr><td>Window</td><td>Moving a tab to its own window, and your open tabs</td></tr>
+  <tr><td>Help</td><td>The agents' own documentation, and Raylith on GitHub. On Windows and Linux also updates and the version. On a Mac those are in the <b>Raylith Editor</b> menu.</td></tr>
+</table></div>
+    </article>
+    <nav class="turn" aria-label="Before and after this page">
+      <a rel="prev" href="window.html"><span>Before this</span>The window and settings</a>
+      <a rel="next" href="help.html"><span>Next</span>When something goes wrong</a>
+    </nav>
+  </main>
+</div>
+
+<footer>
+  <div class="status"><b>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <a class="pine" href="https://projectpine.com/"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 1 6.6 8.4h2.2L4.9 13.8h2.5L3 20h7.6v3h2.8v-3H21l-4.4-6.2h2.5l-3.9-5.4h2.2z"/></svg> More by kaioker at projectpine.com</a>
+    <nav aria-label="More">
+      <a href="../">Raylith Editor</a>
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/issues">Report a problem</a>
+      <a href="https://github.com/kaioker/raylith/edit/main/scripts/site/guide/shortcuts.html">Improve this page</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+</body>
+</html>

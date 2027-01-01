@@ -1,0 +1,57 @@
+title: Files and the editor
+about: Selecting, opening and sharing files, uploading and downloading, editing beside an agent, and getting back what you deleted.
+---
+<p class="sub"><b>Files</b>, on the left, is your project as it is on the server now, without folders like <code>.git</code> and <code>node_modules</code>. What an agent, a script or a colleague changes shows up by itself.</p>
+
+<h2 id="selecting">One click selects, two open</h2>
+<p>This surprises people who come from other editors. Selecting is how you point the agent at something, so it's the easy one.</p>
+<div class="over"><table class="keys2">
+  <tr><th>To</th><th>Do this</th></tr>
+  <tr><td>Select a file, and share it with your next message</td><td>Click it</td></tr>
+  <tr><td>Let go of it</td><td>Click it again, or [[Esc]]</td></tr>
+  <tr><td>Select everything up to here</td><td>[[⇧|Shift]]-click, or [[⇧|Shift]] [[↑]] [[↓]]</td></tr>
+  <tr><td>Add one, or take one out</td><td>[[⌘|Ctrl]]-click</td></tr>
+  <tr><td>Open a file</td><td>Double-click it, or [[Enter]]</td></tr>
+  <tr><td>Open or close a folder</td><td>Click it</td></tr>
+  <tr><td>Rename</td><td>[[F2]]</td></tr>
+  <tr><td>Move to the trash</td><td>[[⌘ ⌫|Ctrl Backspace]] or [[Delete]]</td></tr>
+</table></div>
+
+<h2 id="right-click">The right-click menu</h2>
+<ul>
+  <li><b>Inspect</b> shows all there is to know: size, lines, encoding, dates, owner and permissions, where a link leads, its state in git and its last commit.</li>
+  <li><b>Copy Path</b> gives the whole path on the server, and <b>Copy Relative Path</b> the one inside the project.</li>
+  <li><b>Duplicate</b> makes a copy beside it, called <code>name copy</code>. It works for whole folders too.</li>
+  <li><b>New File…</b> and <b>New Folder…</b>, on a folder or the empty space, make one right there.</li>
+  <li>On your own computer, there's also <b>Show in Finder</b>, or your system's file manager.</li>
+</ul>
+
+<h2 id="editor" data-also="replace search undo">The editor</h2>
+<p>Text files of up to 10&nbsp;MB open in a tab, with colors for the common languages. [[⌘ S|Ctrl S]] saves. [[⌘ F|Ctrl F]] finds within the file. <b>Edit, Find and Replace…</b> replaces.</p>
+<ul>
+  <li><b>A new document</b> comes with [[⌘ N|Ctrl Alt N]]. Its first save asks where it should go, and makes any folders that aren't there yet.</li>
+  <li><b>Lines you select</b> go along with your next message to the agent.</li>
+  <li><b>Nothing is lost by accident:</b> closing a tab, a window or Raylith asks first when something isn't saved.</li>
+</ul>
+
+<h3 id="both-editing">When a file changes under your hands</h3>
+<p>If you've changed nothing, the tab simply shows the new version. If you have unsaved changes, yours stay, and the tab gets a <b>⚠</b>. Saving then asks whether to overwrite what's there. To see the other change first, type <code>git diff</code> and the file's name in the terminal. <a href="git.html#changes">Changes</a> shows your own unsaved version.</p>
+
+<h2 id="not-text" data-also="download image pdf video">Pictures, video and the rest</h2>
+<p>Pictures of up to 64&nbsp;MB open in a tab and follow changes: PNG, JPEG, GIF, WebP, SVG, BMP, TIFF and ICO. For video, sound, PDFs and anything else that isn't text, <b>Open in its app</b> copies the file to your computer and opens it there. That's also how you download one. It's a copy, so what you change in it doesn't go back.</p>
+
+<h2 id="uploading" data-also="copy transfer scp sftp">Uploading</h2>
+<p>Drop files or folders from your computer on the explorer. On a folder, they go in there. On a file, beside it. On the empty space, in the project itself. <b>File, Upload Files…</b> does the same without dragging.</p>
+<p>Folders keep their structure. If something would be replaced, Raylith asks once before it starts. What's left out: links, empty folders, hidden folders such as <code>.github</code>, and everything after the first 20,000 files.</p>
+<p class="tip"><b>Drop on the left to put a file in the project. Drop on the conversation to show it to the agent.</b> The second puts a copy in your own corner of the project, not among its files.</p>
+
+<h2 id="trash" data-also="trash deleted undelete restore recover undo bin">Getting back what you deleted</h2>
+<p>Deleting moves things to your own trash, inside the project:</p>
+<pre><code>/srv/shop/.raylith/ann/trash/2027-01-01_14-05-09.120/src/Old.php</code></pre>
+<p>There's a folder for each time you deleted something, with the files in it as they were. To get one back, move it in a terminal:</p>
+<pre><code>mv .raylith/ann/trash/2027-01-01_14-05-09.120/src/Old.php src/</code></pre>
+<p>Everything stays for at least a day. After that, what's older than 30 days goes, and when there's more than 200&nbsp;MB, so does what doesn't fit, counted from the newest. Nothing in <code>.raylith</code> can be deleted from the explorer itself.</p>
+<p class="tip"><b>This is for what you delete in Raylith.</b> What an agent or a command deletes is gone, as it is in any terminal. Git is your way back there.</p>
+
+<h2 id="links" data-also="symlink">Links</h2>
+<p>A symbolic link has a small arrow on its icon, or a red cross if what it leads to isn't there. It opens like any other file, also when it leads out of the project. Saving changes the file it leads to. Renaming and deleting only touch the link.</p>

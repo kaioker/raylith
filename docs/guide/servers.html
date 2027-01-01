@@ -1,0 +1,165 @@
+<!doctype html>
+<!-- Made by scripts/site/guide.pl from scripts/site/guide/servers.html: change that one. -->
+<html lang="en" data-server="cedar">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Servers and connecting · The Raylith guide</title>
+  <meta name="description" content="How Raylith lists the servers in your SSH config, and how to group them, pick folders, answer prompts, set colors and use machines that can't have anything installed.">
+  <meta name="theme-color" content="#272727">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Servers and connecting · The Raylith guide">
+  <meta property="og:description" content="How Raylith lists the servers in your SSH config, and how to group them, pick folders, answer prompts, set colors and use machines that can't have anything installed.">
+  <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
+  <meta property="og:url" content="https://kaioker.github.io/raylith/guide/servers.html">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://kaioker.github.io/raylith/guide/servers.html">
+  <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
+  <link rel="stylesheet" href="../assets/site.css?v=f9f37f33">
+  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <script src="../assets/guide.js?v=211f3b65"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap bar-row">
+    <a class="name" href="../"><img src="../assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
+    <nav aria-label="Site">
+      <a href="../">What it is</a>
+      <a href="index.html" aria-current="true">Guide</a>
+      <a href="https://github.com/kaioker/raylith">GitHub</a>
+    </nav>
+    <a class="btn" href="../#install">Install</a>
+  </div>
+</header>
+
+<div class="wrap guide">
+  <aside>
+    <search>
+      <input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <ol id="found" hidden></ol>
+      <p id="count" role="status"></p>
+    </search>
+    <details class="contents" open>
+      <summary>All pages</summary>
+      <h2>Start here</h2>
+      <ul>
+        <li><a href="index.html">The guide</a></li>
+        <li><a href="why.html">Why Raylith</a></li>
+        <li><a href="start.html">First steps</a></li>
+      </ul>
+      <h2>Every day</h2>
+      <ul>
+        <li><a href="servers.html" aria-current="page">Servers and connecting</a>
+          <ol><li><a href="#adding">Adding a server</a></li><li><a href="#groups">Groups</a></li><li><a href="#folders">Folders</a></li><li><a href="#colors">Colors</a></li><li><a href="#prompts">Keys, PINs and passwords</a></li><li><a href="#ssh-only">Machines that only take SSH</a></li><li><a href="#renaming">When a server's name or address changes</a></li><li><a href="#this-computer">This computer</a></li><li><a href="#lost">When the connection drops</a></li></ol></li>
+        <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="conversations.html">Several conversations</a></li>
+        <li><a href="files.html">Files and the editor</a></li>
+        <li><a href="terminal.html">Terminals</a></li>
+        <li><a href="git.html">Changes and git</a></li>
+      </ul>
+      <h2>Good to know</h2>
+      <ul>
+        <li><a href="leaving.html">Leave it running</a></li>
+        <li><a href="on-your-server.html">What's on your server</a></li>
+        <li><a href="window.html">The window and settings</a></li>
+        <li><a href="shortcuts.html">Shortcuts and menus</a></li>
+        <li><a href="help.html">When something goes wrong</a></li>
+      </ul>
+    </details>
+    <script>if (innerWidth < 941) document.querySelector(".contents").open = false;</script>
+    <fieldset class="which">
+      <legend>Show shortcuts for</legend>
+      <label><input type="radio" name="which" value="mac"> Mac</label>
+      <label><input type="radio" name="which" value="pc"> Windows, Linux</label>
+    </fieldset>
+  </aside>
+
+  <main>
+    <article>
+      <h1>Servers and connecting</h1>
+<p class="sub">Raylith reads the <code>~/.ssh/config</code> you already have and connects with the same <code>ssh</code>, keys and agent your terminal uses. If <code>ssh cedar</code> works there, it works here.</p>
+<img class="shot" src="../assets/hosts.webp?v=cd5ab8af" width="2000" height="1200" loading="lazy" alt="The hosts screen: servers in groups on the left, each with its folders, and the form to connect on the right">
+
+<h2 id="adding">Adding a server</h2>
+<p>Add it to your SSH config and it's in the list. The gear beside a group opens that group's file in Raylith, on this computer.</p>
+<pre><code>Host cedar
+    HostName cedar.example.com
+    User ann</code></pre>
+<p>You can also type one straight into the form, like <code>ann@10.0.0.5</code>. It's listed under <b>Other hosts</b> until your config has a host with that address and user. Its folders then move there.</p>
+
+<h2 id="groups">Groups</h2>
+<p>Each file your config brings in with <code>Include</code> is a group, named after the file. To give it a better name, start the file with a comment:</p>
+<pre><code><i># ~/.ssh/config</i>
+Include config.d/*
+
+<i># ~/.ssh/config.d/live</i>
+# Group: Live servers
+Host cedar
+    HostName cedar.example.com</code></pre>
+<p>The arrow on a group's bar folds it away. The box on the top line finds servers and folders by name.</p>
+
+<h2 id="folders" data-also="remove project path">Folders</h2>
+<p>A folder you've opened is listed with its server. Click it to fill in the form, or double-click to connect right away. <span class="mac"><kbd>⌘</kbd></span><span class="pc"><kbd>Ctrl</kbd></span>-click opens it in a new window.</p>
+<p>In the form, folders on the server are suggested as you type:</p>
+<ul>
+  <li><kbd>↑</kbd> <kbd>↓</kbd> and <kbd>Enter</kbd>, or a click, pick one.</li>
+  <li><kbd>Tab</kbd> takes the first, or the one the arrows are on, and lists what's in it. That's the fastest way down a deep path.</li>
+  <li><kbd>Esc</kbd> closes the list, and so does <kbd>Enter</kbd> with nothing picked. Once it's closed, <kbd>Enter</kbd> connects.</li>
+</ul>
+<p>Right-click a folder for <b>Connect</b>, <b>Open in New Window</b>, <b>Copy Path</b> and <b>Remove from List</b>, which only forgets it: the folder itself stays as it is.</p>
+
+<h2 id="colors" data-also="colour theme">Colors</h2>
+<p>Every server gets a color, so a message meant for one doesn't go to another. It's picked the first time you connect. To change it, click the server's name in the bottom left corner of its window: Teal, Purple, Orange, Blue, Pink, Green, Red or Brown.</p>
+<p>A new server gets the color you've used least. With more than eight servers, some share one. If you'd rather have them all start with one, choose it in the settings, under <b>Look</b>.</p>
+
+<h2 id="prompts" data-also="passphrase yubikey fido 2fa">Keys, PINs and passwords</h2>
+<p>When SSH needs something from you, it asks in Raylith's window: a passphrase, a PIN, a password, a touch of a security key, or whether you trust a server it hasn't seen. What you type goes to <code>ssh</code> and isn't kept. <b>Close</b> stops the connect.</p>
+<p class="tip"><b>Security keys on a Mac.</b> The <code>ssh</code> that comes with macOS can't use hardware keys such as <code>id_ed25519_sk</code>. Install one that can with <code>brew install openssh</code>, and Raylith uses it as soon as your terminal does.</p>
+
+<h2 id="ssh-only" data-also="firewall switch router exempt">Machines that only take SSH</h2>
+<p>On a firewall, a switch or a locked-down server you can't, or shouldn't, install anything. Put the comment <code># raylith-exempt</code> in its block:</p>
+<pre><code>Host firewall
+    HostName 10.0.0.1
+    User admin
+    <b># raylith-exempt</b></code></pre>
+<p>Raylith then marks it <b>ssh only</b>. Connecting opens a window with just a terminal, logged in with your own <code>ssh</code>. Nothing is put on the machine. When the login ends, any key starts it again. SSH itself ignores the comment.</p>
+
+<h2 id="renaming">When a server's name or address changes</h2>
+<ul>
+  <li><b>You renamed it in your config:</b> its folders, color and settings go along, as long as the address stayed the same.</li>
+  <li><b>The address changed too:</b> the old one is under <b>Other hosts</b>. Right-click it and pick the new name under <b>This Host Is Now</b>.</li>
+</ul>
+
+<h2 id="this-computer">This computer</h2>
+<p>The first entry in the list isn't a server. It opens a folder on the computer you're at, with the same agents, files, git and terminals. One thing is different: there, the work ends when you close the window.</p>
+
+<h2 id="lost" data-also="disconnected reconnect offline network">When the connection drops</h2>
+<p>The window stays, greyed out, and says so. What was running on the server is still running.</p>
+<img class="shot" src="../assets/guide-lost.webp?v=4154de4c" width="2400" height="1580" loading="lazy" alt="The window after losing the connection: it says anything that was running is still going, with Back to hosts and Reconnect">
+<p><b>Reconnect</b> goes back to the same folder in the same window, asking for your PIN or key if it has to. Your tabs, terminals, unsent messages and unsaved files are still there. If a file changed on the server in the meantime, its tab is marked, and saving it asks you first.</p>
+    </article>
+    <nav class="turn" aria-label="Before and after this page">
+      <a rel="prev" href="start.html"><span>Before this</span>First steps</a>
+      <a rel="next" href="agent.html"><span>Next</span>Working with the agent</a>
+    </nav>
+  </main>
+</div>
+
+<footer>
+  <div class="status"><b>CEDAR</b><span>Raylith was designed and directed by kaioker and built by Claude, Anthropic's AI.</span></div>
+  <div class="wrap foot">
+    <a class="pine" href="https://projectpine.com/"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 1 6.6 8.4h2.2L4.9 13.8h2.5L3 20h7.6v3h2.8v-3H21l-4.4-6.2h2.5l-3.9-5.4h2.2z"/></svg> More by kaioker at projectpine.com</a>
+    <nav aria-label="More">
+      <a href="../">Raylith Editor</a>
+      <a href="https://github.com/kaioker/raylith">Source on GitHub</a>
+      <a href="https://github.com/kaioker/raylith/issues">Report a problem</a>
+      <a href="https://github.com/kaioker/raylith/edit/main/scripts/site/guide/servers.html">Improve this page</a>
+    </nav>
+    <p>Raylith runs Claude Code and Codex, but it isn't made, endorsed or supported by Anthropic or OpenAI.</p>
+  </div>
+</footer>
+
+</body>
+</html>
