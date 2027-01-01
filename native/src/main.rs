@@ -34,6 +34,7 @@ mod terminal;
 #[cfg(test)]
 mod testkit;
 mod theme;
+mod updates;
 mod upload;
 mod wheel;
 mod workspace;
@@ -137,13 +138,13 @@ impl Render for Shell {
         if !matches!(self.screen, Screen::Workspace(_)) {
             menus::show(None, window, cx);
         }
-        let root = menus::window_commands(div()).track_focus(&self.focus).size_full().child(wheel::layer(&self.wheel));
+        let root = menus::window_commands(div()).track_focus(&self.focus).relative().size_full().child(wheel::layer(&self.wheel));
         let (id, screen) = match &self.screen {
             Screen::Connect(v) => ("connect-screen", v.clone().into_any_element()),
             Screen::Workspace(v) => ("workspace-screen", v.clone().into_any_element()),
             Screen::Ssh(v) => ("ssh-screen", v.clone().into_any_element()),
         };
-        root.bg(theme::hex(theme::PAGE)).child(motion::fade(div().size_full().child(screen), id))
+        root.bg(theme::hex(theme::PAGE)).child(motion::fade(div().size_full().child(screen), id)).children(updates::progress(cx))
     }
 }
 
@@ -265,6 +266,15 @@ fn main() {
         if !background() {
             cx.activate(true);
         }
-        open_raylith_window(cx);
+        let open = updates::take_open();
+        if open.is_empty() {
+            open_raylith_window(cx);
+        }
+        for start in open {
+            open_window_at(Some(start), cx);
+        }
+        if !background() {
+            updates::on_start(cx);
+        }
     });
 }

@@ -72,8 +72,9 @@ pub trait PromptSink: Send + Sync + 'static {
 
 /// Run as the askpass helper if ssh started us as one. Returns false otherwise.
 pub fn helper() -> bool {
-    let Ok(env) = std::env::var(ENV) else { return false };
-    let prompt = std::env::args().nth(1).unwrap_or_default();
+    // ssh always says what it wants. Without that, we were only started by an app that
+    // has this set: Raylith restarting itself, or a terminal in it.
+    let (Ok(env), Some(prompt)) = (std::env::var(ENV), std::env::args().nth(1)) else { return false };
     let kind = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
     let host = std::env::var(HOST_ENV).unwrap_or_default();
     let code = (|| -> Option<i32> {

@@ -19,7 +19,9 @@ On a Mac with Apple silicon, in Terminal:
 curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh
 ```
 
-It puts the newest [release](https://github.com/kaioker/raylith/releases/latest) in Applications. Run it again to update.
+It puts the newest [release](https://github.com/kaioker/raylith/releases/latest) in Applications.
+
+**Updates.** Each time it starts, Raylith asks GitHub for the newest release (nothing about you is sent) and offers it if there's one. **Update** downloads it, checks that it's signed with Raylith's release key, and restarts Raylith with the same folders open. **Raylith Editor > Check for Updates…** asks any time. Running the command above again updates it too.
 
 You can also download the `.dmg` from the release and drag Raylith Editor to Applications. It isn't notarized by Apple, so the first time macOS won't open it: go to System Settings > Privacy & Security and press **Open Anyway**.
 
@@ -205,11 +207,14 @@ cargo xtask daemon      # raylithd: this computer's, plus gzipped builds for hos
 cd native && cargo run  # run the app (shows its version as "dev")
 cargo xtask build       # a numbered release: Raylith Editor.app + .dmg on macOS, a folder + .tar.gz/.zip elsewhere
 cargo xtask release     # puts that build on GitHub, for install.sh (once it's committed and pushed)
+cargo xtask release-key # the key releases are signed with: create, export FILE, import FILE
 ```
 
 `cargo xtask daemon` cross-builds raylithd (`CGO_ENABLED=0`) for Linux, macOS, FreeBSD and Windows on amd64 and arm64.
 
 A release holds no paths from the computer it's built on: they're cut from the compiler's output, and the build fails if your home folder is still named in the app or in raylithd.
+
+**Signing.** `cargo xtask release` signs the release's checksums with Raylith's release key, from the login Keychain of the Mac it's run on; `install.sh` has the public half, and neither it nor the app installs anything that isn't signed. To release from another Mac, `export` the key there and `import` it here. Keep a backup: without the key, no installed Raylith can update itself again. (A fork needs its own key, and its own repository in `install.sh` and `native/src/updates.rs`.)
 
 **Versions** are `vYY.WW.NN`: ISO year, ISO week, and the build that week, counting up with every successful `cargo xtask build` and starting again at 01 each week. The last one is kept in `VERSION` (written only when a release build succeeds); `cargo xtask version` prints the next; `cargo xtask build --debug` makes a test build without writing it.
 

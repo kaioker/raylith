@@ -14,7 +14,7 @@ use gpui_kit::*;
 mod strip;
 pub use strip::Strip;
 
-actions!(raylith, [NewWindow, Quit, HideRaylith, HideOthers, ShowAll]);
+actions!(raylith, [NewWindow, CheckForUpdates, Quit, HideRaylith, HideOthers, ShowAll]);
 actions!(raylith_window, [About, CloseWindow, Minimize, Zoom, ToggleFullScreen]);
 actions!(
     raylith_menu,
@@ -167,6 +167,7 @@ pub fn init(cx: &mut App) {
     }
     cx.on_action(|_: &NewWindow, cx| crate::open_raylith_window(cx));
     cx.on_action(|_: &Quit, cx| crate::workspace::quit(cx));
+    cx.on_action(|_: &CheckForUpdates, cx| crate::updates::check(true, cx));
     cx.on_action(|_: &HideRaylith, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -247,6 +248,7 @@ pub fn bar(here: Option<&Here>, recent: &[Recent]) -> Vec<Menu> {
 fn raylith() -> Menu {
     Menu::new("Raylith Editor").items([
         item("About Raylith Editor", About),
+        item("Check for Updates…", CheckForUpdates),
         sep(),
         item("Settings…", OpenSettings),
         item("Server Settings…", ServerSettings),
@@ -432,7 +434,7 @@ fn help() -> Menu {
         item("Raylith on GitHub", OpenPage { url: HOME_PAGE }),
     ];
     if !cfg!(target_os = "macos") {
-        items.extend([sep(), item("About Raylith Editor", About)]);
+        items.extend([sep(), item("Check for Updates…", CheckForUpdates), item("About Raylith Editor", About)]);
     }
     Menu::new("Help").items(items)
 }

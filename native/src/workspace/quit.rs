@@ -1,5 +1,6 @@
 //! Quitting: asks once, for every window, when files have unsaved changes, and
 //! stops the prompts still running where the settings say leaving does (leave.rs).
+//! Restarting, for an update, is the same and then opens the same folders again.
 
 use super::*;
 
@@ -18,6 +19,20 @@ impl Global for Quitting {}
 
 /// ⌘Q and the menu's Quit.
 pub fn quit(cx: &mut App) {
+    leave_app(|cx| cx.quit(), cx);
+}
+
+/// Quits as ⌘Q does, asking too, and starts again with the same folders open (updates.rs).
+pub fn restart(cx: &mut App) {
+    let again = |cx: &mut App| {
+        let open = carry::windows(cx).into_iter().map(|(_, ws)| ws.read(cx)).map(|ws| (ws.server.clone(), ws.target.root.clone()));
+        crate::updates::keep_open(open.collect());
+        cx.restart();
+    };
+    leave_app(again, cx);
+}
+
+fn leave_app(go: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     if *cx.default_global::<Quitting>() != Quitting::No {
         return;
     }
@@ -35,7 +50,7 @@ pub fn quit(cx: &mut App) {
         for stopping in cx.update(stop_prompts) {
             stopping.await;
         }
-        cx.update(|cx| cx.quit());
+        cx.update(go);
     })
     .detach();
 }

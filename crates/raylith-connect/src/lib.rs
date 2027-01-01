@@ -93,6 +93,13 @@ pub struct Ready {
     pub root: String,
 }
 
+/// A command that opens no window of its own on Windows.
+pub fn quiet_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    no_window(&mut cmd);
+    cmd
+}
+
 pub fn no_window(cmd: &mut Command) {
     #[cfg(windows)]
     {

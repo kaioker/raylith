@@ -1,6 +1,6 @@
 //! Puts the build in dist/ on GitHub as a release, for install.sh and the releases page.
 
-use super::{PRODUCT, Res, last_version, root, run};
+use super::{PRODUCT, Res, last_version, root, run, sign};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -16,6 +16,7 @@ Or download the `.dmg` below, open it and drag Raylith Editor to Applications. I
 
 /// Publishes the version in VERSION, tagged where it was built.
 pub fn publish() -> Res {
+    sign::ready()?;
     let ver = last_version();
     let tag = format!("v{ver}");
     let built = built_at(&ver)?;
@@ -24,10 +25,11 @@ pub fn publish() -> Res {
     let sums = dist.join("SHA256SUMS");
     let list = output(Command::new("shasum").args(["-a", "256"]).args(&files).current_dir(&dist))?;
     fs::write(&sums, list + "\n").map_err(|e| format!("{}: {e}", sums.display()))?;
+    sign::sign(&sums)?;
 
     let mut gh = Command::new("gh");
     gh.args(["release", "create", &tag, "--target", &built, "--title", &format!("{PRODUCT} {tag}"), "--notes", &notes(&built)?, "--latest"]);
-    run(gh.args(&files).arg("SHA256SUMS").current_dir(&dist))?;
+    run(gh.args(&files).args(["SHA256SUMS", "SHA256SUMS.sig"]).current_dir(&dist))?;
     println!("Published {PRODUCT} {tag}");
     Ok(())
 }

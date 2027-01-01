@@ -10,6 +10,7 @@
 //!                    elsewhere a folder and a .tar.gz (.zip on Windows)
 //!   release          puts the last build on GitHub, where install.sh gets it; what it
 //!                    was built from has to be committed and pushed
+//!   release-key      the key releases are signed with: create, export FILE, import FILE
 //!   notices          THIRD_PARTY_NOTICES.txt in dist/: the licenses of the libraries
 //!                    in a build, which `build` puts in the bundle
 //!   version          the version the next build gets
@@ -24,6 +25,7 @@
 
 mod notices;
 mod release;
+mod sign;
 
 use chrono::{Datelike, Local, NaiveDate};
 use flate2::{Compression, GzBuilder};
@@ -55,13 +57,14 @@ fn main() -> ExitCode {
         Some("daemon") => daemon().map(|_| ()),
         Some("build") => build(args.iter().any(|a| a == "--debug")),
         Some("release") => release::publish(),
+        Some("release-key") => sign::key(&args[1..]),
         Some("notices") => notices().map(|p| println!("wrote {}", p.display())),
         Some("version") => {
             println!("v{}", next_version(&last_version(), Local::now().date_naive()));
             Ok(())
         }
         _ => {
-            eprintln!("usage: cargo xtask <daemon | build [--debug] | release | notices | version>");
+            eprintln!("usage: cargo xtask <daemon | build [--debug] | release | release-key | notices | version>");
             return ExitCode::from(2);
         }
     };
@@ -275,6 +278,7 @@ fn bundle_mac(dist: &Path, ver: &str, arch: &str, app_bin: &Path, daemon: &Path,
         copy(r, &res.join("remote").join(r.file_name().unwrap()))?;
     }
     copy(&root().join("native/resources/icon.icns"), &res.join("icon.icns"))?;
+    copy(&root().join("install.sh"), &res.join("install.sh"))?; // what it updates itself with (updates.rs)
     copy_licenses(&res)?;
     let sv = semver(ver);
     let plist = format!(

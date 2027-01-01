@@ -3,14 +3,17 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh
 #
-# What's installed isn't touched until the download has passed its checks: the checksum
-# it was released with, macOS's own check of the app, and that it's Raylith. Then the new
-# copy is swapped in; if that fails, the old one goes back.
+# What's installed isn't touched until the download has passed its checks: that the list
+# of checksums is signed with Raylith's release key, the download's own checksum, macOS's
+# check of the app, and that it's Raylith. Then the new copy is swapped in; if that
+# fails, the old one goes back. Raylith updates itself with its own copy of this.
 #
 # RAYLITH_INSTALL_DIR puts it somewhere other than /Applications.
+# RAYLITH_INSTALL_VERSION installs that version (26.53.28) and not the newest.
 set -eu
 
 repo=kaioker/raylith
+version=${RAYLITH_INSTALL_VERSION:-}
 apps=${RAYLITH_INSTALL_DIR:-/Applications}
 app="$apps/Raylith Editor.app"
 staged="$apps/.Raylith Editor.app.new"
@@ -30,8 +33,25 @@ fail() {
 	exit 1
 }
 
-# fetch NAME HOW: a file of the newest release, into $tmp; HOW is how curl shows it's coming
-fetch() { curl -fL "$2" -o "$tmp/$1" "https://github.com/$repo/releases/latest/download/$1"; }
+releases="https://github.com/$repo/releases"
+case $version in
+"") from="$releases/latest/download" ;;
+*[!0-9.]*) fail "\"$version\" isn't a version." ;;
+*) from="$releases/download/v$version" ;;
+esac
+
+# fetch NAME HOW: a file of the release, into $tmp; HOW is how curl shows it's coming.
+# One that stalls for a minute is given up on.
+fetch() { curl -fL "$2" --connect-timeout 20 --speed-limit 1000 --speed-time 60 -o "$tmp/$1" "$from/$1"; }
+
+# The public half of Raylith's release key (cargo xtask release-key).
+cat >"$tmp/key.pem" <<'KEY'
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEI7ux58eAHYsbS5z7LKzpLdKpWAK+
+Ivh6bbVBTaR0mgtZUWpv9FUMa0MlpCnTaPVA3dgqj2GjdHeBAS7k+D5igA==
+-----END PUBLIC KEY-----
+KEY
+is_signed() { /usr/bin/openssl dgst -sha256 -verify "$tmp/key.pem" -signature "$tmp/$1.sig" "$tmp/$1" >/dev/null 2>&1; }
 
 is_sound() { codesign --verify --deep --strict "$1" 2>/dev/null; }
 about() { /usr/libexec/PlistBuddy -c "Print :$1" "$2/Contents/Info.plist" 2>/dev/null; }
@@ -43,9 +63,11 @@ arch=$(uname -m)
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then arch=arm64; fi
 if [ "$arch" = x86_64 ]; then arch=amd64; fi
 
-fetch SHA256SUMS -sS || fail "couldn't get the newest release. Check your connection to github.com and run this again."
-image=$(awk -v end="-$arch.dmg" 'substr($2, length($2) - length(end) + 1) == end { print $2; exit }' "$tmp/SHA256SUMS")
-[ -n "$image" ] || fail "the newest release has no build for this kind of Mac ($arch)."
+{ fetch SHA256SUMS -sS && fetch SHA256SUMS.sig -sS; } || fail "couldn't get the release. Check your connection to github.com and try again."
+is_signed SHA256SUMS || fail "the release isn't signed with Raylith's key, so it may not be genuine."
+# the version is in the name, so an old release can't be passed off as the one asked for
+image=$(awk -v end="-$version${version:+-}$arch.dmg" 'substr($2, length($2) - length(end) + 1) == end { print $2; exit }' "$tmp/SHA256SUMS")
+[ -n "$image" ] || fail "the release has no build for this kind of Mac ($arch)."
 case $image in */*) fail "the release's list of files is damaged." ;; esac
 
 echo "Downloading $image…"

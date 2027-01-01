@@ -1069,6 +1069,27 @@ fn quitting_with_nothing_unsaved_just_quits() {
 
 #[test]
 #[ignore]
+fn restarting_asks_like_quitting_and_keeps_the_folder() {
+    let (d, ws, cx) = open("ui-restart");
+    let i = open_file(&ws, cx, "a.txt");
+    let editor = ws.read_with(cx, |w, _| w.tabs[i].editor.clone());
+    editor.update_in(cx, |e, window, cx| e.replace_all("changed\n", window, cx));
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, _| w.tabs[i].dirty)));
+    let restart = |cx: &mut VisualTestContext, answer: &str| {
+        cx.update(|_, cx| super::restart(cx));
+        assert!(settle(cx, |cx| cx.cx.has_pending_prompt()), "didn't ask about a.txt");
+        cx.cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+    };
+    restart(cx, "Cancel");
+    assert!(crate::updates::take_open().is_empty(), "restarted anyway");
+    restart(cx, "Quit");
+    let open: Vec<_> = crate::updates::take_open().into_iter().map(|s| (s.host, s.root)).collect();
+    assert_eq!(open, [(String::new(), d.target.root.clone())]);
+}
+
+#[test]
+#[ignore]
 fn duplicate_makes_a_copy_beside_it_and_selects_it() {
     let (d, ws, cx) = open("ui-duplicate");
     let repo = d.repo().expect("local").to_path_buf();
