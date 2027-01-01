@@ -220,6 +220,16 @@ struct Preview {
     bytes: u64,
     #[serde(default)]
     warnings: Vec<Warning>,
+    /// more like these than fit the list: the helper leaves them out as well
+    #[serde(default)]
+    more: usize,
+}
+
+impl Preview {
+    /// The listed files you want in the first commit after all.
+    fn wanted(&self, left_out: &HashSet<String>) -> Vec<&str> {
+        self.warnings.iter().filter(|w| !w.block && !left_out.contains(&w.path)).map(|w| w.path.as_str()).collect()
+    }
 }
 
 pub enum GitEvent {
@@ -803,6 +813,7 @@ impl GitPanel {
             "private": self.private,
             "description": self.desc.read(cx).value().to_string(),
             "exclude": self.exclude.iter().collect::<Vec<_>>(),
+            "include": self.preview.as_ref().map(|p| p.wanted(&self.exclude)).unwrap_or_default(),
             "branch": crate::settings::get(cx).github.branch(),
             "forge": if self.target == Target::GitLab { "gitlab" } else { "github" },
         });
@@ -1150,6 +1161,9 @@ impl GitPanel {
         let mut list = v_flex().gap_1().child(gh_note(format!("First commit: {} file{}{size}{tail}", p.files, if p.files == 1 { "" } else { "s" })));
         for (k, w) in p.warnings.iter().enumerate() {
             list = list.child(self.gh_warning(k, w, cx));
+        }
+        if p.more > 0 {
+            list = list.child(gh_note(format!("And {} more like these, all left out. If one should go up after all, commit it afterwards.", p.more)));
         }
         ScrollBox::new("gh-preview", px(180.), list).into_any_element()
     }
@@ -1622,10 +1636,21 @@ fn remote_row(s: &GhState) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Commit, layout};
+    use super::{Commit, Preview, layout};
 
     fn c(hash: &str, parents: &[&str]) -> Commit {
         Commit { hash: hash.into(), parents: parents.iter().map(|p| p.to_string()).collect(), author: String::new(), time: 0, refs: vec![], subject: String::new() }
+    }
+
+    #[test]
+    fn publish_asks_only_for_what_you_untick() {
+        let p: Preview = serde_json::from_value(serde_json::json!({
+            "files": 3, "bytes": 10, "more": 51,
+            "warnings": [{ "path": ".env", "why": "k" }, { "path": "public.pem", "why": "k" }, { "path": "big.iso", "why": "b", "block": true }],
+        }))
+        .expect("a preview");
+        assert_eq!(p.more, 51);
+        assert_eq!(p.wanted(&[".env".to_string()].into()), ["public.pem"], "GitHub would refuse big.iso, ticked or not");
     }
 
     #[test]

@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 )
@@ -211,12 +210,15 @@ type previewItem struct {
 	Why   string `json:"why"`
 	Size  int64  `json:"size,omitempty"`
 	Block bool   `json:"block,omitempty"` // GitHub would refuse it: always left out
+
+	secret bool // a key or password by its name
 }
 
 type preview struct {
 	Files    int           `json:"files"` // not counting the warnings
 	Bytes    int64         `json:"bytes"`
 	Warnings []previewItem `json:"warnings"`
+	More     int           `json:"more,omitempty"` // warnings not listed: left out too
 }
 
 const (
@@ -244,19 +246,27 @@ func secretFile(rel string) string {
 // ignored by .gitignore files. Outside a repository it uses a throwaway git
 // directory, so nothing in the folder changes before you say Publish.
 func (s *Server) untracked() ([]string, error) {
-	args := []string{"ls-files", "-z", "--others", "--cached", "--exclude-standard"}
-	if _, err := s.git("rev-parse", "--git-dir"); err != nil {
-		tmp, err := os.MkdirTemp("", "raylith-preview-*")
-		if err != nil {
-			return nil, err
-		}
-		defer os.RemoveAll(tmp)
-		if _, err := s.git("init", "--quiet", "--bare", tmp); err != nil {
-			return nil, err
-		}
-		args = append([]string{"--git-dir=" + tmp, "--work-tree=" + s.root}, args...)
+	args := []string{"--others", "--cached", "--exclude-standard"}
+	if _, err := s.git("rev-parse", "--git-dir"); err == nil {
+		return s.lsFiles(args...)
 	}
-	out, err := s.git(args...)
+	tmp, err := os.MkdirTemp("", "raylith-preview-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	if _, err := s.git("init", "--quiet", "--bare", tmp); err != nil {
+		return nil, err
+	}
+	return s.listed(s.git(append([]string{"--git-dir=" + tmp, "--work-tree=" + s.root, "ls-files", "-z"}, args...)...))
+}
+
+// lsFiles lists the repository's files, apart from Raylith's own.
+func (s *Server) lsFiles(args ...string) ([]string, error) {
+	return s.listed(s.git(append([]string{"ls-files", "-z"}, args...)...))
+}
+
+func (s *Server) listed(out []byte, err error) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -267,46 +277,6 @@ func (s *Server) untracked() ([]string, error) {
 		}
 	}
 	return files, nil
-}
-
-func (s *Server) gitPreview(c *Conn, _ json.RawMessage) (any, error) {
-	files, err := s.untracked()
-	if err != nil {
-		return nil, err
-	}
-	p := preview{Warnings: []previewItem{}}
-	deps := map[string]int{} // node_modules folders and how many files in them
-	for _, f := range files {
-		if i := strings.Index("/"+f, "/node_modules/"); i >= 0 {
-			deps[f[:i+len("node_modules")]]++
-			continue
-		}
-		var size int64
-		if st, err := os.Lstat(filepath.Join(s.root, filepath.FromSlash(f))); err == nil {
-			size = st.Size()
-		}
-		switch {
-		case size >= ghBlockSize:
-			p.Warnings = append(p.Warnings, previewItem{f, "over GitHub's 100 MB limit", size, true})
-		case size >= ghWarnSize:
-			p.Warnings = append(p.Warnings, previewItem{f, "large file", size, false})
-		default:
-			if why := secretFile(f); why != "" {
-				p.Warnings = append(p.Warnings, previewItem{f, why, size, false})
-			} else {
-				p.Files++ // what goes up for sure
-				p.Bytes += size
-			}
-		}
-	}
-	for dir, n := range deps {
-		p.Warnings = append(p.Warnings, previewItem{dir + "/", fmt.Sprintf("installed packages (%d files)", n), 0, false})
-	}
-	sort.Slice(p.Warnings, func(i, j int) bool { return p.Warnings[i].Path < p.Warnings[j].Path })
-	if len(p.Warnings) > 60 {
-		p.Warnings = p.Warnings[:60]
-	}
-	return p, nil
 }
 
 // leaveOut adds paths to the folder's .gitignore (made if needed).
@@ -333,6 +303,9 @@ func (s *Server) leaveOut(paths []string) error {
 		if _, err := s.resolve(strings.TrimSuffix(p, "/")); err != nil {
 			return err
 		}
+		if strings.Contains(p, "\n") {
+			continue // .gitignore can't say it: unstage takes care of it
+		}
 		line := "/" + strings.NewReplacer("\\", "\\\\", "*", "\\*", "?", "\\?", "[", "\\[", "#", "\\#", "!", "\\!").Replace(p)
 		if strings.HasSuffix(p, "node_modules/") {
 			line = "node_modules/"
@@ -350,8 +323,9 @@ type publishReq struct {
 	Private     bool     `json:"private"`
 	Description string   `json:"description"`
 	Exclude     []string `json:"exclude"`
-	Branch      string   `json:"branch"` // the first branch of a new repository; "" is main
-	Forge       string   `json:"forge"`  // github (the default) or gitlab
+	Include     []string `json:"include"` // what looks out of place, but should go up after all
+	Branch      string   `json:"branch"`  // the first branch of a new repository; "" is main
+	Forge       string   `json:"forge"`   // github (the default) or gitlab
 }
 
 var validBranch = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,100}$`)
@@ -395,16 +369,7 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 		}
 	}
 	if !state.HasCommits {
-		if err := s.leaveOut(req.Exclude); err != nil {
-			return nil, err
-		}
-		if err := s.ensureIdentity(ctx); err != nil {
-			return nil, err
-		}
-		if _, err := s.git("add", "-A"); err != nil {
-			return nil, err
-		}
-		if _, err := s.git("commit", "--quiet", "--allow-empty", "-m", "Initial commit"); err != nil {
+		if err := s.firstCommit(ctx, req); err != nil {
 			return nil, err
 		}
 	}
