@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: read  # the build, for the jobs that open it
 
 env:
   CARGO_TERM_COLOR: never
@@ -48,13 +49,12 @@ jobs:
             native/target
           key: native-${{ matrix.on }}-${{ hashFiles('native/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: native-${{ matrix.on }}-
-      - name: What building and opening it needs
+      - name: What building it needs
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             build-essential clang cmake pkg-config libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev \
-            xvfb openbox xdotool x11-utils vulkan-tools imagemagick mesa-vulkan-drivers libgl1-mesa-dri fonts-dejavu openssh-server zsh
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev zsh
       - name: Test the installer and the connecting
         run: |
           cargo test --manifest-path xtask/Cargo.toml
@@ -68,9 +68,6 @@ jobs:
           name: release-linux-${{ matrix.arch }}
           path: dist/raylith-*.tar.gz
           if-no-files-found: error
-      - name: Install it and open it
-        timeout-minutes: 8
-        run: scripts/ci/linux.sh seen
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         if: always() && steps.build.outcome != 'skipped' && steps.compiled.outputs.cache-hit != 'true'
         with:
@@ -78,10 +75,37 @@ jobs:
             ~/.cargo/registry
             native/target
           key: ${{ steps.compiled.outputs.cache-primary-key }}
+
+  linux-open:
+    name: Open it on ${{ matrix.on }}
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, on: ubuntu-22.04 }
+          - { arch: amd64, on: ubuntu-24.04 }
+          - { arch: arm64, on: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: What opening it needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libxkbcommon-x11-0 libfontconfig1 mesa-vulkan-drivers fonts-dejavu \
+            xvfb openbox xdotool x11-utils vulkan-tools imagemagick openssh-server zsh
+      - name: The build
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh run download ${{ github.run_id }} -n release-linux-${{ matrix.arch }} -D dist
+      - name: Install it and open it
+        timeout-minutes: 8
+        run: scripts/ci/linux.sh seen
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
-          name: seen-linux-${{ matrix.arch }}
+          name: seen-${{ matrix.on }}
           path: seen
 
   windows:

@@ -174,7 +174,8 @@ fn next_version(last: &str, day: NaiveDate) -> String {
     format!("{yw}.{n:02}")
 }
 
-/// Installers want semver, which has no leading zeros: 26.51.02 -> 26.51.2.
+/// Macs want semver, which has no leading zeros: 26.51.02 -> 26.51.2.
+#[cfg(any(target_os = "macos", test))]
 fn semver(v: &str) -> String {
     v.split('.').map(|p| p.parse::<u32>().map(|n| n.to_string()).unwrap_or_else(|_| p.to_string())).collect::<Vec<_>>().join(".")
 }

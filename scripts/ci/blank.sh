@@ -33,7 +33,7 @@ try() {
 }
 shot() { timeout 20 import -window root "$seen/$1-$2.png" && echo "$1 $2: $(convert "$seen/$1-$2.png" -format %k info:) colours"; }
 
-try 91 trace openbox RAYLITH_LOG=trace &
-try 92 checked openbox RAYLITH_LOG=warn VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation &
-try 93 nowm none RAYLITH_LOG=info &
+try 91 opengl openbox RAYLITH_LOG=info VK_ICD_FILENAMES=/nowhere VK_DRIVER_FILES=/nowhere &
+try 92 narrow openbox RAYLITH_LOG=info LP_NATIVE_VECTOR_WIDTH=128 LP_NUM_THREADS=0 &
+try 93 plain openbox RAYLITH_LOG=info &
 wait
