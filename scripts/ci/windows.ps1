@@ -23,7 +23,15 @@ foreach ($f in 'raylith.exe', 'raylithd.exe', 'install.ps1', 'LICENSE', 'THIRD_P
 if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Raylith Editor.lnk")) { throw 'no place in the Start menu' }
 $about = (Get-Item $exe).VersionInfo
 $about | Format-List FileDescription, ProductName, FileVersionRaw
-if ($about.FileDescription -ne 'Raylith Editor' -or "$($about.FileVersionRaw)" -ne "$version.0") { throw "raylith.exe doesn't say what it is" }
+if ("$($about.FileVersionRaw)" -ne "$version.0") { throw "raylith.exe doesn't say which version it is" }
+if ($about.FileDescription -ne 'Raylith Editor') {
+    # what its version information holds, from its name on
+    $text = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($exe))
+    $at = $text.IndexOf('VS_VERSION_INFO')
+    Write-Host "no name; VS_VERSION_INFO at ${at}:"
+    if ($at -ge 0) { Write-Host ($text.Substring($at, 500) -replace '[^ -~]', '.') }
+    $unnamed = $true
+}
 
 Write-Host '== a project'
 $project = Join-Path $env:USERPROFILE 'here'
@@ -88,3 +96,4 @@ Start-Sleep 3
 Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
 for ($i = 0; $i -lt 15 -and (Test-Path $exe); $i++) { Start-Sleep 1 }
 if (Test-Path $exe) { throw 'the uninstaller left Raylith behind' }
+if ($unnamed) { throw "raylith.exe doesn't say its name" }

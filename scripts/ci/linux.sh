@@ -61,7 +61,7 @@ openbox >/dev/null 2>&1 &
 
 # picture NAME: takes it, and says whether there's anything in the window but one colour
 picture() {
-	import -window root "$seen/$1.png" || return 1
+	timeout 20 import -window root "$seen/$1.png" || return 1
 	colours=$(convert "$seen/$1.png" -gravity center -crop 80%x80%+0+0 +repage -format %k info:)
 	echo "$1: $colours colours"
 	[ "$colours" -gt 20 ]
@@ -76,7 +76,7 @@ blank() {
 	try suboptimal env vk_x11_ignore_suboptimal=true ~/.local/bin/raylith
 	try immediate env MESA_VK_WSI_PRESENT_MODE=immediate ~/.local/bin/raylith
 	try noshm env MESA_VK_WSI_DEBUG=noshm LIBGL_DRI3_DISABLE=1 ~/.local/bin/raylith
-	pkill openbox
+	pkill openbox || true
 	try nowm env RAYLITH_LOG=debug ~/.local/bin/raylith
 }
 try() {
@@ -85,11 +85,11 @@ try() {
 	tried=$!
 	sleep 7
 	picture "$name" || true
-	id=$(xdotool search --name 'Raylith|cube' | tail -1) || true
+	id=$(timeout 10 xdotool search --name 'Raylith|cube' | tail -1) || true
 	xwininfo -id "$id" 2>/dev/null | grep -E 'Width|Height|Depth|Map State' | tr -s ' \n' ' ' || true
-	import -window "$id" "$seen/$name-window.png" && convert "$seen/$name-window.png" -format 'its own picture: %k colours\n' info: || true
+	[ -z "$id" ] || { timeout 20 import -window "$id" "$seen/$name-window.png" && convert "$seen/$name-window.png" -format 'its own picture: %k colours\n' info: || true; }
 	grep -iE 'suboptimal|timeout|error|lost' "$seen/$name.log" | sort | uniq -c | sort -rn | cut -c1-200 | head -12 || true
-	kill $tried || true
+	kill -9 $tried || true
 	wait $tried 2>/dev/null || true
 }
 
