@@ -21,5 +21,4 @@ Today there's one tab bar with one tab in front. Each side gets its own. Each st
 - [ ] Search across files
 - [ ] Language servers
 - [ ] Windows hosts
-- [ ] Linux and Windows installers
 - [ ] Signed, notarized releases

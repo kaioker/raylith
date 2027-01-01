@@ -15,19 +15,33 @@ Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd
 
 ## Install
 
-On a Mac with Apple silicon, in Terminal:
+On a Mac with Apple silicon, or Linux, in a terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh
 ```
 
-It puts the newest [release](https://github.com/kaioker/raylith/releases/latest) in Applications.
+On Windows 10 or 11, in PowerShell:
 
-**Updates.** Each time it starts, Raylith asks GitHub for the newest release (nothing about you is sent) and offers it if there's one. **Update** downloads it, checks that it's signed with Raylith's release key, and restarts Raylith with the same folders open. **Raylith Editor > Check for Updates…** asks any time. Running the command above again updates it too.
+```powershell
+irm https://raw.githubusercontent.com/kaioker/raylith/main/install.ps1 | iex
+```
 
-You can also download the `.dmg` from the release and drag Raylith Editor to Applications. It isn't notarized by Apple, so the first time macOS won't open it: go to System Settings > Privacy & Security and press **Open Anyway**.
+Either installs the newest [release](https://github.com/kaioker/raylith/releases/latest), for you alone and without asking for an administrator:
 
-On Linux, Windows or an Intel Mac, [build it](#build-run-and-test).
+| | Where it goes | Taking it off again |
+|---|---|---|
+| **Mac** | `/Applications/Raylith Editor.app` | drag it to the Trash |
+| **Linux** | `~/.local/share/raylith-editor`, a menu entry (`~/.local/share/applications/com.raylith.editor.desktop`) and a link (`~/.local/bin/raylith`) | `sh ~/.local/share/raylith-editor/install.sh remove` |
+| **Windows** | `%LOCALAPPDATA%\Programs\Raylith Editor` and the Start menu | Settings > Apps |
+
+Linux has to be from 2022 or later (glibc 2.35), on Intel, AMD or ARM.
+
+**Updates.** Each time it starts, Raylith asks GitHub for the newest release (nothing about you is sent) and offers it if there's one. **Update** downloads it, checks that it's signed with Raylith's release key, and restarts Raylith with the same folders open. **Check for Updates…** in the menu asks any time. Running the command above again updates it too.
+
+**Downloads.** The release also has a `.dmg` for the Mac (drag Raylith Editor to Applications) and a `setup.exe` for Windows. They aren't signed with an Apple or Microsoft certificate, so the first time, macOS won't open it until you press **Open Anyway** in System Settings > Privacy & Security, and Windows may want **More info**, then **Run anyway**.
+
+On an Intel Mac, [build it](#build-run-and-test).
 
 ## How it works
 
@@ -117,6 +131,8 @@ The conversation with the agent leads: it's the first tab, and files, diffs and 
 - **The + after the last tab** opens a new conversation, as does a double-click on the empty bar; right-click either for **New Agent**, **New Claude**, **New Codex** or **New Document** (whose first save asks for its path, folders made as needed).
 - **Files that aren't text** open in a preview tab: pictures (PNG, JPEG, GIF, WebP, SVG, BMP, TIFF, ICO, up to 64 MB) fitted or at their own size, reloading when they change. Video, audio, PDFs and other binaries get **Open in its app**, which copies the file to this computer (`Raylith/open/` in its cache) and opens it there.
 - **Terminals side by side.** The button at the right of the terminal's header opens another beside the ones there, as many as fit; drag the line between two to share out the room, and close one with its ×. Each goes by the name its shell or program gives it. What Raylith runs itself (an installer, a sign-in) goes to the one you used last.
+- **`open` in a terminal** on a server shows a file or folder in the window, wherever it is on the disk: `open /tmp/project/image1.jpg`. A file opens in a tab, to edit and save where it is. A folder of the project shows in the explorer; any other gets a window of its own, and a `.raylith` like every folder Raylith is used on. On this computer, and in zsh on a server that's a Mac, `open` stays the system's own.
+- **`attach` in a terminal** on a server gives a file or folder to the agent, wherever it is on the disk: `attach /tmp/project/image1.jpg`. It goes with your next message, as a chip over the message box (× takes it off), and the keyboard stays in the terminal.
 - **The status bar**, left to right: the server (its color; click to recolor) and its system, such as `linux`, the branch and changed files, then the cursor's line and column, the file's language, conversations working or waiting for you, the conversation's model, mode and context, your plan's usage (the fullest limit; click for all of them and when they reset; amber at 80%, red at 95%), and the Claude Code version and plan. Usage comes from Claude Code's `/usage`, which uses none of your limit, refreshed after turns and every 5 minutes. With Codex on screen, the corner shows Codex and its ChatGPT plan limits instead.
 - **The menu bar** has everything Raylith does: files and tabs, the explorer's selection, editing, what's shown, the conversation (who it talks to, its model and permission mode), git, the terminal and windows. An item is grey while it can't be done. On macOS it's at the top of the screen, on Linux and Windows in the top bar. Some shortcuts (macOS / Linux and Windows): new agent ⌘T / Ctrl+Shift+T, new document ⌘N / Ctrl+Alt+N, a tab by number ⌘1–9 / Alt+1–9, hide the explorer ⌘B / Ctrl+Shift+B, Files ⌘⇧E / Ctrl+Shift+E, Changes Ctrl+Shift+G, conversations ⌘⇧L / Ctrl+Shift+L, the next agent waiting for you ⌘⇧A / Ctrl+Shift+A.
 - **The top bar** has Disconnect (the house: back to the hosts), New window and Settings (the gear; ⌘, / Ctrl+,). On Linux and Windows it replaces the system title bar, with its own window buttons.
@@ -207,8 +223,8 @@ The daemon records itself in `daemon.json` (pid, port, token, build, busy; mode 
 ```bash
 cargo xtask daemon      # raylithd: this computer's, plus gzipped builds for hosts in dist/daemon/
 cd native && cargo run  # run the app (shows its version as "dev")
-cargo xtask build       # a numbered release: Raylith Editor.app + .dmg on macOS, a folder + .tar.gz/.zip elsewhere
-cargo xtask release     # puts that build on GitHub, for install.sh (once it's committed and pushed)
+cargo xtask build       # a numbered release: Raylith Editor.app + .dmg on macOS, a setup.exe on Windows, a .tar.gz elsewhere
+cargo xtask release     # puts that build on GitHub with the Linux and Windows ones (once it's committed and pushed)
 cargo xtask release-key # the key releases are signed with: create, export FILE, import FILE
 ```
 
@@ -216,7 +232,9 @@ cargo xtask release-key # the key releases are signed with: create, export FILE,
 
 A release holds no paths from the computer it's built on: they're cut from the compiler's output, and the build fails if your home folder is still named in the app or in raylithd.
 
-**Signing.** `cargo xtask release` signs the release's checksums with Raylith's release key, from the login Keychain of the Mac it's run on; `install.sh` has the public half, and neither it nor the app installs anything that isn't signed. To release from another Mac, `export` the key there and `import` it here. Keep a backup: without the key, no installed Raylith can update itself again. (A fork needs its own key, and its own repository in `install.sh` and `native/src/updates.rs`.)
+**Linux and Windows.** GitHub builds them (`.github/workflows/builds.yml`) when a new `VERSION` is pushed, installs each build and opens it (`scripts/ci/`). `cargo xtask release` waits for them, so a release has every system's build from the start. Go has to be the version in `daemon/go.mod`: raylithd is then the same file whichever computer built it, and hosts aren't reinstalled for nothing. On Windows, `cargo xtask build` needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+
+**Signing.** `cargo xtask release` signs the release's checksums with Raylith's release key, from the login Keychain of the Mac it's run on; `install.sh` and `install.ps1` have the public half, and neither they nor the app install anything that isn't signed. To release from another Mac, `export` the key there and `import` it here. Keep a backup: without the key, no installed Raylith can update itself again. (A fork needs its own key, and its own repository in `install.sh`, `install.ps1` and `native/src/updates.rs`.)
 
 **Versions** are `vYY.WW.NN`: ISO year, ISO week, and the build that week, counting up with every successful `cargo xtask build` and starting again at 01 each week. The last one is kept in `VERSION` (written only when a release build succeeds); `cargo xtask version` prints the next; `cargo xtask build --debug` makes a test build without writing it.
 
@@ -239,8 +257,9 @@ UI tests run headless: nothing opens on your screen.
 | `daemon/` | raylithd. `server.go` (WebSocket RPC), `state.go` (daemon.json, idle exit), `layout.go` (the window's layout), `reopen.go` (conversations across restarts); files: `fs.go`, `fsbytes.go`, `find.go`, `inspect.go`, `duplicate.go`, `watch.go`, `upload.go`, `trashgc.go`; `term.go` (terminals; `termhistory.go` what's replayed); `git.go`, `commit.go`, `github.go`, `forge.go` (GitLab, other remotes); Claude: `agent.go`, `sessions.go`, `titles.go`, `claude.go`, `claudeprune.go`; Codex: `acp.go`, `codex.go`, `codexstream.go`, `codexoptions.go`, `codexlimits.go`, `codexinstall.go`; `login.go` (signing in to Claude, GitHub and GitLab); `switch.go` (handing a conversation between agents) |
 | `native/src/` | The app. `main.rs` (windows), `connect.rs` (hosts and folders), `workspace.rs` (the window; `workspace/tabs.rs` tab bar and dragging, `carry.rs` tabs between windows, `naming.rs` renaming, `prefs.rs` the settings sheet and `miniature.rs` the small window beside it, `layout.rs` restoring the window, `leave.rs` leaving a server, `again.rs` reconnecting, `shells.rs` the terminals), `agent.rs` (a conversation; `agent/attach.rs` what goes along with a message, `agent/codex.rs`, `agent/models.rs`, `agent/working.rs` what says it's working, `agent/edits.rs` edits, `agent/pictures.rs` pictures, `agent/links.rs` links to files, `agent/code.rs` code in a reply, `agent/follow.rs` keeping to the end, `agent/prompts.rs` going back to your prompts), `review.rs` (edit review), `files.rs`, `upload.rs`, `inspect.rs`, `terminal.rs` (alacritty_terminal), `ssh.rs` (SSH-only hosts), `scrollbars.rs`, `git.rs`, `diffview.rs`, `preview.rs`, `settings.rs`, `store.rs` (saved folders), `servers.rs` (server colors), `signin.rs` (the sign-in card), `rpc.rs`, `theme.rs` (Azule), `buttons.rs` (every button), `seam.rs`, `motion.rs` (animation, stacked tabs), `popup.rs` (menus Raylith draws), `menus.rs` (the menu bar), `workspace/commands.rs` (what its items do), `wheel.rs`, `icons.rs`, `design_tests.rs`, `testkit.rs` |
 | `crates/raylith-connect/` | ssh and the daemon: `~/.ssh/config` and its includes, installing raylithd, starting or reattaching to it, port forwarding, ssh's prompts (askpass), your login shell's PATH |
-| `install.sh` | installs the newest release on a Mac, or updates to it |
-| `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles, releases |
+| `install.sh`, `install.ps1` | install the newest release on a Mac or Linux, and on Windows, or update to it |
+| `xtask/` | `cargo xtask`: daemon builds, numbered app builds and bundles (`raylith.iss`, the Windows setup), releases |
+| `scripts/` | `site/` the website's pictures; `ci/` what GitHub does with each Linux and Windows build |
 | `docs/` | the website (`index.html`, `assets/`; how to change it is in `scripts/site/README.md`); `design.md`, the rules the interface follows (read it before changing how anything looks); `vscode-extensions.md`, older notes on VS Code extensions Raylith could learn from |
 
 ## Keys
@@ -253,7 +272,7 @@ Terminal: `Cmd+C` / `V` / `K` (`Ctrl+Shift+C` / `V` / `K` elsewhere) copy, paste
 
 **Working:** connecting over ssh with every kind of prompt; Claude and Codex conversations that outlive the window; the window restored on reconnect; file tree with uploads; editor tabs with live reload and conflict marking; previews; changes, diffs, revert and history; committing and pushing; publishing to GitHub or GitLab, or adding any remote; terminals side by side that outlive the window; settings per server; the status bar with plan usage.
 
-**Not yet:** search across files, language servers, tabs side by side, Windows hosts, Linux and Windows installers, and signed, notarized releases. What's planned is in [TODO.md](TODO.md).
+**Not yet:** search across files, language servers, tabs side by side, Windows hosts, and signed, notarized releases. What's planned is in [TODO.md](TODO.md).
 
 ## Credits
 

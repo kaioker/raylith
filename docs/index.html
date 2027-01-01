@@ -16,7 +16,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg?v=f7569bed">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png?v=16605431">
-  <link rel="stylesheet" href="assets/site.css?v=7e5e10a2">
+  <link rel="stylesheet" href="assets/site.css?v=4305cd27">
 </head>
 <body>
 
@@ -44,8 +44,8 @@
           <p class="lede">Pick a server from your SSH config, pick a folder, and say what you need done. The agent works
             right there, with your files, git and a terminal beside it.</p>
           <div class="get">
-            <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
-            <p class="fine">Free and open source. For Macs with Apple silicon<span data-version></span>. <a href="#install">Other ways to get it</a></p>
+            <div class="cmd"><code data-command>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
+            <p class="fine"><span data-where>For Mac and Linux, in a terminal.</span> Free and open source<span data-version></span>. <a href="#install">Windows and other ways</a></p>
           </div>
         </div>
       </div>
@@ -172,12 +172,13 @@
     <div class="wrap">
       <img src="assets/icon.svg?v=f7569bed" width="88" height="88" alt="">
       <h2>Get Raylith</h2>
-      <p class="sub">Paste this in Terminal, on a Mac with Apple silicon. It puts Raylith Editor in Applications.</p>
-      <div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
+      <p class="sub">For Mac, Windows and Linux. Paste this in <span data-shell>a terminal, on a Mac or Linux</span>.</p>
+      <div class="cmd"><code data-command>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
       <p class="fine">Raylith checks for a new version each time it starts, and only installs one that's signed with its own key. It collects nothing about you.</p>
       <div class="ways">
-        <div><h3>Prefer a download?</h3><p>Get the <a data-dmg href="https://github.com/kaioker/raylith/releases/latest">disk image</a> and drag Raylith to Applications. Apple hasn't checked it, so the first time, go to System Settings, Privacy &amp; Security, and press <b>Open Anyway</b>.</p></div>
-        <div><h3>Linux, Windows, Intel Mac?</h3><p>There's no installer yet. <a href="https://github.com/kaioker/raylith#build-run-and-test">Build it from source</a> with Rust and Go.</p></div>
+        <div><h3>Mac</h3><p>With Apple silicon. Or get the <a data-file=".dmg" href="https://github.com/kaioker/raylith/releases/latest">disk image</a> and drag Raylith to Applications. Apple hasn't checked it, so the first time, go to System Settings, Privacy &amp; Security, and press <b>Open Anyway</b>.</p></div>
+        <div><h3>Windows</h3><p>10 or 11. In PowerShell:</p><div class="cmd small"><code class="ps">irm https://raw.githubusercontent.com/kaioker/raylith/main/install.ps1 | iex</code><button type="button" data-copy>Copy</button></div><p>Or get the <a data-file="-setup.exe" href="https://github.com/kaioker/raylith/releases/latest">setup</a>. Windows may warn that it doesn't know it: press <b>More info</b>, then <b>Run anyway</b>.</p></div>
+        <div><h3>Linux</h3><p>From 2022 or later, on Intel, AMD or ARM. It goes in your home folder and your applications menu, without sudo.</p></div>
         <div><h3>What your server needs</h3><p>Linux, macOS or FreeBSD, with git, gzip and curl or wget. Raylith brings the rest, and offers to install the agent you pick.</p></div>
       </div>
     </div>
@@ -198,6 +199,6 @@
   </div>
 </footer>
 
-<script src="assets/site.js?v=eeb1d76c" defer></script>
+<script src="assets/site.js?v=59447df1" defer></script>
 </body>
 </html>
