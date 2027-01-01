@@ -1895,9 +1895,13 @@ fn a_picture_the_agent_drew_shows_in_the_conversation() {
 
 /// What `open` in a terminal does (raylithd's open.go).
 fn ask_to_open(d: &crate::testkit::Daemon, path: &std::path::Path) {
+    ask_raylithd(d, serde_json::json!({ "term": 0, "path": path }));
+}
+
+fn ask_raylithd(d: &crate::testkit::Daemon, what: serde_json::Value) {
     use std::io::{Read as _, Write as _};
     let (addr, _) = d.target.url.trim_start_matches("ws://").split_once('/').expect("an address");
-    let body = serde_json::json!({ "term": 0, "path": path }).to_string();
+    let body = what.to_string();
     let mut s = std::net::TcpStream::connect(addr).expect("raylithd");
     write!(s, "POST /open?token={} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", d.target.token, body.len()).expect("ask");
     let mut said = String::new();
@@ -1955,6 +1959,67 @@ fn open_in_a_terminal_shows_it_here() {
     assert!(settle(cx, |cx| cx.update(|_, cx| cx.windows().len()) == had + 1), "no other window");
     assert_eq!(front(cx), "deep/er/in.txt");
     std::fs::remove_dir_all(&away).expect("clean up");
+}
+
+#[test]
+#[ignore]
+fn attach_in_a_terminal_gives_it_to_the_agent() {
+    let (d, ws, cx) = open("ui-attach-typed");
+    let repo = d.repo().expect("local").to_path_buf();
+    assert!(settle(cx, |cx| ws.read_with(cx, |w, cx| w.terminal().read(cx).shell().is_some())), "no terminal");
+    open_file(&ws, cx, "a.txt");
+    let term = ws.read_with(cx, |w, _| w.terminal().clone());
+    term.update_in(cx, |t, window, cx| t.focus_handle(cx).focus(window, cx));
+    let chips = |cx: &mut VisualTestContext| ws.read_with(cx, |w, cx| w.agent.pane.read(cx).attached_names());
+    // the same one twice is one chip
+    for name in ["a.txt", "README.md", "a.txt"] {
+        ask_raylithd(&d, serde_json::json!({ "term": 0, "path": repo.join(name), "attach": true }));
+    }
+    assert!(settle(cx, |cx| chips(cx).len() == 2), "{:?}", chips(cx));
+    assert!(settle(cx, |cx| cx.debug_bounds("chip-upload-1").is_some()), "the agent isn't in front");
+    assert!(term.update_in(cx, |t, window, cx| t.focus_handle(cx).is_focused(window)), "the keyboard left the terminal");
+    let sent = ws.update(cx, |w, cx| w.agent.pane.update(cx, |a, _| a.take_uploads())).expect("something to send");
+    assert!(sent.0.contains(&format!("- {}", repo.join("README.md").display())), "{}", sent.0);
+    // with its tab closed, it comes back
+    let i = ws.read_with(cx, |w, _| w.tabs.iter().position(|t| t.claude.is_some()).expect("an agent"));
+    ws.update_in(cx, |w, window, cx| w.close_tab(i, window, cx));
+    cx.run_until_parked();
+    ask_raylithd(&d, serde_json::json!({ "term": 0, "path": repo, "attach": true }));
+    assert!(settle(cx, |cx| cx.debug_bounds("chip-upload-0").is_some()), "{:?}", chips(cx));
+}
+
+#[test]
+#[ignore]
+fn tab_completes_in_the_terminal() {
+    let (d, ws, cx) = open_rooted("ui-term-tab");
+    std::fs::write(d.repo().expect("local").join("completed-by-tab.txt"), "").expect("write");
+    let term = ws.read_with(cx, |w, _| w.terminal().clone());
+    let shows = |cx: &mut VisualTestContext, what: &str| term.read_with(cx, |t, _| t.screen_text().contains(what));
+    term.update(cx, |t, cx| t.run("PS1='ready> ' exec bash --norc --noprofile", cx));
+    assert!(settle(cx, |cx| shows(cx, "\nready> ")), "no bash:\n{}", term.read_with(cx, |t, _| t.screen_text()));
+    term.update_in(cx, |t, window, cx| t.focus_handle(cx).focus(window, cx));
+    cx.simulate_input("echo completed-b");
+    assert!(settle(cx, |cx| shows(cx, "echo completed-b")), "nothing typed");
+    cx.simulate_keystrokes("tab");
+    assert!(settle(cx, |cx| shows(cx, "echo completed-by-tab.txt")), "Tab didn't complete:\n{}", term.read_with(cx, |t, _| t.screen_text()));
+    cx.simulate_keystrokes("shift-tab");
+    assert!(term.update_in(cx, |t, window, cx| t.focus_handle(cx).is_focused(window)), "Shift+Tab left the terminal");
+    // ⌘← and ⌘→ go to the line's ends
+    if cfg!(target_os = "macos") {
+        cx.simulate_keystrokes("ctrl-u");
+        cx.simulate_input("mid");
+        cx.simulate_keystrokes("cmd-left");
+        cx.simulate_input("echo start-");
+        cx.simulate_keystrokes("cmd-right");
+        cx.simulate_input("-end");
+        assert!(settle(cx, |cx| shows(cx, "ready> echo start-mid-end")), "{}", term.read_with(cx, |t, _| t.screen_text()));
+    }
+    // and Ctrl+C still stops what runs
+    term.update(cx, |t, cx| t.run("\u{15}sleep 300", cx));
+    assert!(settle(cx, |cx| shows(cx, "sleep 300")), "no sleep");
+    cx.simulate_keystrokes("ctrl-c");
+    term.update(cx, |t, cx| t.run("echo back-$((6*7))", cx));
+    assert!(settle(cx, |cx| shows(cx, "back-42")), "Ctrl+C didn't stop it");
 }
 
 #[test]

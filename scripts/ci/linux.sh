@@ -81,15 +81,19 @@ blank() {
 }
 try() {
 	name=blank-$1; shift
-	"$@" > "$seen/$name.log" 2>&1 &
+	timeout -k 2 40 "$@" > "$seen/$name.log" 2>&1 &
 	tried=$!
 	sleep 7
 	picture "$name" || true
 	id=$(timeout 10 xdotool search --name 'Raylith|cube' | tail -1) || true
-	xwininfo -id "$id" 2>/dev/null | grep -E 'Width|Height|Depth|Map State' | tr -s ' \n' ' ' || true
-	[ -z "$id" ] || { timeout 20 import -window "$id" "$seen/$name-window.png" && convert "$seen/$name-window.png" -format 'its own picture: %k colours\n' info: || true; }
+	if [ -n "$id" ]; then # without one, these would wait for a click
+		timeout 10 xwininfo -id "$id" | grep -E 'Width|Height|Depth|Map State' | tr -s ' \n' ' ' || true
+		timeout 20 import -window "$id" "$seen/$name-window.png" && convert "$seen/$name-window.png" -format 'its own picture: %k colours\n' info: || true
+	else
+		echo "$name: no window by that name"
+	fi
 	grep -iE 'suboptimal|timeout|error|lost' "$seen/$name.log" | sort | uniq -c | sort -rn | cut -c1-200 | head -12 || true
-	kill -9 $tried || true
+	kill $tried || true
 	wait $tried 2>/dev/null || true
 }
 

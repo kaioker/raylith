@@ -281,7 +281,8 @@ impl Workspace {
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
         ];
         carry::register(window, cx);
-        let tasks = vec![Self::load_info(&rpc, window, cx), Self::watch_closed(&rpc, cx), Self::watch_disk(&rpc, window, cx), Self::watch_open(&rpc, window, cx)];
+        let mut tasks = vec![Self::load_info(&rpc, window, cx), Self::watch_closed(&rpc, cx), Self::watch_disk(&rpc, window, cx)];
+        tasks.extend([Self::watch_open(&rpc, window, cx), Self::watch_attach(&rpc, window, cx)]);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| weak.upgrade().is_none_or(|ws| ws.update(cx, |this, cx| this.may_close(window, cx))));
         let focus = cx.focus_handle();
@@ -537,6 +538,25 @@ impl Workspace {
         })
     }
 
+    /// `attach` in a terminal: a file or folder on the host goes with the next message to the
+    /// agent. Its tab comes to the front, and the keyboard stays in the terminal.
+    fn watch_attach(rpc: &Rpc, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        let asked = rpc.subscribe("attach");
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(what) = asked.recv().await {
+                let Some(path) = what["path"].as_str().map(str::to_string) else { continue };
+                let given = this.update_in(cx, |this, window, cx| {
+                    let i = this.agent_tab(window, cx);
+                    this.bring(i, cx);
+                    this.agent.pane.update(cx, |a, cx| a.attach_on_host(path, cx));
+                });
+                if given.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
     /// Re-reads git status after a short wait, so a burst of writes lands first.
     fn refresh_git_soon(&mut self, cx: &mut Context<Self>) {
         let git = self.git.clone();
@@ -762,8 +782,14 @@ impl Workspace {
 
     /// Shows the conversation used last, opening a tab for it if it has none.
     fn show_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let i = self.tabs.iter().position(|t| t.claude.as_ref().is_some_and(|c| c.pane == self.agent.pane)).unwrap_or_else(|| self.add_claude(self.agent.clone(), window, cx));
+        let i = self.agent_tab(window, cx);
         self.activate(i, window, cx);
+    }
+
+    /// The tab of the agent used last, opened again if it's closed.
+    fn agent_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let open = self.tabs.iter().position(|t| t.claude.as_ref().is_some_and(|c| c.pane == self.agent.pane));
+        open.unwrap_or_else(|| self.add_claude(self.agent.clone(), window, cx))
     }
 
     /// Puts tab `i` in front, with the keyboard.

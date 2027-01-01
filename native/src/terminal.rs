@@ -40,6 +40,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(key("cmd-v", "ctrl-shift-v"), TermPaste, ctx),
         KeyBinding::new(key("cmd-k", "ctrl-shift-k"), TermClear, ctx),
         KeyBinding::new(key("cmd-\\", "ctrl-shift-d"), crate::menus::SplitTerminal, ctx),
+        // the shell's: gpui-kit would go to the next control with these, and copy with Ctrl+C
+        KeyBinding::new("tab", NoAction, ctx),
+        KeyBinding::new("shift-tab", NoAction, ctx),
+        KeyBinding::new("ctrl-c", NoAction, ctx),
     ]);
 }
 
@@ -840,7 +844,13 @@ fn color(c: Color, colors: &alacritty_terminal::term::color::Colors, fg: bool) -
 fn key_bytes(ks: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
     let m = &ks.modifiers;
     if m.platform {
-        return None;
+        // ⌘← and ⌘→ go to the line's ends, as everywhere on a Mac: Ctrl+A and Ctrl+E to a shell
+        let alone = cfg!(target_os = "macos") && !(m.shift || m.alt || m.control);
+        return match ks.key.as_str() {
+            "left" if alone => Some(vec![1]),
+            "right" if alone => Some(vec![5]),
+            _ => None,
+        };
     }
     let app = mode.contains(TermMode::APP_CURSOR);
     // xterm's modifier parameter: 1 + shift + 2*alt + 4*ctrl
@@ -1182,6 +1192,10 @@ mod tests {
         assert_eq!(k("enter"), b"\r");
         assert_eq!(k("ctrl-c"), [3]);
         assert_eq!(k("up"), b"\x1b[A");
+        if cfg!(target_os = "macos") {
+            assert_eq!((k("cmd-left"), k("cmd-right")), (vec![1], vec![5]));
+        }
+        assert!(k("cmd-shift-left").is_empty() && k("cmd-up").is_empty());
         assert_eq!(k("shift-up"), b"\x1b[1;2A");
         assert_eq!(k("backspace"), [0x7f]);
         assert!(key_bytes(&Keystroke::parse("a").unwrap(), TermMode::empty()).is_none());

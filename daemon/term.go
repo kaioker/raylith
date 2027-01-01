@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"sort"
@@ -25,7 +26,7 @@ import (
 type Terms struct {
 	root string
 
-	openState, openBin string // for `open` in them (open.go); "" = there's none
+	openState, openBin string // for `open` and `attach` in them (open.go); "" = there's none
 
 	mu   sync.Mutex
 	next int
@@ -147,6 +148,10 @@ func (ts *Terms) start(c *Conn, raw json.RawMessage) (*Term, error) {
 			return nil, fmt.Errorf("%q is not a host", p.SSH) // ssh would take it for an option
 		}
 		name, args = "ssh", []string{p.SSH}
+	}
+	// found now: on Windows it would otherwise be looked for in the project
+	if name, err = exec.LookPath(name); err != nil {
+		return nil, err
 	}
 	pt, err := pty.New()
 	if err != nil {

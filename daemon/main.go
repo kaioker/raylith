@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,8 +34,8 @@ import (
 const protocolVersion = 3
 
 func main() {
-	if filepath.Base(os.Args[0]) == "open" {
-		os.Exit(runOpen(os.Args[1:], os.Stderr)) // open.go
+	if name := filepath.Base(os.Args[0]); slices.Contains(commands, name) {
+		os.Exit(runCommand(name, os.Args[1:], os.Stderr)) // open.go
 	}
 	root := flag.String("root", ".", "project folder to serve")
 	listen := flag.String("listen", "127.0.0.1:0", "address to listen on (keep it on 127.0.0.1)")

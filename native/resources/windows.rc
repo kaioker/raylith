@@ -16,6 +16,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Raylith Editor\0"
       VALUE "ProductName", "Raylith Editor\0"
+      VALUE "FileVersion", RAYLITH_TEXT
+      VALUE "ProductVersion", RAYLITH_TEXT
       VALUE "OriginalFilename", "raylith.exe\0"
     END
   END

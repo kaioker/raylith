@@ -64,6 +64,7 @@ jobs:
         id: build
         run: cargo run --quiet --manifest-path xtask/Cargo.toml -- build --same-version
       - name: Install it and open it
+        timeout-minutes: 8
         run: scripts/ci/linux.sh seen
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         if: always() && steps.build.outcome != 'skipped' && steps.compiled.outputs.cache-hit != 'true'
@@ -103,12 +104,17 @@ jobs:
           restore-keys: native-windows-
       - name: Inno Setup, which makes the setup.exe
         run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
-      - name: Test the installer
-        run: cargo test --manifest-path xtask/Cargo.toml
+      - name: Test the installer and the terminal
+        run: |
+          cargo test --manifest-path xtask/Cargo.toml
+          if ($LASTEXITCODE) { exit 1 }
+          cd daemon
+          go test -v -run TestTheShellStarts .
       - name: Build
         id: build
         run: cargo run --quiet --manifest-path xtask/Cargo.toml -- build --same-version
       - name: Install it and open it
+        timeout-minutes: 8
         run: scripts/ci/windows.ps1 seen
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         if: always() && steps.build.outcome != 'skipped' && steps.compiled.outputs.cache-hit != 'true'

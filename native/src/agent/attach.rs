@@ -1,6 +1,6 @@
 //! What goes along with a message besides its text: files from this computer (picked
-//! with Attach, or dropped on the conversation) and pieces of the terminal, each a
-//! chip over the message box until it's sent.
+//! with Attach, or dropped on the conversation), files on the host (`attach` in a
+//! terminal) and pieces of the terminal, each a chip over the message box until it's sent.
 
 use crate::buttons;
 use super::*;
@@ -135,6 +135,15 @@ impl AgentPane {
                 cx.notify();
             });
         }));
+    }
+
+    /// A file or folder that's on the host already, by its whole path.
+    pub fn attach_on_host(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.uploads.contains(&path) {
+            self.uploads.push(path);
+            self.note_draft(cx);
+        }
+        cx.notify();
     }
 
     /// The uploaded files, for the message being sent: how the agent is told, and their names.

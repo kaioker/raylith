@@ -139,6 +139,24 @@ func termServer(t *testing.T) (*Server, func() *termWindow) {
 	return s, func() *termWindow { return dialTerm(t, h.Listener.Addr().String(), "tok") }
 }
 
+// Each system's own shell starts, in the project: not with a program of its name there.
+func TestTheShellStarts(t *testing.T) {
+	s, window := termServer(t)
+	if err := os.WriteFile(filepath.Join(s.root, "powershell.exe"), []byte("not it"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := window()
+	id := w.open()
+	sum := "$((6*7))"
+	if runtime.GOOS == "windows" {
+		sum = "$(6*7)"
+	}
+	w.typed(id, "echo raylith-"+sum+"\r")
+	w.until(id, "raylith-42")
+	w.typed(id, "echo $PWD\r")
+	w.until(id, filepath.Base(s.root))
+}
+
 func TestShellsOutliveTheirWindow(t *testing.T) {
 	s, window := termServer(t)
 	a := window()

@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// opened waits for the event `open` sends a window.
-func (w *termWindow) opened() (path string, dir bool) {
+// asked waits for the event `open` or `attach` sends a window.
+func (w *termWindow) asked(command string) (path string, dir bool) {
 	w.t.Helper()
 	said := ""
 	for {
@@ -28,11 +28,11 @@ func (w *termWindow) opened() (path string, dir bool) {
 		}
 		w.ws.SetReadDeadline(time.Now().Add(10 * time.Second))
 		if err := w.ws.ReadJSON(&m); err != nil {
-			w.t.Fatalf("nothing was opened: %v; the terminal shows %q", err, said)
+			w.t.Fatalf("no %s: %v; the terminal shows %q", command, err, said)
 		}
 		b, _ := base64.StdEncoding.DecodeString(m.Data.Data)
 		said += string(b)
-		if m.Event == "open" {
+		if m.Event == command {
 			return m.Data.Path, m.Data.Dir
 		}
 	}
@@ -90,10 +90,11 @@ func TestOpenInATerminal(t *testing.T) {
 			defer w.ws.Close()
 			other.open()
 			id := w.open()
-			command := "open"
+			command, attach := "open", "attach"
 			if shell == "sh" || shell == "zsh" && runtime.GOOS == "darwin" {
 				// macOS and sh put their own PATH first: by its whole name it's the same
 				command = `"$(dirname "$RAYLITH_STATE")/../../bin/open"`
+				attach = `"$(dirname "$RAYLITH_STATE")/../../bin/attach"`
 			}
 			for _, c := range []struct {
 				typed, path string
@@ -107,10 +108,21 @@ func TestOpenInATerminal(t *testing.T) {
 				{"'" + filepath.Join(dir, "way in", "a.txt") + "'", "src/a.txt", false},
 			} {
 				w.typed(id, command+" "+c.typed+"\r")
-				if path, isDir := w.opened(); path != c.path || isDir != c.dir {
+				if path, isDir := w.asked("open"); path != c.path || isDir != c.dir {
 					t.Errorf("open %s opened %q (folder: %v)", c.typed, path, isDir)
 				}
 			}
+			// the agent is told whole paths
+			for typed, path := range map[string]string{
+				"src/a.txt": filepath.Join(root, "src", "a.txt"), ".": root, "'" + filepath.Join(away, "image1.jpg") + "'": filepath.Join(away, "image1.jpg"),
+			} {
+				w.typed(id, attach+" "+typed+"\r")
+				if got, _ := w.asked("attach"); got != path {
+					t.Errorf("attach %s attached %q", typed, got)
+				}
+			}
+			w.typed(id, attach+" gone.txt\r")
+			w.until(id, "gone.txt isn't there")
 			w.typed(id, command+" nowhere.txt\r")
 			w.until(id, "nowhere.txt isn't there")
 			if got := w.out[id]; strings.Contains(got, "not found") {

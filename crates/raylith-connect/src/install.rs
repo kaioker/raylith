@@ -223,7 +223,8 @@ const LIVE_FN: &str = "live() { ( cd \"$1\" 2>/dev/null && [ -f daemon.json ] &&
 const ABOUT: &str = "Raylith (an editor) runs from here for this account, on every project it opens.\n\
 \n\
 raylithd    its helper. The app starts it over ssh; it listens on 127.0.0.1 only and stops when idle.\n\
-bin/open    what `open` runs in Raylith's terminals, to show a file in its window: raylithd again\n\
+bin/        what `open` and `attach` run in Raylith's terminals, to show a file in its window\n\
+\x20           or give it to the agent: raylithd again\n\
 install-codex.sh  what Install Codex runs, if this account has no Codex\n\
 projects/   one folder per project, removed when nobody has opened it for 90 days:\n\
 \x20  folder        the project's folder\n\
