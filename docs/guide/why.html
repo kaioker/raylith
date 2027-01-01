@@ -17,7 +17,7 @@
   <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
   <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
   <link rel="stylesheet" href="../assets/site.css?v=f5253274">
-  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <link rel="stylesheet" href="../assets/guide.css?v=bfebca2d">
   <script src="../assets/guide.js?v=211f3b65"></script>
 </head>
 <body>
@@ -47,13 +47,14 @@
       <ul>
         <li><a href="index.html">The guide</a></li>
         <li><a href="why.html" aria-current="page">Why Raylith</a>
-          <ol><li><a href="#leave">You can leave</a></li><li><a href="#light">It's light on your server, and honest about it</a></li><li><a href="#wrong-server">It's hard to do it on the wrong server</a></li><li><a href="#two-agents">One conversation, either agent</a></li><li><a href="#around-it">What you need around an agent, and not more</a></li><li><a href="#try">Try it</a></li></ol></li>
+          <ol><li><a href="#leave">You can leave</a></li><li><a href="#two-agents">You aren't tied to one agent</a></li><li><a href="#light">It's light on your server, and honest about it</a></li><li><a href="#wrong-server">It's hard to do it on the wrong server</a></li><li><a href="#around-it">What you need around an agent, and not more</a></li><li><a href="#try">Try it</a></li></ol></li>
         <li><a href="start.html">First steps</a></li>
       </ul>
       <h2>Every day</h2>
       <ul>
         <li><a href="servers.html">Servers and connecting</a></li>
         <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="switching.html">Switching agents</a></li>
         <li><a href="conversations.html">Several conversations</a></li>
         <li><a href="files.html">Files and the editor</a></li>
         <li><a href="terminal.html">Terminals</a></li>
@@ -84,16 +85,18 @@
 <h2 id="leave">You can leave</h2>
 <p>The agent runs on the server, and so do your terminals. Close the laptop halfway through a job and it goes on. If it needs a yes, it waits. Open the same folder from another computer and you get the window back as you left it, with the whole conversation and the terminals. There's no tmux to set up, and no session to remember the name of. <a href="leaving.html">Leave it running</a></p>
 
+<h2 id="two-agents">You aren't tied to one agent</h2>
+<p>Agents are good at different things, get stuck in different places, and have limits that run out at different times. In Raylith they share one conversation. Pick the other's model and it takes over, told what has been asked, changed and run so far. Have one build and the other check, or carry on with the second when the first one's plan is used up. <a href="switching.html">Switching agents</a></p>
+<img class="shot" src="../assets/switch.webp?v=e6c18b1c" width="2400" height="1580" loading="lazy" alt="One conversation with two agents: the first fixed a bug, the second went over it and found something that was missed">
+<p>You use the plans you already have, and nothing goes through us: there is no Raylith account, and no Raylith server.</p>
+
 <h2 id="light" data-also="disk space size storage">It's light on your server, and honest about it</h2>
 <p>Raylith came out of cleaning up after other tools: a server with a small system disk, filled by an editor's leftovers. So it puts <b>one program of about 7.5&nbsp;MB</b> in your home folder, and replaces it when there's a new one instead of collecting them. Whatever can get big stays on the project's own disk.</p>
-<p>What it did in a project is written down in that project, in a file you can read: who saved, deleted, committed or uploaded what, and when. Its trash empties itself, and it clears out old versions of Claude Code, which are about 300&nbsp;MB each. Nothing needs root, and nothing listens to the network. <a href="on-your-server.html">Each file it puts there</a></p>
+<p>What it did in a project is written down in that project, in a file you can read: who saved, deleted, committed or uploaded what, and when. Its trash empties itself, and it clears out old versions of an agent that would otherwise pile up at 300&nbsp;MB each. Nothing needs root, and nothing listens to the network. <a href="on-your-server.html">Each file it puts there</a></p>
 <p>The agents themselves aren't small. Claude Code takes about 300&nbsp;MB and Codex about 400, wherever you run them from. You install only the ones you want.</p>
 
 <h2 id="wrong-server">It's hard to do it on the wrong server</h2>
 <p>Every server has a color, and it's all over that server's windows: the message box, your messages, the buttons. With live and staging open side by side, you see which is which before you press Send. Live can also have its own rules, such as asking before every command, while staging lets the agent get on with it. <a href="servers.html#colors">Colors</a> · <a href="window.html#settings">Settings per server</a></p>
-
-<h2 id="two-agents">One conversation, either agent</h2>
-<p>Claude and Codex work in the same window, with the same cards, diffs and questions. Stuck with one, or out of its limit for the day? Pick the other's model and it takes over, told what has happened so far. You use the plans you already pay for, and nothing goes through us: there is no Raylith account, and no Raylith server. <a href="conversations.html#switching">Switching agents</a></p>
 
 <h2 id="around-it">What you need around an agent, and not more</h2>
 <p>The files, an editor, diffs, git and terminals are there because you need them to check what an agent did. They're about the same folder on the same server, so a file you select, a line you mark or an error in the terminal can go straight into your message. It's a native app written in Rust, not a web page in a window.</p>

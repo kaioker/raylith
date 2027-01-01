@@ -17,7 +17,7 @@
   <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
   <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
   <link rel="stylesheet" href="../assets/site.css?v=f5253274">
-  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <link rel="stylesheet" href="../assets/guide.css?v=bfebca2d">
   <script src="../assets/guide.js?v=211f3b65"></script>
 </head>
 <body>
@@ -53,6 +53,7 @@
       <ul>
         <li><a href="servers.html">Servers and connecting</a></li>
         <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="switching.html">Switching agents</a></li>
         <li><a href="conversations.html">Several conversations</a></li>
         <li><a href="files.html">Files and the editor</a></li>
         <li><a href="terminal.html">Terminals</a></li>
@@ -97,14 +98,14 @@
 <h2 id="how-long" data-also="timeout idle">How long it waits for you</h2>
 <p>Once nothing is running and no window is open, the helper on the server stays ready for a while, and then it stops. In the settings, <b>When you leave</b> says how long: 24 hours to begin with, and anything from <b>No time</b> to <b>Always</b>.</p>
 <img class="shot" src="../assets/guide-leaving.webp?v=cdafab4b" width="2400" height="1580" loading="lazy" alt="The settings under When you leave: Keep going or Stop, and how long the server stays ready, from no time to always">
-<p>When that time is over, your conversations with Claude are still there, and the window opens with the latest one. Your other tabs and the terminals start fresh, and conversations that Codex was in can't be picked up again.</p>
+<p>When that time is over, the window opens with your latest conversation, and the others are in the list of past ones. Your other tabs and the terminals start fresh. What Codex said in them <a href="switching.html#side-by-side">doesn't come back</a>.</p>
 
 <h2 id="stop">If you'd rather have it stop</h2>
 <p>Under <b>Work that's still running</b>, choose <b>Stop</b>. Closing your last window on a project, on this computer, then ends what was going on there, also if another computer still has it open. Losing the connection doesn't. You can set it for every server, or only for this one: <a href="window.html#settings">how that works</a>.</p>
 
 <h2 id="what-ends-it">What does end it</h2>
 <ul>
-  <li><b>The server restarts.</b> Work that was going on stops. Your conversations with Claude are still in the list of past ones, to go on with. Those with Codex can't be picked up again.</li>
+  <li><b>The server restarts.</b> Work that was going on stops. Your conversations are in the list of past ones, to go on with, apart from what Codex said in them.</li>
   <li><b>The server ends everything you run when you log out.</b> Some are set up that way: see <a href="help.html#stops-when-i-leave">It stops when I leave</a>.</li>
   <li><b>A folder on your own computer.</b> There, the work ends with the window, and with your computer's sleep it pauses.</li>
   <li><b>Your plan's limit</b> or a sign-in that has run out. The conversation says so, and you can go on when it's sorted out.</li>

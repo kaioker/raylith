@@ -27,16 +27,16 @@ about: Install Raylith, connect to your first server, sign in to an agent and gi
 <p class="tip"><b>What the server needs.</b> Linux, macOS or FreeBSD, with <code>git</code>, <code>gzip</code>, and <code>curl</code> or <code>wget</code>. You don't need to be root, and nothing has to be installed beforehand.</p>
 
 <h2 id="agent" data-also="login sign in subscription">Get an agent ready</h2>
-<p>If the server doesn't have the agent yet, the conversation says so and offers to install it. The command it runs is under the button, and the install happens in the terminal below, in your home folder and without sudo.</p>
+<p>Raylith works with Claude and with Codex. Start with either: you can have both, and <a href="switching.html">hand a conversation from one to the other</a>. If the server doesn't have the agent yet, the conversation says so and offers to install it. The command it runs is under the button, and the install happens in the terminal below, in your home folder and without sudo.</p>
 <ul>
-  <li><b>Install Claude Code</b> runs Anthropic's installer, then opens Claude's sign-in page in your browser. Paste the code it gives you into the box in Raylith. On your own computer there's usually no code.</li>
-  <li><b>Install Codex</b> gets OpenAI's Codex. Pick <b>Agent: Codex</b> under the message box to see it. It signs in with your first message: a page opens, and the code to type there is copied for you.</li>
+  <li><b>Claude</b>, with your Claude plan: press <b>Install Claude Code</b>. Its sign-in page then opens in your browser. Paste the code it gives you into the box in Raylith. On your own computer there's usually no code.</li>
+  <li><b>Codex</b>, with your ChatGPT plan: choose it at <b>Agent</b>, under the message box, and press <b>Install Codex</b>. It signs in with your first message: a page opens, and the code to type there is copied for you.</li>
 </ul>
 <p>You sign in once per server, with the plan you already have. Raylith never sees or keeps your password.</p>
 
 <h2 id="first-job">Give it a first job</h2>
 <ol>
-  <li><b>Choose how much it may do</b> under the message box, at <b>Permission mode</b>. Claude starts in <b>Auto</b>, which works by itself. <b>Ask</b> is a good first choice: it asks before each edit and each command.</li>
+  <li><b>Choose how much it may do</b> under the message box, at <b>Permission mode</b> with Claude or <b>Mode</b> with Codex. To begin with, one that asks first is a good choice. With Claude that's <b>Ask</b>; it starts in <b>Auto</b>, which works by itself.</li>
   <li><b>Say what you want</b>, as you'd say it to a colleague: “Some orders come out at less than zero. Find out why and fix it.” [[Enter]] sends it, and [[Shift Enter]] starts a new line.</li>
   <li><b>Answer when it asks.</b> An edit shows as a diff. A command shows as it will be run.</li>
   <li><b>Look at the result.</b> The last message of a job has a border in the server's color. <b>Changes</b>, at the top left, lists every file that's different.</li>
@@ -46,7 +46,7 @@ about: Install Raylith, connect to your first server, sign in to an agent and gi
 <p class="under">A finished job. The thinking, the edit and the command each have their own card, and the answer has the border.</p>
 
 <h2 id="then">And then?</h2>
-<p>Close the laptop, if you like: <a href="leaving.html">it goes on without you</a>. The <a href="index.html#easy-to-miss">things that are easy to miss</a> are worth two minutes, and <a href="agent.html">Working with the agent</a> has the rest.</p>
+<p>Close the laptop, if you like: <a href="leaving.html">it goes on without you</a>. Not sure about the result? <a href="switching.html">Let the other agent go over it</a>. The <a href="index.html#easy-to-miss">things that are easy to miss</a> are worth two minutes, and <a href="agent.html">Working with the agent</a> has the rest.</p>
 
 <h2 id="updates" data-also="upgrade version">Keeping it up to date</h2>
 <p>Raylith asks GitHub for the newest version each time it starts, and sends nothing about you. If there is one, <b>Update</b> downloads it, checks that it carries Raylith's own signature, and restarts with the same folders open. <b>Later</b> leaves it for next time. To look for one yourself, use <b>Check for Updates…</b>, in the <b>Raylith Editor</b> menu on a Mac and in <b>Help</b> elsewhere.</p>

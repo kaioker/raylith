@@ -9,7 +9,8 @@ about: How to use Raylith Editor: your servers, the agent, files, git and termin
   <li><a href="start.html"><b>First steps</b><span>From nothing to an agent at work on your server</span></a></li>
   <li><a href="servers.html"><b>Servers and connecting</b><span>Groups, folders, colors, keys and PINs, and machines that take nothing but a terminal</span></a></li>
   <li><a href="agent.html"><b>Working with the agent</b><span>Asking, giving it files, allowing and refusing, plans, and rewinding</span></a></li>
-  <li><a href="conversations.html"><b>Several conversations</b><span>More than one job at once, and moving a job between Claude and Codex</span></a></li>
+  <li><a href="switching.html"><b>Switching agents</b><span>Hand a conversation to the other agent halfway, and what it knows when you do</span></a></li>
+  <li><a href="conversations.html"><b>Several conversations</b><span>More than one job at once, who needs you, and going back to an old one</span></a></li>
   <li><a href="files.html"><b>Files and the editor</b><span>Selecting, opening, uploading, and getting back what you deleted</span></a></li>
   <li><a href="terminal.html"><b>Terminals</b><span>Side by side, still there tomorrow, and the open and attach commands</span></a></li>
   <li><a href="git.html"><b>Changes and git</b><span>Diffs, commits, history, and a first home on GitHub or GitLab</span></a></li>
@@ -23,6 +24,7 @@ about: How to use Raylith Editor: your servers, the agent, files, git and termin
 <h2 id="easy-to-miss">Easy to miss</h2>
 <p>Things people are glad to find, and that nothing on the screen points at.</p>
 <ul>
+  <li><b>Pick the other agent's model halfway</b> and it takes over the conversation, knowing what happened so far. <a href="switching.html">Switching agents</a></li>
   <li><b>One click doesn't open a file, it selects it</b>, and the agent is told which files you selected. A double-click opens. <a href="files.html#selecting">Selecting files</a></li>
   <li><b>Type <code>attach error.log</code> in a terminal</b> to hand that file to the agent, or <code>open picture.png</code> to see it in a tab. <a href="terminal.html#open-and-attach">Open and attach</a></li>
   <li><b>[[⌘ L|Ctrl L]] takes what you selected to the agent</b>, also from a terminal: select an error, press it, and ask. <a href="agent.html#what-it-sees">What goes along</a></li>
@@ -30,7 +32,6 @@ about: How to use Raylith Editor: your servers, the agent, files, git and termin
   <li><b>[[⇧ ⌘ A|Ctrl Shift A]] goes to an agent that's waiting for you.</b> <a href="conversations.html#waiting">Who needs you</a></li>
   <li><b>Closing a conversation's tab doesn't stop it.</b> It's in the menu under the conversation's name. <a href="conversations.html#closing">Closing and stopping</a></li>
   <li><b>You can change an edit before you allow it</b>, and your version is what gets saved. <a href="agent.html#review">Review an edit</a></li>
-  <li><b>Pick another agent's model halfway</b> and it takes over the conversation, knowing what happened so far. <a href="conversations.html#switching">Switching agents</a></li>
   <li><b>Double-click a tab's title</b> to rename the conversation, or the file. <a href="window.html#tabs">Tabs</a></li>
   <li><b>Pull a tab off the bar</b> and it gets a window of its own. <a href="window.html#tabs">Tabs</a></li>
   <li><b>Add a comment to your SSH config</b> and a firewall or a switch gets a terminal, with nothing installed on it. <a href="servers.html#ssh-only">SSH only</a></li>

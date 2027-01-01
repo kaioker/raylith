@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Raylith Editor: coding agents on the machines your code lives on</title>
-  <meta name="description" content="Raylith is a free, open-source editor for agentic work on your own servers, over SSH. Hand an agent a job, see what it does, and close your laptop: it keeps working. For Mac, Windows and Linux.">
+  <meta name="description" content="Raylith is a free, open-source editor for agentic work on your own servers, over SSH. Hand an agent a job, swap to another halfway, and close your laptop: it keeps working. For Mac, Windows and Linux.">
   <meta name="theme-color" content="#272727">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Raylith Editor">
-  <meta property="og:description" content="Coding agents on your own servers, over SSH. They keep working after you close your laptop. Free and open source, for Mac, Windows and Linux.">
+  <meta property="og:description" content="Coding agents on your own servers, over SSH. Swap between them in one conversation, and close your laptop: they keep working. Free and open source, for Mac, Windows and Linux.">
   <meta property="og:image" content="https://kaioker.github.io/raylith/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -25,7 +25,7 @@
     <a class="name" href="#top"><img src="assets/icon.svg?v=f7569bed" width="30" height="30" alt="">Raylith Editor</a>
     <nav aria-label="Sections">
       <a href="#why">Why Raylith</a>
-      <a href="#work">At work</a>
+      <a href="#switch">Two agents</a>
       <a href="#server">On your server</a>
       <a href="guide/">Guide</a>
       <a href="https://github.com/kaioker/raylith">GitHub</a>
@@ -42,7 +42,7 @@
         <h1>Put an agent to work where your code lives.</h1>
         <div>
           <p class="lede">Pick a server from your SSH config, pick a folder, and say what you need done. The agent works
-            right there, with your files, git and a terminal beside it.</p>
+            right there, with your files, git and a terminal beside it. Halfway, you can hand the job to another one.</p>
           <div class="get">
             <div class="cmd"><code data-command>curl -fsSL https://raw.githubusercontent.com/kaioker/raylith/main/install.sh | sh</code><button type="button" data-copy>Copy</button></div>
             <p class="fine"><span data-where>For Mac and Linux, in a terminal.</span> Free and open source<span data-version></span>. <a href="#install">Windows and other ways</a> · <a href="#why">Why Raylith?</a></p>
@@ -72,10 +72,10 @@
       <p class="sub">Most agent tools start from your laptop. Raylith starts from the server, and from what goes wrong there.</p>
       <dl class="why">
         <div><dt>Your laptop goes to sleep, and the job dies with it.</dt><dd><b>The work isn't on your laptop.</b> The agent and your terminals run on the server. Shut the lid, and they carry on.</dd></div>
+        <div><dt>The agent goes round in circles, or your plan runs out.</dt><dd><b>Hand the job to the other one.</b> Same conversation, same files. It's told what happened so far, and carries on.</dd></div>
         <div><dt>A tool fills the server's disk with copies of itself.</dt><dd><b>One program, 7.5&nbsp;MB.</b> A new version replaces the old one. What gets big stays on the project's disk, and empties itself.</dd></div>
         <div><dt>You thought that window was staging.</dt><dd><b>Every server has its color</b>, down to the Send button. Live can also have stricter rules than the rest.</dd></div>
         <div><dt>Somebody asks what the agent did last Tuesday.</dt><dd><b>It's written down.</b> Every project has a plain text log of what was changed, deleted and committed through Raylith, and when.</dd></div>
-        <div><dt>Your plan runs out halfway through a job.</dt><dd><b>Hand it to the other agent.</b> Claude and Codex share one conversation, and the next one is told what happened so far.</dd></div>
       </dl>
       <p class="aside">No Raylith account, and no Raylith server in between: it's your computer, your <code>ssh</code> and your machines. <a href="guide/why.html">More about why</a></p>
     </div>
@@ -97,6 +97,20 @@
 
   <section id="work" class="band">
     <div class="wrap">
+      <div class="row flip" id="switch">
+        <div class="say">
+          <h2>Two agents.<br>One conversation.</h2>
+          <p>Claude and Codex, side by side in the same window, on the same files. Swap them between two answers, as often as you like.</p>
+          <ul>
+            <li>Have one build it and the other check it.</li>
+            <li>The one that takes over knows what was asked, changed and run.</li>
+            <li>One plan used up? Carry on with the other.</li>
+          </ul>
+          <p><a href="guide/switching.html">How switching works</a></p>
+        </div>
+        <img class="shot" src="assets/switch.webp?v=e6c18b1c" width="2400" height="1580" loading="lazy" alt="One conversation with two agents: the first fixed a negative total, then it says Switched to Codex, and the second goes over the fix and finds something that was missed">
+      </div>
+
       <div class="row">
         <div class="say">
           <h2>See what it changed before you commit it.</h2>
@@ -115,7 +129,7 @@
           <h2>You decide how much it may do.</h2>
           <p>Have it ask before every edit and command, only plan, edit by itself, or work on its own. Choose once for every server, and differently for the one that matters.</p>
           <ul>
-            <li>Runs Claude Code and Codex. Switch halfway, and the next one is told what happened so far.</li>
+            <li>Each agent has its own mode and model, so one can work alone while the other asks first.</li>
             <li>Use the plan you already have. Raylith signs you in and shows how much of it is left.</li>
             <li>Run several at once. Whichever is waiting for you is a shortcut away.</li>
           </ul>

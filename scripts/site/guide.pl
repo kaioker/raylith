@@ -15,7 +15,7 @@ my $src = "$FindBin::Bin/guide";
 my $docs = "$FindBin::Bin/../../docs";
 my @order = (
     ["Start here", qw(index why start)],
-    ["Every day", qw(servers agent conversations files terminal git)],
+    ["Every day", qw(servers agent switching conversations files terminal git)],
     ["Good to know", qw(leaving on-your-server window shortcuts help)],
 );
 my @names = map { my (undef, @n) = @$_; @n } @order;

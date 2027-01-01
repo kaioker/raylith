@@ -1,6 +1,6 @@
 # Raylith Editor
 
-An editor for agentic work on the machines your code lives on. You pick a host from your `~/.ssh/config`, pick a folder, and say what you need done. The agent works right there, with a file tree, an editor, git and a terminal beside it. It runs Claude Code and Codex, and a conversation can move from one to the other.
+An editor for agentic work on the machines your code lives on. You pick a host from your `~/.ssh/config`, pick a folder, and say what you need done. The agent works right there, with a file tree, an editor, git and a terminal beside it. **It works with Claude Code and with Codex, and you can swap them halfway:** the same conversation goes on with the other agent, which is told what happened so far.
 
 Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd`, a single Go binary it installs on the host. The agents run there, under raylithd, so they keep working when you close the laptop.
 
@@ -10,7 +10,7 @@ Raylith is a native Rust app (GPUI) for macOS, Linux and Windows, plus `raylithd
 
 - [Install](#install)
 - [How it works](#how-it-works)
-- [Using Raylith](#using-raylith): connecting · the window · Claude · Codex · files and git · settings · leaving and coming back
+- [Using Raylith](#using-raylith): connecting · the window · working with an agent · switching agents · Claude Code · Codex · files and git · settings · leaving and coming back
 - [Requirements](#requirements) · [Build, run and test](#build-run-and-test) · [Layout](#layout) · [Keys](#keys) · [Status](#status) · [Credits](#credits) · [License](#license)
 
 ## Install
@@ -137,26 +137,39 @@ The conversation with the agent leads: it's the first tab, and files, diffs and 
 - **The menu bar** has everything Raylith does: files and tabs, the explorer's selection, editing, what's shown, the conversation (who it talks to, its model and permission mode), git, the terminal and windows. An item is grey while it can't be done. On macOS it's at the top of the screen, on Linux and Windows in the top bar. Some shortcuts (macOS / Linux and Windows): new agent ⌘T / Ctrl+Shift+T, new document ⌘N / Ctrl+Alt+N, a tab by number ⌘1–9 / Alt+1–9, hide the explorer ⌘B / Ctrl+Shift+B, Files ⌘⇧E / Ctrl+Shift+E, Changes Ctrl+Shift+G, conversations ⌘⇧L / Ctrl+Shift+L, the next agent waiting for you ⌘⇧A / Ctrl+Shift+A.
 - **The top bar** has Disconnect (the house: back to the hosts), New window and Settings (the gear; ⌘, / Ctrl+,). On Linux and Windows it replaces the system title bar, with its own window buttons.
 
-### Claude
+### Working with an agent
 
-- **Several conversations at once**, each its own `claude` process on the host. Clicking the title opens a menu that starts a new one and lists the open ones (a spinner for working, a dot for waiting for you) and **past conversations** in this folder, read from Claude Code's own session files. Closing a tab leaves its conversation running.
-- **You see where it is.** The strip under the tabs says what Claude is doing ("Running cargo test"), and the message box has a spinner and how long it's been at it. The conversation glides along as messages come in and fades out where it goes on behind the box. An answer stops moving once its first line is at the top, so you can read it from the start while the rest is written. Scroll up and it stays put; **Jump to current** takes you back.
+- **Several conversations at once**, each its own process on the host. Clicking the title opens a menu that starts a new one and lists the open ones (a spinner for working, a dot for waiting for you) and **past conversations** in this folder, read from Claude Code's own session files. Closing a tab leaves its conversation running.
+- **You see where it is.** The strip under the tabs says what the agent is doing ("Running cargo test"), and the message box has a spinner and how long it's been at it. The conversation glides along as messages come in and fades out where it goes on behind the box. An answer stops moving once its first line is at the top, so you can read it from the start while the rest is written. Scroll up and it stays put; **Jump to current** takes you back.
 - **It sees what you see.** The file you last looked at and your selection in it go with your message, and so do files you select in the tree (chips above the box; click one to stop sharing it). `@` completes project files and folders. **Attach** under the box opens a file browser for files on this computer, or drop them on the conversation: each is an "attached" chip (× takes it off). Images go in the message, anything else is uploaded to the project's `.raylith` and the agent is told where. Messages, thinking, warnings and what commands said can be selected and copied; errors also have a copy button. `Cmd/Ctrl+L` brings the tree's selection or the terminal's along.
-- **Permission prompts are cards**: Allow, Deny, or "Tell Claude instead…" to deny with your own words. In "Ask before edits" mode an edit opens as a diff you can change before **Accept**, or **Reject**.
+- **Permission prompts are cards**: Allow or Deny, with the command or the edit in them.
 - **Plans and questions.** A plan arrives as a card: approve it into editing (automatic or with prompts) or keep planning with feedback. Multiple-choice questions are buttons.
 - **The answer stands out.** The final message of each turn has a border in the server's color.
-- **Tools at a glance.** Shell commands look like the terminal, dark with a `$` and the terminal's colors; click one to see all of it and what it said. That opens them all, in every conversation and from then on, until you fold one with the caret at its end. One that fails opens by itself. Edits show the lines that went and came, with how many of each; click one to fold it, and they all fold and stay that way until you open one. Thinking streams in; click its first line to fold it to the word "Thinking", and all of them fold, in every conversation and from then on, until you open one again. Code in a reply looks like the terminal too, with a button that copies it; a block of commands has another that puts it at the terminal's prompt, where Enter runs it (in another terminal if that one is busy). Your messages and Claude's replies are rounded cards; thinking and tool cards are square. What Claude says is the brightest; its other tools are a shade darker, and its thinking darker still.
+- **Tools at a glance.** Shell commands look like the terminal, dark with a `$` and the terminal's colors; click one to see all of it and what it said. That opens them all, in every conversation and from then on, until you fold one with the caret at its end. One that fails opens by itself. Edits show the lines that went and came, with how many of each; click one to fold it, and they all fold and stay that way until you open one. Thinking streams in; click its first line to fold it to the word "Thinking", and all of them fold, in every conversation and from then on, until you open one again. Code in a reply looks like the terminal too, with a button that copies it; a block of commands has another that puts it at the terminal's prompt, where Enter runs it (in another terminal if that one is busy). Your messages and the agent's replies are rounded cards; thinking and tool cards are square. What the agent says is the brightest; its other tools are a shade darker, and its thinking darker still.
 - **Back to what you asked.** "↑ Prompt" over the conversation puts your last prompt at the top, again the one before it; ↓ goes on to the next, then the end.
+- **Mode, model and context.** Dropdowns under the box show the current permission mode and model and change them live; the meter shows how full the context is.
+
+### Switching agents
+
+A conversation isn't tied to the agent it began with. Between two turns, pick one of the other agent's models in the model menu, or change **Agent** beside it: the same conversation goes on with the other one, in the same folder. Have one build and the other check, or carry on when one plan's limit is reached. Switch back whenever you like.
+
+- **The one taking over is told** what happened since it last took part, with your next message: what you asked, what was said, the tools used and what came out of them, shortened, up to 48 KB with the oldest left out first.
+- **Each keeps its own** thread, model, mode, sign-in and plan. The menus and the usage in the status bar are those of the agent in front.
+- **Start with either:** **Agent** under the box, **New Claude** or **New Codex** from the tab bar, or the default in the settings, for every host or one.
+- **After a switch** the conversation can't be rewound, and once it's closed only Claude's part is in the list of past ones.
+
+### Claude Code
+
+- **Refusing with a reason, and changing an edit.** "Tell Claude instead…" on a permission card denies with your own words. In **Ask** mode, **Review & edit…** opens an edit side by side, to change before **Accept**, or **Reject**.
 - **Rewind.** Hover one of your messages: restore the code (Claude Code's checkpoints), the conversation (forked at that point), or both; the message returns to the box.
 - **Suggested next message.** After a reply, Claude Code may suggest what you'd say next: it shows faintly in the empty message box, and Tab puts it there to change or send, with the cursor after it. (Usually from the second reply on, with a Claude Code recent enough to have `--prompt-suggestions`; not for Codex.)
-- **Mode, model and context.** Dropdowns under the box show the current permission mode and model and change them live; the meter shows how full the context is.
 - **Slash commands.** `/` lists Claude Code's commands on this host (built-ins, your `.claude/commands`, skills, plugins). Raylith runs `/clear`, `/resume`, `/model opus|sonnet|haiku|default`, `/plan`, `/help` and `/login` itself, and `/doctor` in the terminal; the rest (`/compact`, `/context`, `/usage`, `/init`, …) go to Claude.
 - **Install in one click.** On a host without Claude Code, **Install Claude Code** runs Anthropic's installer in the terminal (into your home folder, no sudo), then signs you in with your subscription. A host signed in with an API key gets a warning.
 - **Signing in without the terminal.** Raylith opens Claude's page in your browser and shows a box for the code it gives you (`claude auth login --claudeai` runs on the host; on this computer it usually needs no code). The same goes for GitHub, whose one-time code is copied for you, and for GitLab, whose page makes a token to paste. `/login`, or **Sign in** on the error when a login has run out, starts it again. Only the site's own pages are ever opened. Codex's page opens the same way, its code copied, with your first message.
 
 ### Codex
 
-A conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** under the box before the first message, or **New Codex** from the tab bar. raylithd runs [codex-acp](https://github.com/agentclientprotocol/codex-acp) and speaks the [Agent Client Protocol](https://agentclientprotocol.com) to it, turning what Codex sends into the same messages Claude's are drawn from, so thinking, tools, diffs, permission prompts, the to-do list, Stop and running on after you disconnect all work the same.
+raylithd runs [codex-acp](https://github.com/agentclientprotocol/codex-acp) and speaks the [Agent Client Protocol](https://agentclientprotocol.com) to it, turning what Codex sends into the same messages Claude's are drawn from, so thinking, tools, diffs, permission prompts, the to-do list, Stop and running on after you disconnect all work the same.
 
 - **Install:** **Install Codex** writes `~/.raylith/install-codex.sh` (on your own computer, `~/.local/share/raylith/`) and runs it in the terminal: codex-acp (about 390 MB, Codex included), plus Node in `~/.local/share/raylith-node` (about 200 MB, checksum-verified) if the host has no npm. There's no Codex for FreeBSD. By hand:
   ```sh
@@ -166,7 +179,6 @@ A conversation can talk to OpenAI's Codex instead: pick **Agent: Codex** under t
   or pass `-codex /path/to/codex-acp` to raylithd.
 - **Sign-in:** `OPENAI_API_KEY` or `CODEX_API_KEY` in raylithd's environment, else ChatGPT (a browser here; on a host, a page that opens in your browser and a one-time code, copied and shown in the conversation). It's kept in the host's `~/.codex`.
 - **Files:** each file in a patch has its own row, with all of its changes. A picture Codex draws or looks at shows in the conversation (Claude's too), and a click opens it in a tab. Codex saves the ones it draws in the host's `~/.codex/generated_images`; ask it to copy one into the project to keep it there. A link to a file in an answer opens it at its line.
-- **Switching agents:** pick the other agent's model (or change **Agent**) between turns to hand the conversation over; the one taking over is told what happened since it last spoke, and each keeps its own mode and model.
 - **Not there for Codex:** rewind, past conversations, editing a change before allowing it, a reason with a refusal, and messages while it works.
 
 ### Files and git
@@ -199,14 +211,14 @@ They're kept in `settings.json` beside `state.json` (saved folders) in Raylith's
 
 ### Leaving and coming back
 
-Close the window, sleep the laptop or lose the network: the daemon keeps running on the host, and so do Claude's turns. Connect again, from either computer, and the window opens as you left it (its tabs in order, the one in front, the terminal, Files or Changes, the open folders), each conversation replayed, including a permission prompt still waiting for you.
+Close the window, sleep the laptop or lose the network: the daemon keeps running on the host, and so do the agents' turns. Connect again, from either computer, and the window opens as you left it (its tabs in order, the one in front, the terminal, Files or Changes, the open folders), each conversation replayed, including a permission prompt still waiting for you.
 
-The terminals come back too, with what they said and whatever is still running in them. A shell you never typed into isn't kept. A command running in a terminal keeps the daemon up, as a turn of Claude's does, unless it has said nothing for 24 hours; a shell sitting at its prompt doesn't, so once the idle time is over the daemon stops and the shell with it. (On this computer the daemon, and its terminals, end with the window.)
+The terminals come back too, with what they said and whatever is still running in them. A shell you never typed into isn't kept. A command running in a terminal keeps the daemon up, as an agent's turn does, unless it has said nothing for 24 hours; a shell sitting at its prompt doesn't, so once the idle time is over the daemon stops and the shell with it. (On this computer the daemon, and its terminals, end with the window.)
 
 Two settings decide the rest, everywhere or per server (**When you leave**):
 
 - **Keep the server ready for:** how long the server's helper, raylithd, waits once no window is connected and nothing is running or waiting for you before it exits: no time, 15 minutes up to a week, or always (default 24 hours). Before exiting it notes the Claude conversations it had open (`open.json`), and the next daemon reopens them, idle; the window layout goes with it.
-- **Work that's still running:** when you close or disconnect the last window on a project, **Keep going** (default) or **Stop**: questions are turned down and each turn interrupted, so Claude ends its commands.
+- **Work that's still running:** when you close or disconnect the last window on a project, **Keep going** (default) or **Stop**: questions are turned down and each turn interrupted, so the agent ends its commands.
 
 The daemon records itself in `daemon.json` (pid, port, token, build, busy; mode 0600) so windows find and reuse it. A newer build replaces it only while it's idle. Replacing it ends any shell sitting at its prompt.
 
@@ -264,7 +276,7 @@ UI tests run headless: nothing opens on your screen.
 
 ## Keys
 
-`Cmd/Ctrl+S` save · `Cmd/Ctrl+W` close tab · `Ctrl+Tab` / `Ctrl+Shift+Tab` next / previous tab · `Cmd/Ctrl+L` to Claude, with the tree's or terminal's selection · `` Ctrl+` `` terminal · `Cmd/Ctrl+,` settings · `Cmd/Ctrl+Shift+N` new window · `Cmd/Ctrl+Q` quit · Enter send, Shift+Enter new line · `Option+↑` / `↓` (`Alt+Up` / `Down`) your previous / next prompt.
+`Cmd/Ctrl+S` save · `Cmd/Ctrl+W` close tab · `Ctrl+Tab` / `Ctrl+Shift+Tab` next / previous tab · `Cmd/Ctrl+L` to the agent, with the tree's or terminal's selection · `` Ctrl+` `` terminal · `Cmd/Ctrl+,` settings · `Cmd/Ctrl+Shift+N` new window · `Cmd/Ctrl+Q` quit · Enter send, Shift+Enter new line · `Option+↑` / `↓` (`Alt+Up` / `Down`) your previous / next prompt.
 
 Terminal: `Cmd+C` / `V` / `K` (`Ctrl+Shift+C` / `V` / `K` elsewhere) copy, paste, clear; `Cmd+\` (`Ctrl+Shift+D`) another one beside it. Tree: arrows move, Shift+arrows extend, `Cmd/Ctrl+A` all, Enter open, F2 rename, Delete or `Cmd/Ctrl+Backspace` delete, Escape clear.
 

@@ -312,6 +312,29 @@ fn site_guide() {
     save(&mut cx, w.into(), "site-guide-leaving");
 }
 
+/// One conversation, two agents: Codex goes over what Claude did.
+#[test]
+#[ignore]
+fn site_switch() {
+    let d = testkit::local_daemon("site-switch");
+    shop(d.repo().expect("local"));
+    let mut cx = shots::app();
+    let (w, ws) = open(&mut cx, &d, "CEDAR", "/srv/shop", "Purple", (1200., 790.));
+    cart_fix(&mut cx, &ws);
+    cx.update(|cx| {
+        ws.update(cx, |w, cx| {
+            w.agent.pane.update(cx, |p, cx| {
+                p.site_switched(cx);
+                p.site_asked("Go over that fix. Did it miss anything?", cx);
+                p.pretend_ran("grep -rn 'discount' src public", "src/Cart.php:6\nsrc/Cart.php:17\nsrc/Checkout.php:41", false, cx);
+                p.site_answer("The fix is right, and the test covers it. One thing was missed: `src/Checkout.php` still **prints the full discount** on the receipt, also when only part of it was used. Shall I correct that too?", cx);
+            })
+        })
+    });
+    shots::run(&mut cx, 1200);
+    save(&mut cx, w.into(), "site-switch");
+}
+
 /// Rewind, and the window when the connection is gone.
 #[test]
 #[ignore]

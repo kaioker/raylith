@@ -17,7 +17,7 @@
   <link rel="icon" type="image/svg+xml" href="../assets/icon.svg?v=f7569bed">
   <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png?v=16605431">
   <link rel="stylesheet" href="../assets/site.css?v=f5253274">
-  <link rel="stylesheet" href="../assets/guide.css?v=fc35f224">
+  <link rel="stylesheet" href="../assets/guide.css?v=bfebca2d">
   <script src="../assets/guide.js?v=211f3b65"></script>
 </head>
 <body>
@@ -53,6 +53,7 @@
       <ul>
         <li><a href="servers.html">Servers and connecting</a></li>
         <li><a href="agent.html">Working with the agent</a></li>
+        <li><a href="switching.html">Switching agents</a></li>
         <li><a href="conversations.html">Several conversations</a></li>
         <li><a href="files.html">Files and the editor</a></li>
         <li><a href="terminal.html">Terminals</a></li>
@@ -121,13 +122,13 @@
   <li><b>Claude Code acts up:</b> type <code>/doctor</code>, which has it check itself in the terminal. If it was installed but isn't found, install it again with the button.</li>
   <li><b>“Claude here bills an API account”:</b> this server is signed in with an API key, so each message costs money. <b>Use my subscription</b> signs you in with your plan.</li>
   <li><b>Codex can't run here:</b> there's no Codex for FreeBSD. On other servers, <b>Install Codex</b> gets it.</li>
-  <li><b>You've reached your limit:</b> click the usage at the bottom right to see when it starts again, or <a href="conversations.html#switching">go on with the other agent</a>.</li>
+  <li><b>You've reached your limit:</b> click the usage at the bottom right to see when it starts again, or <a href="switching.html">go on with the other agent</a>.</li>
 </ul>
 
 <h2 id="wrong-work">The agent made a mess</h2>
 <ol>
   <li>Press <b>Stop</b>.</li>
-  <li><a href="agent.html#rewind">Rewind</a> to before the message that started it. That brings back what it edited. It isn't there when Codex took part.</li>
+  <li><a href="agent.html#rewind">Rewind</a> to before the message that started it. That brings back what it edited. <a href="switching.html#side-by-side">Not every agent</a> has it.</li>
   <li>For what its commands did, look at <a href="git.html#changes">Changes</a> and put back single files from there.</li>
 </ol>
 

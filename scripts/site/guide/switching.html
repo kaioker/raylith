@@ -1,0 +1,55 @@
+title: Switching agents
+about: How to hand a conversation from one agent to another in Raylith, what the next one knows, when it helps, and what Claude and Codex can each do.
+---
+<p class="sub">A conversation in Raylith doesn't belong to one agent. Start it with Claude or with Codex, hand it to the other halfway, and back again. The one that takes over knows what has been done.</p>
+
+<h2 id="how" data-also="change swap codex claude gpt openai chatgpt anthropic">Hand it over</h2>
+<ol>
+  <li><b>Wait for the answer</b>, or press <b>Stop</b>. You can switch between two answers, not in the middle of one.</li>
+  <li><b>Open the model menu</b> under the message box. It lists the models of both agents. Pick one of the other's. Or choose the agent itself at <b>Agent</b>, beside it.</li>
+  <li><b>Say what you want next.</b> You don't have to explain anything again.</li>
+</ol>
+[[shot switch|One conversation with two agents: the first fixed a negative total, then it says Switched to Codex, and the second goes over the fix and finds something that was missed]]
+<p class="under">One agent made the fix. The other went over it, and found what was missed.</p>
+<p>If the other agent isn't on this server yet, a button installs it. That's <a href="start.html#agent">once per server</a>.</p>
+
+<h2 id="when" data-also="second opinion review stuck limit">When it helps</h2>
+<div class="over"><table class="fits">
+  <tr><th>When</th><th>Switch, and say</th></tr>
+  <tr><td>You'd like a second opinion</td><td>“Go over that fix. Did it miss anything?”</td></tr>
+  <tr><td>One is going round in circles</td><td>“The test still fails. Start from the error, not from the last idea.”</td></tr>
+  <tr><td>Your plan has run out</td><td>“Carry on.” The other agent uses its own plan.</td></tr>
+  <tr><td>One plans, the other builds</td><td>“Do what the plan says, a step at a time.”</td></tr>
+</table></div>
+
+<h2 id="knows" data-also="memory context history handover">What the next one knows</h2>
+<p>With your first message after a switch, Raylith tells the agent what happened since it last took part: what you asked, what was answered, each file that was changed and command that was run, and what came out of it, shortened. It's told to carry on from there and not to redo what's done.</p>
+<ul>
+  <li><b>Going back works the same.</b> Each agent keeps its own memory of the conversation, and only hears what it missed.</li>
+  <li><b>A very long story is cut at the start</b>, so the latest is always in it. If something from the beginning matters, say it again.</li>
+  <li><b>Your project is the same.</b> Both work on the same files in the same folder, so nothing has to be copied or merged.</li>
+</ul>
+
+<h2 id="own">What each keeps for itself</h2>
+<p>Each agent has its own model, its own <a href="agent.html#modes">mode</a>, its own sign-in and its own plan. So you can let one work by itself and have the other ask first. Switch, and the menus, and the plan's meter at the bottom right, are those of the agent in front.</p>
+<p>Which one a new conversation starts with is in the <a href="window.html#settings">settings</a>, for every server or just one. For a single conversation, right-click the <b>+</b> after the last tab and choose.</p>
+
+<h2 id="side-by-side" data-also="compare difference codex claude">The two, side by side</h2>
+<p>Most of Raylith is the same with either. The second half of this list is where they differ.</p>
+<div class="over"><table class="fits">
+  <tr><th></th><th>Claude</th><th>Codex</th></tr>
+  <tr><td>Goes on when you leave</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Thinking, edits and commands as they happen</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Asks before it does something, if you want</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Your files, selections and pictures with a message</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Its own model and mode for each server</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Uses the plan you have</td><td>Claude</td><td>ChatGPT</td></tr>
+  <tr><td>Makes pictures</td><td>No</td><td>Yes</td></tr>
+  <tr><td>Messages while it works</td><td>Yes</td><td>One at a time</td></tr>
+  <tr><td>Suggests what to say next</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Changing its edit before you allow it, or refusing with a reason</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Rewind</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Opened again from the list of past conversations</td><td>Yes</td><td>No</td></tr>
+  <tr><td>Servers with FreeBSD</td><td>If you can install it there</td><td>No</td></tr>
+</table></div>
+<p class="tip"><b>After a switch</b>, a conversation can't be rewound any more, also not when you switch back. Commit before you hand over, and you can always go back to that. And while it's open you have all of it, but once it's closed, only Claude's part can be opened again from the list of past ones.</p>

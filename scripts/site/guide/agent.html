@@ -2,14 +2,15 @@ title: Working with the agent
 about: How to ask, give the agent files and pictures, choose what it may do, review its edits, answer its questions, and undo what went wrong.
 ---
 <p class="sub">You say what should happen, and the agent reads, edits and runs commands in your project until it's done. This page is about everything around that: what it gets to see, what it may do, and how to take something back.</p>
+<p>All of this is about whichever agent you work with. The few things only one of them can do are <a href="switching.html#side-by-side">side by side</a> on a page of their own.</p>
 
 <h2 id="asking">Asking</h2>
 <p>Type in the message box and press [[Enter]]. [[Shift Enter]] starts a new line. [[⌘ L|Ctrl L]] puts you in the box from anywhere.</p>
 <ul>
   <li><b><code>@</code> names a file or folder.</b> Type a few letters of it after the <code>@</code>, choose with [[↑]] [[↓]], and take it with [[Enter]] or [[Tab]].</li>
   <li><b><code>/</code> lists commands</b>: <a href="#commands">see below</a>.</li>
-  <li><b>A suggestion in grey</b> may be waiting in the empty box after an answer: what you might say next. [[Tab]] puts it there, to change or send. Claude does this, if your Claude Code is recent enough.</li>
-  <li><b>You needn't wait for it to finish.</b> Send Claude another message while it works, and it reads it when it gets there. Codex takes one message at a time.</li>
+  <li><b>A suggestion in grey</b> may be waiting in the empty box after an answer: what you might say next. [[Tab]] puts it there, to change or send. Not every agent does this.</li>
+  <li><b>You needn't wait for it to finish.</b> Send another message while it works, and it reads it when it gets there. If it takes <a href="switching.html#side-by-side">one message at a time</a>, yours stays in the box until it's done.</li>
 </ul>
 <p>To stop it, press <b>Stop</b>. What it has done so far stays done.</p>
 
@@ -33,7 +34,7 @@ about: How to ask, give the agent files and pictures, choose what it may do, rev
 <p>A PNG, JPEG, GIF or WebP of up to 5&nbsp;MB goes inside the message. Anything else is uploaded to your own folder in the project, and the agent is told where it is. Those copies are deleted after 90 days.</p>
 
 <h2 id="modes" data-also="approve permissions accept edits yolo bypass">How much it may do</h2>
-<p><b>Permission mode</b>, under the box, decides what it does without asking. New conversations with Claude start in <b>Auto</b>. You can change it halfway through a job.</p>
+<p><b>Permission mode</b>, under the box, decides what it does without asking. You can change it halfway through a job.</p>
 <div class="over"><table>
   <tr><th>Mode</th><th>What it does</th><th>Good for</th></tr>
   <tr><td>Ask</td><td>Asks before it edits a file or runs a command.</td><td>A live server, or a project you don't know yet</td></tr>
@@ -41,21 +42,21 @@ about: How to ask, give the agent files and pictures, choose what it may do, rev
   <tr><td>Plan</td><td>Looks around and proposes. Changes nothing until you agree.</td><td>Big changes, and finding out how something works</td></tr>
   <tr><td>Auto</td><td>Works by itself, with a safety check on what it does.</td><td>Long jobs you want to leave alone</td></tr>
 </table></div>
-<p>These are Claude's. Codex has its own list, in the same place, called <b>Mode</b>. What a new conversation starts with is in the <a href="window.html#settings">settings</a>, for every server or just one.</p>
+<p>These are the modes with Claude, which starts in <b>Auto</b>. Codex brings its own, in the same place, under <b>Mode</b>. What a new conversation starts with is in the <a href="window.html#settings">settings</a>, for every server or just one.</p>
 
 <h2 id="allowing" data-also="approve permission prompt">When it asks</h2>
 <p>The question is a card in the conversation, with the command or the edit in it.</p>
 <ul>
   <li><b>Allow</b> lets it do this one thing.</li>
   <li><b>Deny</b> refuses, and the agent looks for another way.</li>
-  <li><b>Tell Claude instead…</b> refuses and says why, which is often quicker: “use the staging database”.</li>
+  <li><b>Tell Claude instead…</b>, with Claude, refuses and says why, which is often quicker: “use the staging database”.</li>
 </ul>
 <p>On a server it waits for as long as you need, also when your computer is off, unless you've chosen to have work <a href="leaving.html#stop">stop when you leave</a>.</p>
 
 <h3 id="review">Look at an edit first, or change it</h3>
 <p>An edit shows as a diff in its card. With Claude, <b>Review &amp; edit…</b> opens it in a tab, with the old file and the new one side by side.</p>
 [[shot guide-review|An edit to Cart.php under review: the old lines and the new ones side by side, with Accept and Reject]]
-<p><b>Edit Claude's version</b> lets you change the new one yourself. <b>Accept with my changes</b> then saves yours instead of Claude's. Closed the tab? The same button opens it again.</p>
+<p><b>Edit Claude's version</b> lets you change the new one yourself. <b>Accept with my changes</b> then saves yours instead. Closed the tab? The same button opens it again.</p>
 
 <h3 id="plans">Plans and questions</h3>
 <p>In <b>Plan</b>, the agent ends with a plan. <b>Approve, edit automatically</b> and <b>Approve, ask before edits</b> both start the work. <b>Keep planning…</b> sends your remarks and gets you a new plan.</p>
@@ -80,10 +81,11 @@ about: How to ask, give the agent files and pictures, choose what it may do, rev
   <li><b>Code only:</b> puts the files back, and the agent still knows what it tried.</li>
 </ul>
 <p>If there are no files to put back, there's just <b>Rewind conversation</b>. Press <b>Stop</b> first if the agent is still working. The old conversation isn't lost either: once you've sent your next message, it's in the list of past ones.</p>
-<p class="tip"><b>It knows the agent's edits, not what its commands did.</b> A file that a script deleted, or a change to a database, doesn't come back with a rewind. Commit before a big job. Rewind is there for Claude, and not in a conversation that has been with Codex.</p>
+<p class="tip"><b>It knows the agent's edits, not what its commands did.</b> A file that a script deleted, or a change to a database, doesn't come back with a rewind. Commit before a big job. Rewind is there while a conversation has only been with Claude.</p>
 
 <h2 id="models" data-also="opus sonnet haiku context tokens full memory">Models, and how full it is</h2>
-<p>The menu beside the permission mode picks the model. The meter at the top right of the conversation shows how much of the agent's memory it takes up. When it's full, Claude sums up what came before by itself. <code>/compact</code> has it do that now, and a new conversation starts afresh.</p>
+<p>The menu beside the permission mode picks the model. The meter at the top right of the conversation shows how much of the agent's memory it takes up. When it's full, the agent sums up what came before. A new conversation starts afresh.</p>
+<p>The menu has the models of both agents. Pick one of the other's, and that agent <a href="switching.html">takes over the conversation</a>.</p>
 
 <h2 id="commands">Commands</h2>
 <p>Type <code>/</code> at the start of a message for the list. It has the agent's own commands on this server, and any you, your skills or your plugins added.</p>
@@ -91,14 +93,15 @@ about: How to ask, give the agent files and pictures, choose what it may do, rev
   <tr><th>Command</th><th>What it does</th></tr>
   <tr><td><code>/clear</code>, <code>/new</code></td><td>Starts a new conversation</td></tr>
   <tr><td><code>/resume</code></td><td>Lists the conversations in this folder, to open one again</td></tr>
-  <tr><td><code>/model opus</code></td><td>Changes the model: <code>opus</code>, <code>sonnet</code>, <code>haiku</code> or <code>default</code></td></tr>
-  <tr><td><code>/plan</code></td><td>Goes to Plan mode</td></tr>
+  <tr><td><code>/model</code></td><td>Changes the model, such as <code>/model opus</code></td></tr>
+  <tr><td><code>/plan</code></td><td>Has it plan first</td></tr>
   <tr><td><code>/login</code></td><td>Signs in again</td></tr>
-  <tr><td><code>/doctor</code></td><td>Checks the Claude Code install, in the terminal</td></tr>
+  <tr><td><code>/doctor</code></td><td>Has the agent check its own install</td></tr>
   <tr><td><code>/help</code></td><td>Lists the commands</td></tr>
-  <tr><td><code>/compact</code>, <code>/context</code>, <code>/init</code>, …</td><td>Go to Claude Code itself</td></tr>
+  <tr><td><code>/compact</code></td><td>Sums up the conversation now, to make room</td></tr>
+  <tr><td>Anything else</td><td>Goes to the agent as you typed it</td></tr>
 </table></div>
-<p>In a conversation with Codex, <code>/model</code>, <code>/plan</code>, <code>/login</code> and <code>/doctor</code> go to Codex.</p>
+<p>Each agent has commands of its own, so the list changes when you <a href="switching.html">switch</a>.</p>
 
 <h2 id="not-sent">A message that didn't get there</h2>
 <p>One that's slow to arrive is a dashed outline marked <b>Sending…</b>. If it fails, it stays above the message box and says why, with <b>Send again</b>, <b>Edit</b> and <b>Discard</b>. What you were still typing is kept too, if you close the window or lose the connection: it's there when you open the project again.</p>

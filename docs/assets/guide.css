@@ -94,6 +94,6 @@ td:first-child { font-weight: 600; }
   article pre { font-size: 14px; padding: 14px 16px; }
   .tip { padding: 16px 18px; }
   .over table { min-width: 460px; }
-  .over .both, .over .keys2 { min-width: 0; }
+  .over .both, .over .keys2, .over .fits { min-width: 0; }
   [data-keys="mac"] .both :is(th, td):nth-child(3), [data-keys="pc"] .both :is(th, td):nth-child(2) { display: none; } /* one system at a time */
 }

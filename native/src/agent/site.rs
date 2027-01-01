@@ -37,6 +37,13 @@ impl AgentPane {
         cx.notify();
     }
 
+    /// Codex takes the conversation over, as switch.go says it in the conversation.
+    pub(crate) fn site_switched(&mut self, cx: &mut Context<Self>) {
+        self.site_codex(cx);
+        self.apply("agent", json!({ "m": { "type": "system", "subtype": "raylith_note", "agent": "Codex", "text": "Switched to Codex." } }));
+        cx.notify();
+    }
+
     /// The turn has been going for `ran`.
     pub(crate) fn site_ran(&mut self, ran: Duration) {
         self.began.insert("pretend".into(), Instant::now().checked_sub(ran).expect("the computer has been on that long"));
