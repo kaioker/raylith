@@ -128,32 +128,56 @@ func (a *Agents) projectDirs() []string {
 }
 
 type PastSession struct {
-	ClaudeID string `json:"claudeId"`
+	ClaudeID string `json:"claudeId"`        // what opens it again, as in SessionInfo
+	Agent    string `json:"agent,omitempty"` // who talked last
 	Title    string `json:"title"`
 	Updated  int64  `json:"updated"`
 	Size     int64  `json:"size"`
 }
 
+const maxPast = 40
+
+// handlePast lists the conversations that aren't open, latest first: Claude Code's own,
+// and the ones raylithd keeps as Codex took part (which hide Claude's part of them).
 func (a *Agents) handlePast(c *Conn, _ json.RawMessage) (any, error) {
-	live := map[string]bool{}
-	for _, s := range a.list() {
-		live[s.ClaudeID] = true
+	skip := map[string]bool{"": true}
+	for _, s := range a.all() {
+		s.mu.Lock()
+		skip[s.claudeID], skip[s.keptID] = true, true
+		s.mu.Unlock()
 	}
+	out := []PastSession{}
+	for _, k := range keptConvs(a.convDir()) {
+		if !skip[k.id] {
+			title := k.about.Title
+			if title == "" {
+				title = "(image)"
+			}
+			out = append(out, PastSession{ClaudeID: k.id, Agent: k.about.Agent, Title: title, Updated: k.about.Updated, Size: k.size})
+		}
+		skip[k.about.ClaudeID] = true
+	}
+	out = append(out, a.pastClaude(skip)...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Updated > out[j].Updated })
+	return out[:min(len(out), maxPast)], nil
+}
+
+// pastClaude lists the latest of Claude Code's own session files, but those in skip.
+func (a *Agents) pastClaude(skip map[string]bool) []PastSession {
 	type file struct {
 		path string
 		info os.FileInfo
 	}
 	var files []file
-	seen := map[string]bool{}
 	for _, dir := range a.projectDirs() {
 		ents, _ := os.ReadDir(dir)
 		for _, e := range ents {
 			id, ok := strings.CutSuffix(e.Name(), ".jsonl")
-			if !ok || e.IsDir() || seen[id] || live[id] {
+			if !ok || e.IsDir() || skip[id] {
 				continue
 			}
 			if info, err := e.Info(); err == nil && info.Size() > 0 {
-				seen[id] = true
+				skip[id] = true
 				files = append(files, file{filepath.Join(dir, e.Name()), info})
 			}
 		}
@@ -161,7 +185,7 @@ func (a *Agents) handlePast(c *Conn, _ json.RawMessage) (any, error) {
 	sort.Slice(files, func(i, j int) bool { return files[i].info.ModTime().After(files[j].info.ModTime()) })
 	out := []PastSession{}
 	for _, f := range files {
-		if len(out) >= 40 {
+		if len(out) >= maxPast {
 			break
 		}
 		title := firstPrompt(f.path)
@@ -177,7 +201,7 @@ func (a *Agents) handlePast(c *Conn, _ json.RawMessage) (any, error) {
 			Title:    title, Updated: f.info.ModTime().UnixMilli(), Size: f.info.Size(),
 		})
 	}
-	return out, nil
+	return out
 }
 
 type logEntry struct {
@@ -275,30 +299,44 @@ func firstPrompt(path string) string {
 	}
 }
 
-// handleResumePast opens one of Claude Code's stored conversations as a live
-// session, with its messages shown.
+// handleResumePast opens a past conversation as a live session, with its messages
+// shown. The mode and model are `agent`'s, and left out if another one talks in it.
 func (a *Agents) handleResumePast(c *Conn, raw json.RawMessage) (any, error) {
-	p, err := decode[struct{ ClaudeID, Mode, Model string }](raw)
+	p, err := decode[struct{ ClaudeID, Agent, Mode, Model string }](raw)
 	if err != nil {
 		return nil, err
 	}
-	s, err := a.resume(p.ClaudeID, p.Mode, p.Model)
+	s, err := a.resume(p.ClaudeID, agentKept{agent: p.Agent, mode: p.Mode, model: p.Model})
 	if err != nil {
 		return nil, err
 	}
 	return s.Info(), nil
 }
 
-// resume opens a Claude Code conversation stored on this host, with its
-// history; Claude itself starts with the next message.
-func (a *Agents) resume(claudeID, mode, model string) (*Session, error) {
+// resume opens a conversation stored on this host, with its history; its agent
+// starts with the next message.
+func (a *Agents) resume(claudeID string, with agentKept) (*Session, error) {
 	if claudeID == "" || strings.ContainsAny(claudeID, `/\.`) {
 		return nil, errors.New("bad session id")
 	}
+	a.openMu.Lock()
+	defer a.openMu.Unlock()
 	for _, s := range a.all() {
-		if s.Info().ClaudeID == claudeID {
+		s.mu.Lock()
+		same := s.claudeID == claudeID || s.keptID == claudeID
+		s.mu.Unlock()
+		if same {
 			return s, nil
 		}
+	}
+	if k := a.findKept(claudeID); k != nil {
+		if k.about.Agent != with.agent {
+			with.mode = ""
+		}
+		return a.resumeKept(k, with.mode)
+	}
+	if with.agent != "" {
+		with.mode, with.model = "", ""
 	}
 	var path string
 	for _, dir := range a.projectDirs() {
@@ -310,7 +348,7 @@ func (a *Agents) resume(claudeID, mode, model string) (*Session, error) {
 	if path == "" {
 		return nil, errors.New("that conversation isn't stored on this host")
 	}
-	s := a.create("", claudeID, mode, model)
+	s := a.create("", claudeID, with.mode, with.model)
 	history, title, lastAsst, truncated := loadTranscript(path, s.ID)
 	named := lastCustomTitle(path)
 	s.mu.Lock()

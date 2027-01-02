@@ -128,6 +128,7 @@ pub fn init(cx: &mut App) {
 pub struct SessionInfo {
     pub sid: String,
     pub title: String,
+    /// what opens it again once closed: Claude Code's id for it, or raylithd's own
     pub claude_id: String,
     pub running: bool,
     pub busy: bool,
@@ -150,6 +151,11 @@ pub struct SessionInfo {
     pub unread: Vec<i64>,
 }
 
+/// The name of the agent the daemon calls `agent`.
+fn name_of(agent: &str) -> &'static str {
+    if agent == CODEX { "Codex" } else { "Claude" }
+}
+
 /// A mode or model the agent offers.
 #[derive(Deserialize, Clone, Default, Debug)]
 #[serde(default)]
@@ -170,7 +176,10 @@ pub struct ContextUsage {
 #[derive(Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct Past {
+    /// as in [`SessionInfo`]
     claude_id: String,
+    /// who talked last: "codex", or empty for Claude
+    agent: String,
     title: String,
     updated: i64,
 }
@@ -827,7 +836,7 @@ impl AgentPane {
 
     /// The agent's name, for what the pane says.
     pub fn who(&self) -> &'static str {
-        if self.is_codex() { "Codex" } else { "Claude" }
+        name_of(self.agent())
     }
 
     /// Picks who a new conversation talks to; the modes and models are that agent's.
@@ -1472,9 +1481,10 @@ impl AgentPane {
     pub(crate) fn resume_past(&mut self, claude_id: String, cx: &mut Context<Self>) {
         self.menu_open.close();
         let rpc = self.rpc.clone();
-        let (mode, model) = (self.mode.clone(), self.model.clone());
+        // these are the agent's here: left out if it's another one that talks there
+        let (agent, mode, model) = (self.agent().to_string(), self.mode.clone(), self.model.clone());
         self._tasks.push(cx.spawn(async move |this, cx| {
-            let res = rpc.get::<SessionInfo>("agent.resumePast", json!({ "claudeId": claude_id, "mode": mode, "model": model })).await;
+            let res = rpc.get::<SessionInfo>("agent.resumePast", json!({ "claudeId": claude_id, "agent": agent, "mode": mode, "model": model })).await;
             let _ = this.update(cx, |this, cx| match res {
                 Ok(s) => {
                     let sid = s.sid.clone();
@@ -2685,6 +2695,7 @@ impl AgentPane {
                     .child(motion::fill(alpha(theme::accent(), if Some(&s.sid) == self.current.as_ref() { 0.12 } else { 0. }), alpha(theme::accent(), 0.2), theme::RADIUS))
                     .child(dot(state))
                     .child(div().flex_1().min_w_0().truncate().child(if s.title.is_empty() { "New conversation".to_string() } else { s.title.clone() }))
+                    .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(name_of(&s.agent)))
                     .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(match state {
                         State::Waiting => "waiting for you".to_string(),
                         State::Busy => "working".to_string(),
@@ -2697,7 +2708,7 @@ impl AgentPane {
                             .text_color(hex(theme::SIDEBAR))
                             .hover(|st| st.text_color(hex(theme::DANGER)))
                             .child("×")
-                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Close: stops Claude in this conversation; it stays under Past").build(window, cx))
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Close: stops the agent in this conversation; it goes to the past ones").build(window, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.close_session(close_sid.clone(), cx);
@@ -2726,6 +2737,7 @@ impl AgentPane {
                             .child(motion::glow(alpha(theme::accent(), 0.2), theme::RADIUS))
                             .child(div().size(px(8.)).rounded_full().border_1().border_color(hex(theme::PAGE)))
                             .child(div().flex_1().min_w_0().truncate().child(p.title.clone()))
+                            .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(name_of(&p.agent)))
                             .child(div().text_xs().text_color(hex(theme::SIDEBAR)).child(ago(p.updated)))
                             .on_click(cx.listener(move |this, _, _, cx| this.resume_past(id.clone(), cx))),
                     );

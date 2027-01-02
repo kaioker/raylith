@@ -12,9 +12,9 @@ import (
 // Codex's thread) to resume when switched back to. The agent switched to is
 // told what happened since it last took part, before your next message.
 
-// agentKept is what an agent had picked while another one talks.
+// agentKept is what you picked for an agent, for when it next talks.
 type agentKept struct {
-	mode, model string
+	agent, mode, model string
 }
 
 // handoffMax caps the story told to an agent taking over; the oldest goes first.
@@ -60,7 +60,7 @@ func (a *Agents) switchAgent(s *Session, to string, model *string) error {
 	if from == agentCodex {
 		s.codex.wantMode, s.codex.wantModel = s.mode, s.model
 	} else {
-		s.claudeKept = agentKept{s.mode, s.model}
+		s.claudeKept = agentKept{mode: s.mode, model: s.model}
 	}
 	if to == agentCodex {
 		if s.codex == nil {
@@ -113,6 +113,25 @@ func (s *Session) takeHandoff() (note string, undo func()) {
 		other = agentName(agentCodex)
 	}
 	return handoffNote(events, other, agentName(key)), undo
+}
+
+// retell is the whole story but your latest message, once, for a Codex that lost its
+// side of the conversation.
+func (s *Session) retell() string {
+	s.a.hmu.Lock()
+	defer s.a.hmu.Unlock()
+	s.mu.Lock()
+	forgot := s.codex.forgot
+	s.codex.forgot = false
+	s.mu.Unlock()
+	if !forgot {
+		return ""
+	}
+	last := len(s.history)
+	for last > 0 && s.history[last-1].Event != "agent.user" {
+		last--
+	}
+	return handoffNote(s.history[:max(last-1, 0)], agentName(agentCodex), agentName(agentCodex))
 }
 
 // handoffNote tells `me` what happened in events, which start with `who` talking.

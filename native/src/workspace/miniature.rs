@@ -127,11 +127,11 @@ fn leaving(who: &str, stops: bool, ready: &str) -> Div {
     };
     let clock = || extra(Lucide::Clock);
     match ready {
-        "0s" => d.child(step(clock(), "Then the server is left alone".into(), "Chats with Claude come back, the rest starts fresh.")),
+        "0s" => d.child(step(clock(), "Then the server is left alone".into(), "Your conversations come back, the rest starts fresh.")),
         "never" => d.child(step(clock(), "The server stays ready".into(), "All as you left it.")),
         _ => d
             .child(step(clock(), format!("Ready for {ready} more"), "All as you left it."))
-            .child(step(extra(Lucide::Moon), "After that".into(), "Chats with Claude come back, the rest starts fresh.")),
+            .child(step(extra(Lucide::Moon), "After that".into(), "Your conversations come back, the rest starts fresh.")),
     }
 }
 
@@ -157,7 +157,7 @@ pub(super) fn window(scene: Scene, place: String, color: u32) -> Div {
     let body = match &scene {
         Scene::Asked { who, how, .. } => conversation(*how, who, color),
         Scene::Left { who, stops, ready } => leaving(who, *stops, ready),
-        Scene::LeftHere => v_flex().child(answer("On this computer, agents and terminals end with the window. Conversations with Claude come back.", color)),
+        Scene::LeftHere => v_flex().child(answer("On this computer, agents and terminals end with the window. Conversations come back.", color)),
         Scene::Colored { who, waiting } => v_flex()
             .gap_1p5()
             .child(yours("Fix the login page", color, false))

@@ -163,7 +163,14 @@ func tidyProjects(projects, keep string, trash trashLimits, now time.Time) {
 		if b, err := os.ReadFile(filepath.Join(dir, "folder")); err == nil {
 			tidyKept(strings.TrimSpace(string(b)), trash, now)
 		}
-		if dir != keep && now.Sub(lastUsed(dir)) >= staleDir && !running(dir) {
+		if dir == keep || running(dir) {
+			continue // its own daemon sees to it
+		}
+		unused := now.Sub(lastUsed(dir))
+		convs := filepath.Join(dir, "conversations")
+		dropOldConvs(convs, nil, now)
+		if unused >= staleDir {
+			os.Remove(convs) // empty by now
 			for _, f := range []string{"folder", "daemon.json", "daemon.json.tmp", "daemon.log", "open.json"} {
 				os.Remove(filepath.Join(dir, f))
 			}
@@ -177,6 +184,9 @@ func lastUsed(dir string) time.Time {
 	var last time.Time
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
+		if e.IsDir() {
+			continue // tidying changes its time
+		}
 		if st, err := e.Info(); err == nil && st.ModTime().After(last) {
 			last = st.ModTime()
 		}

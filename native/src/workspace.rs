@@ -64,7 +64,7 @@ struct Info {
     build: String,
 }
 
-/// A tab: a file, a diff, a review, or a conversation with Claude.
+/// A tab: a file, a diff, a review, or a conversation.
 struct Tab {
     /// its own, whatever it shows and wherever it's dragged
     id: u64,

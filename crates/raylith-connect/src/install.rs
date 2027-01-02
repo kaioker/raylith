@@ -4,13 +4,13 @@
 //!   raylithd            the program, one copy for all projects (version: which build)
 //!   bin/open            a link to it, which it makes: `open` in its terminals (daemon/open.go)
 //!   projects/<name>/    one per project: `folder` (which one), daemon.json (the running
-//!                       daemon's port and token), daemon.log, open.json
+//!                       daemon's port and token), daemon.log, open.json, conversations/
 //!
 //! No other account may open it, which is made sure of on every connect, and by raylithd
 //! every second; if it can't be, nothing runs. It can't be in the project, because a
 //! project's owner and permissions aren't ours to rely on: a site's are often reset by a
 //! script, which would hand the token and the program to the site's account. Nothing here
-//! grows. What can (deleted files, what you attach) is in <project>/.raylith, on the
+//! gets big: the conversations kept are text, and capped (daemon/conversations.go). What can (deleted files, what you attach) is in <project>/.raylith, on the
 //! project's disk, with a log of what was done to it (daemon/sitefolder.go).
 //!
 //! The app bundles gzipped builds for each OS/arch (Resources/remote in the app, made by
@@ -231,6 +231,8 @@ projects/   one folder per project, removed when nobody has opened it for 90 day
 \x20  daemon.json   the running helper's port and token (gone when it stops)\n\
 \x20  daemon.log    what it did, at most 512 KB\n\
 \x20  open.json     conversations to reopen\n\
+\x20  conversations/  those Codex took part in, to open again: at most 50 MB, gone\n\
+\x20                after 90 days (Claude Code keeps its own in ~/.claude)\n\
 \n\
 What was done to a project, and files deleted from it or attached, are in the project's own\n\
 .raylith folder. (If this home folder is itself opened as a project, that's this one.)\n\

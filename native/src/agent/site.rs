@@ -82,14 +82,14 @@ impl AgentPane {
     pub(crate) fn site_conversations(&mut self, cx: &mut Context<Self>) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_millis() as i64;
         for (sid, title, busy, waiting) in [("b", "Rebuild the index", true, false), ("c", "Ship the new rates", true, true)] {
-            self.sessions.insert(sid.into(), SessionInfo { sid: sid.into(), title: title.into(), busy, waiting, updated: now, ..Default::default() });
+            self.sessions.insert(sid.into(), SessionInfo { sid: sid.into(), title: title.into(), busy, waiting, updated: now, agent: if sid == "b" { CODEX.into() } else { String::new() }, ..Default::default() });
         }
         if let Some(s) = self.sessions.get_mut("pretend") {
             s.updated = now - 4 * 60_000;
         }
         self.menu_open.open();
-        let past = [("Add a cart", 1), ("Why are the pictures slow?", 3), ("Tidy the styles", 9)];
-        self.past = Some(Ok(past.iter().map(|(title, days)| Past { claude_id: title.to_string(), title: title.to_string(), updated: now - days * 86_400_000 }).collect()));
+        let past = [("Add a cart", "", 1), ("Why are the pictures slow?", CODEX, 3), ("Tidy the styles", "", 9)];
+        self.past = Some(Ok(past.iter().map(|(title, agent, days)| Past { claude_id: title.to_string(), agent: agent.to_string(), title: title.to_string(), updated: now - days * 86_400_000 }).collect()));
         cx.notify();
     }
 

@@ -54,6 +54,8 @@ type Agents struct {
 	mu       sync.Mutex
 	sessions map[string]*Session
 
+	openMu sync.Mutex // opening a past conversation, one at a time (taken before hmu)
+
 	info claudeInfo // usage, limits and commands (claude.go)
 
 	codexCat codexCatalog // what Codex offers (codexoptions.go)
@@ -89,15 +91,17 @@ type Session struct {
 	codexOn    atomic.Bool // Codex talks now, not Claude (switch.go)
 	claudeKept agentKept   // Claude's mode and model while Codex talks
 	caughtUp   map[string]int
-	switched   bool // has talked to more than one agent
-	handoffDue bool // the agent switched to hasn't been told what happened yet
-	histBase   int  // history events dropped from the front (guarded by Agents.hmu)
+	switched   bool   // has talked to more than one agent
+	handoffDue bool   // the agent switched to hasn't been told what happened yet
+	keptID     string // its record's id, once it has one (conversations.go)
+	histBase   int    // history events dropped from the front (guarded by Agents.hmu)
 
 	deeds deeds // what the agent is doing to the project (activity.go)
 
 	// guarded by a.hmu
 	history   []event
 	truncated bool
+	rec       *record // where it's written down, once Codex took part (conversations.go)
 }
 
 // UserMsg is a message you sent. Claude echoes it back with a uuid, which is
@@ -137,10 +141,10 @@ type ctrlReply struct {
 type SessionInfo struct {
 	Sid      string        `json:"sid"`
 	Title    string        `json:"title"`
-	ClaudeID string        `json:"claudeId"`
-	Running  bool          `json:"running"` // a claude process is alive
-	Busy     bool          `json:"busy"`    // a turn is in progress
-	Waiting  bool          `json:"waiting"` // a permission prompt is open
+	ClaudeID string        `json:"claudeId"` // what opens it again: Claude Code's id for it, or raylithd's own (conversations.go)
+	Running  bool          `json:"running"`  // a claude process is alive
+	Busy     bool          `json:"busy"`     // a turn is in progress
+	Waiting  bool          `json:"waiting"`  // a permission prompt is open
 	Mode     string        `json:"mode"`
 	Model    string        `json:"model"`
 	Created  int64         `json:"created"`
@@ -192,6 +196,7 @@ func (a *Agents) emit(s *Session, name string, data any, keep bool) {
 			s.truncated, s.histBase = true, s.histBase+drop
 		}
 		s.history = append(s.history, ev)
+		a.keepEvent(s, ev)
 	}
 	a.srv.broadcastAgent(ev, s.ID)
 }
@@ -200,6 +205,7 @@ func (a *Agents) emit(s *Session, name string, data any, keep bool) {
 func (a *Agents) broadcastStatus(s *Session) {
 	info := s.Info()
 	a.hmu.Lock()
+	s.keepAbout()
 	a.srv.broadcastAgent(event{Event: "agent.status", Data: info}, "")
 	a.hmu.Unlock()
 	a.srv.writeState() // records busy, so the app won't replace a daemon mid-turn
@@ -296,6 +302,19 @@ func (a *Agents) withSession(fn func(*Session, *Conn, json.RawMessage) (any, err
 // ---- sessions -----------------------------------------------------------
 
 func (a *Agents) create(agent, claudeID, mode, model string) *Session {
+	s := a.make(agent, claudeID, mode, model)
+	a.add(s)
+	return s
+}
+
+func (a *Agents) add(s *Session) {
+	a.mu.Lock()
+	a.sessions[s.ID] = s
+	a.mu.Unlock()
+}
+
+// make is a session nobody can see yet.
+func (a *Agents) make(agent, claudeID, mode, model string) *Session {
 	var codex *codexState
 	if agent == agentCodex {
 		// Codex says which modes and models it has once it starts; these wait till then
@@ -317,9 +336,6 @@ func (a *Agents) create(agent, claudeID, mode, model string) *Session {
 		caughtUp: map[string]int{},
 	}
 	s.codexOn.Store(codex != nil)
-	a.mu.Lock()
-	a.sessions[s.ID] = s
-	a.mu.Unlock()
 	return s
 }
 
@@ -369,6 +385,9 @@ func (s *Session) Info() SessionInfo {
 		Running: s.cmd != nil, Busy: s.busy, Waiting: len(s.pending) > 0,
 		Mode: s.mode, Model: s.model, Context: s.context, Switched: s.switched,
 		Created: s.created.UnixMilli(), Updated: s.updated.UnixMilli(),
+	}
+	if s.keptID != "" {
+		info.ClaudeID = s.keptID
 	}
 	if s.busy {
 		info.BusyMs = max(1, time.Since(s.began).Milliseconds())

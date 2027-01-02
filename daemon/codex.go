@@ -45,6 +45,7 @@ type codexState struct {
 	perms     map[string]codexPerm
 	turnStart time.Time
 	unread    int    // the message (UserMsg.N) Codex hasn't answered to yet, 0 for none
+	forgot    bool   // it couldn't go on with its thread: it's told the whole story again
 	quiet     bool   // replaying an old conversation: show none of it
 	wantMode  string // picked before Codex started; set once it has
 	wantModel string
@@ -225,7 +226,10 @@ func (s *Session) codexOpen(conn *acpConn) (json.RawMessage, error) {
 			return res, err
 		}
 		log.Printf("codex: couldn't reopen %s: %v", thread, err)
-		s.note("Codex couldn't reopen this conversation, so it starts afresh: it won't remember what came before.")
+		s.note("Codex no longer has its side of this conversation, so it goes by what was said here.")
+		s.mu.Lock()
+		cs.forgot = true
+		s.mu.Unlock()
 		delete(open, "sessionId")
 	}
 	return conn.call("session/new", open, 2*time.Minute)
@@ -490,7 +494,7 @@ func (s *Session) codexPrompt(text, prelude string, images []Image) {
 	for _, im := range images {
 		blocks = append(blocks, map[string]any{"type": "image", "mimeType": im.MediaType, "data": im.Data})
 	}
-	for _, t := range []string{prelude, text} {
+	for _, t := range []string{s.retell(), prelude, text} {
 		if strings.TrimSpace(t) != "" {
 			blocks = append(blocks, map[string]any{"type": "text", "text": t})
 		}

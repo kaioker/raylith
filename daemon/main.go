@@ -110,6 +110,7 @@ func main() {
 	}
 	srv.openPath = filepath.Join(srv.own, "open.json")
 	srv.agent.reopen(srv.openPath)
+	go srv.agent.tidyConvs()
 	if bin, err := findClaude(*claudeBin); err == nil {
 		pruneClaudeSoon(bin) // old Claude Code versions are ~300 MB each
 	}

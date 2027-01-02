@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,6 +79,14 @@ func fakeACP() {
 			}
 			reply(map[string]any{"sessionId": "t1", "configOptions": fakeModels("gpt-5"),
 				"modes": map[string]any{"currentModeId": "auto", "availableModes": []any{map[string]any{"id": "read-only", "name": "Read Only"}, map[string]any{"id": "auto", "name": "Default"}}}})
+		case "session/load":
+			fakeLog(fmt.Sprintf("codex loads: %v", m.Params["sessionId"]))
+			if os.Getenv("RAYLITH_FAKE_FORGETS") != "" {
+				f.send(map[string]any{"id": m.ID, "error": map[string]any{"code": -32002, "message": "no such session"}})
+				continue
+			}
+			f.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "Replayed."}})
+			reply(map[string]any{"configOptions": fakeModels("gpt-5"), "modes": map[string]any{"currentModeId": "auto"}})
 		case "quota/status":
 			reply(fakeQuota(6))
 		case "session/set_mode":
