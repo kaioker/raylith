@@ -94,7 +94,8 @@
         ├── folder       <i>the project's path</i>
         ├── daemon.json  <i>the running helper's port and its password</i>
         ├── daemon.log   <i>how the helper is doing, at most 512 KB</i>
-        └── open.json    <i>while it's stopped: which conversations to open again</i></code></pre>
+        ├── open.json    <i>while it's stopped: which conversations to open again</i>
+        └── conversations/  <i>those Codex took part in, to open again later</i></code></pre>
 
 <h2 id="project">In the project</h2>
 <pre><code><b>/srv/shop/.raylith/</b>
@@ -117,6 +118,7 @@
 
 <h2 id="agents" data-also="size disk space">What the agents bring</h2>
 <p>If you install them, Claude Code and Codex are programs of their own, in your home folder: about 300&nbsp;MB for Claude Code, and 400 for Codex, with 200 more if the server has no Node.js yet. They keep their conversations and sign-ins in <code>~/.claude</code> and <code>~/.codex</code>, as they do without Raylith.</p>
+<p>Neither knows what the other one said, so Raylith writes down a conversation that Codex takes part in, to open it again whole. That's text, at most 50&nbsp;MB for a project, and it's in <code>~/.raylith</code>, where only you can read it.</p>
 
 <h2 id="tidy" data-also="disk space storage full size">It cleans up after itself</h2>
 <div class="over"><table>
@@ -125,6 +127,7 @@
   <tr><td>Older versions of Claude Code</td><td>When nothing uses them any more</td></tr>
   <tr><td>Your trash</td><td>After 30 days, or sooner when it's over 200&nbsp;MB, but never within a day</td></tr>
   <tr><td>Attachments</td><td>After 90 days</td></tr>
+  <tr><td>Conversations with Codex</td><td>90 days after the last message, or sooner when a project's are over 50&nbsp;MB together. Claude Code clears out its own.</td></tr>
   <tr><td>A project nobody opened for 90 days</td><td>Its folder in <code>~/.raylith</code> goes. The project itself isn't touched.</td></tr>
 </table></div>
 

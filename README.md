@@ -100,7 +100,8 @@ Two folders, the same on every server, with nothing to set up. `~/.raylith` is a
         ├── folder          the project's folder
         ├── daemon.json     the running helper's port and token
         ├── daemon.log      how the helper is doing (cut at 512 KB)
-        └── open.json       conversations to reopen
+        ├── open.json       conversations to reopen
+        └── conversations/  those Codex took part in (up to 50 MB, for 90 days)
 
 /srv/site/.raylith/         in the project, on its own disk
 ├── README                  says what this is
@@ -139,7 +140,7 @@ The conversation with the agent leads: it's the first tab, and files, diffs and 
 
 ### Working with an agent
 
-- **Several conversations at once**, each its own process on the host. Clicking the title opens a menu that starts a new one and lists the open ones (a spinner for working, a dot for waiting for you) and **past conversations** in this folder, read from Claude Code's own session files. Closing a tab leaves its conversation running.
+- **Several conversations at once**, each its own process on the host. Clicking the title opens a menu that starts a new one and lists the open ones (a spinner for working, a dot for waiting for you) and **past conversations** in this folder, with either agent: from Claude Code's own session files, and for those Codex took part in, from what raylithd wrote down. Closing a tab leaves its conversation running.
 - **You see where it is.** The strip under the tabs says what the agent is doing ("Running cargo test"), and the message box has a spinner and how long it's been at it. The conversation glides along as messages come in and fades out where it goes on behind the box. An answer stops moving once its first line is at the top, so you can read it from the start while the rest is written. Scroll up and it stays put; **Jump to current** takes you back.
 - **It sees what you see.** The file you last looked at and your selection in it go with your message, and so do files you select in the tree (chips above the box; click one to stop sharing it). `@` completes project files and folders. **Attach** under the box opens a file browser for files on this computer, or drop them on the conversation: each is an "attached" chip (× takes it off). Images go in the message, anything else is uploaded to the project's `.raylith` and the agent is told where. Messages, thinking, warnings and what commands said can be selected and copied; errors also have a copy button. `Cmd/Ctrl+L` brings the tree's selection or the terminal's along.
 - **Permission prompts are cards**: Allow or Deny, with the command or the edit in them.
@@ -156,7 +157,7 @@ A conversation isn't tied to the agent it began with. Between two turns, pick on
 - **The one taking over is told** what happened since it last took part, with your next message: what you asked, what was said, the tools used and what came out of them, shortened, up to 48 KB with the oldest left out first.
 - **Each keeps its own** thread, model, mode, sign-in and plan. The menus and the usage in the status bar are those of the agent in front.
 - **Start with either:** **Agent** under the box, **New Claude** or **New Codex** from the tab bar, or the default in the settings, for every host or one.
-- **After a switch** the conversation can't be rewound, and once it's closed only Claude's part is in the list of past ones.
+- **After a switch** the conversation can't be rewound. Closed, it's in the list of past ones and opens again whole.
 
 ### Claude Code
 
@@ -179,7 +180,7 @@ raylithd runs [codex-acp](https://github.com/agentclientprotocol/codex-acp) and 
   or pass `-codex /path/to/codex-acp` to raylithd.
 - **Sign-in:** `OPENAI_API_KEY` or `CODEX_API_KEY` in raylithd's environment, else ChatGPT (a browser here; on a host, a page that opens in your browser and a one-time code, copied and shown in the conversation). It's kept in the host's `~/.codex`.
 - **Files:** each file in a patch has its own row, with all of its changes. A picture Codex draws or looks at shows in the conversation (Claude's too), and a click opens it in a tab. Codex saves the ones it draws in the host's `~/.codex/generated_images`; ask it to copy one into the project to keep it there. A link to a file in an answer opens it at its line.
-- **Not there for Codex:** rewind, past conversations, editing a change before allowing it, a reason with a refusal, and messages while it works.
+- **Not there for Codex:** rewind, editing a change before allowing it, a reason with a refusal, and messages while it works.
 
 ### Files and git
 
@@ -217,7 +218,7 @@ The terminals come back too, with what they said and whatever is still running i
 
 Two settings decide the rest, everywhere or per server (**When you leave**):
 
-- **Keep the server ready for:** how long the server's helper, raylithd, waits once no window is connected and nothing is running or waiting for you before it exits: no time, 15 minutes up to a week, or always (default 24 hours). Before exiting it notes the Claude conversations it had open (`open.json`), and the next daemon reopens them, idle; the window layout goes with it.
+- **Keep the server ready for:** how long the server's helper, raylithd, waits once no window is connected and nothing is running or waiting for you before it exits: no time, 15 minutes up to a week, or always (default 24 hours). Before exiting it notes the conversations it had open (`open.json`), and the next daemon reopens them, idle; the window layout goes with it.
 - **Work that's still running:** when you close or disconnect the last window on a project, **Keep going** (default) or **Stop**: questions are turned down and each turn interrupted, so the agent ends its commands.
 
 The daemon records itself in `daemon.json` (pid, port, token, build, busy; mode 0600) so windows find and reuse it. A newer build replaces it only while it's idle. Replacing it ends any shell sitting at its prompt.
@@ -266,7 +267,7 @@ UI tests run headless: nothing opens on your screen.
 
 | Path | What |
 |---|---|
-| `daemon/` | raylithd. `server.go` (WebSocket RPC), `state.go` (daemon.json, idle exit), `layout.go` (the window's layout), `reopen.go` (conversations across restarts); files: `fs.go`, `fsbytes.go`, `find.go`, `inspect.go`, `duplicate.go`, `watch.go`, `upload.go`, `trashgc.go`; `term.go` (terminals; `termhistory.go` what's replayed); `git.go`, `commit.go`, `github.go`, `forge.go` (GitLab, other remotes); Claude: `agent.go`, `sessions.go`, `titles.go`, `claude.go`, `claudeprune.go`; Codex: `acp.go`, `codex.go`, `codexstream.go`, `codexoptions.go`, `codexlimits.go`, `codexinstall.go`; `login.go` (signing in to Claude, GitHub and GitLab); `switch.go` (handing a conversation between agents) |
+| `daemon/` | raylithd. `server.go` (WebSocket RPC), `state.go` (daemon.json, idle exit), `layout.go` (the window's layout), `reopen.go` (conversations across restarts); files: `fs.go`, `fsbytes.go`, `find.go`, `inspect.go`, `duplicate.go`, `watch.go`, `upload.go`, `trashgc.go`; `term.go` (terminals; `termhistory.go` what's replayed); `git.go`, `commit.go`, `github.go`, `forge.go` (GitLab, other remotes); Claude: `agent.go`, `sessions.go`, `titles.go`, `claude.go`, `claudeprune.go`; Codex: `acp.go`, `codex.go`, `codexstream.go`, `codexoptions.go`, `codexlimits.go`, `codexinstall.go`; `login.go` (signing in to Claude, GitHub and GitLab); `switch.go` (handing a conversation between agents), `conversations.go` (keeping those Codex took part in) |
 | `native/src/` | The app. `main.rs` (windows), `connect.rs` (hosts and folders), `workspace.rs` (the window; `workspace/tabs.rs` tab bar and dragging, `carry.rs` tabs between windows, `naming.rs` renaming, `prefs.rs` the settings sheet and `miniature.rs` the small window beside it, `layout.rs` restoring the window, `leave.rs` leaving a server, `again.rs` reconnecting, `shells.rs` the terminals), `agent.rs` (a conversation; `agent/attach.rs` what goes along with a message, `agent/codex.rs`, `agent/models.rs`, `agent/working.rs` what says it's working, `agent/edits.rs` edits, `agent/pictures.rs` pictures, `agent/links.rs` links to files, `agent/code.rs` code in a reply, `agent/follow.rs` keeping to the end, `agent/prompts.rs` going back to your prompts), `review.rs` (edit review), `files.rs`, `upload.rs`, `inspect.rs`, `terminal.rs` (alacritty_terminal), `ssh.rs` (SSH-only hosts), `scrollbars.rs`, `git.rs`, `diffview.rs`, `preview.rs`, `settings.rs`, `store.rs` (saved folders), `servers.rs` (server colors), `signin.rs` (the sign-in card), `rpc.rs`, `theme.rs` (Azule), `buttons.rs` (every button), `seam.rs`, `motion.rs` (animation, stacked tabs), `popup.rs` (menus Raylith draws), `menus.rs` (the menu bar), `workspace/commands.rs` (what its items do), `wheel.rs`, `icons.rs`, `design_tests.rs`, `testkit.rs` |
 | `crates/raylith-connect/` | ssh and the daemon: `~/.ssh/config` and its includes, installing raylithd, starting or reattaching to it, port forwarding, ssh's prompts (askpass), your login shell's PATH |
 | `install.sh`, `install.ps1` | install the newest release on a Mac or Linux, and on Windows, or update to it |
