@@ -58,7 +58,7 @@
         <li><a href="files.html">Files and the editor</a></li>
         <li><a href="terminal.html">Terminals</a></li>
         <li><a href="git.html" aria-current="page">Changes and git</a>
-          <ol><li><a href="#changes">What changed</a></li><li><a href="#commit">Committing</a></li><li><a href="#history">History</a></li><li><a href="#publish">Giving a project a home</a></li><li><a href="#links">On the web</a></li></ol></li>
+          <ol><li><a href="#changes">What changed</a></li><li><a href="#inside">A folder with repositories in it</a></li><li><a href="#commit">Committing</a></li><li><a href="#history">History</a></li><li><a href="#publish">Giving a project a home</a></li><li><a href="#links">On the web</a></li></ol></li>
       </ul>
       <h2>Good to know</h2>
       <ul>
@@ -90,6 +90,11 @@
   <li><b>Click a picture</b> to see it before and after.</li>
   <li><b>The round arrow</b> at the end of a line puts that file back as it was in your last commit. This can't be undone, and a file that git doesn't know yet is deleted. Raylith asks first.</li>
 </ul>
+
+<h2 id="inside" data-also="nested several repositories folder of sites subfolder">A folder with repositories in it</h2>
+<p>The folder you open doesn't have to be a repository itself. If you open a folder of sites and one of them has git, Changes shows that one, with its folder's name at the top.</p>
+<p>With more than one, a list at the top chooses between them. It starts with the one that was last committed to. While you're writing a commit it stays where it is, so finish or cancel that first.</p>
+<p class="tip"><b>Yours isn't there?</b> Raylith looks three folders down and skips hidden folders and installed packages. If it's deeper, open a folder closer to it. If git refuses to read a repository, because another login owns it for example, Changes shows what git says about it.</p>
 
 <h2 id="commit">Committing</h2>
 <ol>
