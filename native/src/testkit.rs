@@ -30,17 +30,26 @@ impl Drop for Daemon {
 
 /// Connects to the host under test; `name` keeps local test repos apart.
 pub fn daemon(name: &str) -> Daemon {
-    start(name, std::env::var("RAYLITH_WIRE_HOST").unwrap_or_default())
+    let host = std::env::var("RAYLITH_WIRE_HOST").unwrap_or_default();
+    start(host.is_empty().then(|| repo(name)), host)
 }
 
 /// A daemon on this computer always: for the UI tests, which check the files it writes.
 pub fn local_daemon(name: &str) -> Daemon {
-    start(name, String::new())
+    start(Some(repo(name)), String::new())
 }
 
-fn start(name: &str, host: String) -> Daemon {
+/// The same, on a folder that only holds repositories: each of `dirs` is one.
+pub fn local_daemon_over(name: &str, dirs: &[&str]) -> Daemon {
+    let top = fresh_dir(name);
+    for d in dirs {
+        fill(&top.join(d));
+    }
+    start(Some(top), String::new())
+}
+
+fn start(local: Option<PathBuf>, host: String) -> Daemon {
     let session = Arc::new(Session::default());
-    let local = host.is_empty().then(|| repo(name));
     let target = if let Some(root) = &local {
         raylith_connect::connect_local(&session, &crate::connect::local_daemon(), &root.to_string_lossy())
     } else {
@@ -72,11 +81,22 @@ impl Daemon {
 
 /// A fresh repository: two commits on main, a tag, one modified and one untracked file.
 fn repo(name: &str) -> PathBuf {
+    let dir = fresh_dir(name);
+    fill(&dir);
+    dir
+}
+
+fn fresh_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("raylith-wire-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir); // left from an earlier run, or not there
     std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn fill(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).expect("a folder");
     let git = |args: &[&str]| {
-        let ok = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).current_dir(&dir).status().is_ok_and(|s| s.success());
+        let ok = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).current_dir(dir).status().is_ok_and(|s| s.success());
         assert!(ok, "git {args:?}");
     };
     git(&["init", "-q", "-b", "main"]);
@@ -89,7 +109,6 @@ fn repo(name: &str) -> PathBuf {
     git(&["tag", "v1"]);
     std::fs::write(dir.join("README.md"), "# hi\nmore\n").expect("write");
     std::fs::write(dir.join("new.txt"), "new\n").expect("write");
-    dir
 }
 
 /// A headless app (GPUI's test platform) with Raylith's theme, keys and components set up.

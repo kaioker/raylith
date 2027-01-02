@@ -17,14 +17,14 @@ import (
 // them if you like. Git hooks run as they would in a terminal.
 
 func registerCommit(s *Server) {
-	s.handlers["git.commitChanges"] = s.gitCommitChanges
-	s.handlers["git.push"] = s.gitPush
+	s.handlers["git.commitChanges"] = s.inRepo((*repo).gitCommitChanges)
+	s.handlers["git.push"] = s.inRepo((*repo).gitPush)
 }
 
 // gitCommitChanges commits `paths` (relative to the project, as git.status
 // gives them) and nothing else, even what was staged before; with push, pushes too.
 // A failed push leaves the commit made: the answer says why it didn't go.
-func (s *Server) gitCommitChanges(c *Conn, raw json.RawMessage) (any, error) {
+func (g *repo) gitCommitChanges(c *Conn, raw json.RawMessage) (any, error) {
 	p, err := decode[struct {
 		Message string   `json:"message"`
 		Paths   []string `json:"paths"`
@@ -48,39 +48,44 @@ func (s *Server) gitCommitChanges(c *Conn, raw json.RawMessage) (any, error) {
 		if name == "" || !strings.Contains(email, "@") || strings.ContainsAny(name+email, "\n<>") {
 			return nil, errors.New("give a name and an email address for your commits")
 		}
-		s.git("config", "user.name", name)
-		s.git("config", "user.email", email)
+		g.git("config", "user.name", name)
+		g.git("config", "user.email", email)
 	}
-	if err := s.ensureIdentity(ctx); err != nil {
+	if err := g.ensureIdentity(ctx); err != nil {
 		return nil, err
 	}
 	// new files have to be known to git before a commit can take only them; gone
 	// ones (deleted, or a rename's old name) are staged as gone
 	var here, gone []string
-	for _, path := range p.Paths {
-		if _, err := os.Lstat(filepath.Join(s.root, path)); err == nil {
+	for i, path := range p.Paths {
+		path, err := g.own(path)
+		if err != nil {
+			return nil, err
+		}
+		p.Paths[i] = path
+		if _, err := os.Lstat(filepath.Join(g.root, path)); err == nil {
 			here = append(here, path)
 		} else {
 			gone = append(gone, path)
 		}
 	}
 	if len(here) > 0 {
-		if _, err := s.git(append([]string{"add", "-A", "--"}, here...)...); err != nil {
+		if _, err := g.git(append([]string{"add", "-A", "--"}, here...)...); err != nil {
 			return nil, err
 		}
 	}
 	if len(gone) > 0 {
-		if _, err := s.git(append([]string{"rm", "--cached", "--quiet", "--ignore-unmatch", "-r", "--"}, gone...)...); err != nil {
+		if _, err := g.git(append([]string{"rm", "--cached", "--quiet", "--ignore-unmatch", "-r", "--"}, gone...)...); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := s.git(append([]string{"commit", "--quiet", "-m", msg, "--"}, p.Paths...)...); err != nil {
+	if _, err := g.git(append([]string{"commit", "--quiet", "-m", msg, "--"}, p.Paths...)...); err != nil {
 		return nil, err
 	}
-	hash, _ := s.git("rev-parse", "--short", "HEAD")
+	hash, _ := g.git("rev-parse", "--short", "HEAD")
 	res := map[string]any{"hash": strings.TrimSpace(string(hash))}
 	if p.Push {
-		if to, err := s.push(ctx); err != nil {
+		if to, err := g.push(ctx); err != nil {
 			res["pushError"] = err.Error()
 		} else {
 			res["pushed"] = to
@@ -90,10 +95,10 @@ func (s *Server) gitCommitChanges(c *Conn, raw json.RawMessage) (any, error) {
 }
 
 // gitPush pushes the commits not on the remote yet.
-func (s *Server) gitPush(c *Conn, _ json.RawMessage) (any, error) {
+func (g *repo) gitPush(c *Conn, _ json.RawMessage) (any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	to, err := s.push(ctx)
+	to, err := g.push(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -102,18 +107,18 @@ func (s *Server) gitPush(c *Conn, _ json.RawMessage) (any, error) {
 
 // push pushes the branch to its upstream; a branch without one goes to origin
 // (or the only remote) under its own name, which becomes its upstream. Says where.
-func (s *Server) push(ctx context.Context) (string, error) {
+func (g *repo) push(ctx context.Context) (string, error) {
 	args := []string{"push", "--quiet"}
 	to := ""
-	if out, err := s.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"); err == nil {
+	if out, err := g.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"); err == nil {
 		to = strings.TrimSpace(string(out))
 	} else {
-		branch, _ := s.git("rev-parse", "--abbrev-ref", "HEAD")
+		branch, _ := g.git("rev-parse", "--abbrev-ref", "HEAD")
 		b := strings.TrimSpace(string(branch))
 		if b == "" || b == "HEAD" {
 			return "", errors.New("not on a branch, so there's nowhere to push")
 		}
-		remote, err := s.pushRemote()
+		remote, err := g.pushRemote()
 		if err != nil {
 			return "", err
 		}
@@ -121,7 +126,7 @@ func (s *Server) push(ctx context.Context) (string, error) {
 		to = remote + "/" + b
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = s.root
+	cmd.Dir = g.root
 	// never a prompt nobody can answer; gh's and glab's own sign-ins, where
 	// they set git up to use them
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
@@ -141,8 +146,8 @@ func (s *Server) push(ctx context.Context) (string, error) {
 }
 
 // pushRemote is origin, or the only remote there is.
-func (s *Server) pushRemote() (string, error) {
-	out, _ := s.git("remote")
+func (g *repo) pushRemote() (string, error) {
+	out, _ := g.git("remote")
 	remotes := strings.Fields(string(out))
 	switch {
 	case len(remotes) == 0:
@@ -159,32 +164,32 @@ func (s *Server) pushRemote() (string, error) {
 }
 
 // hasIdentity says whether git knows who's committing here.
-func (s *Server) hasIdentity() bool {
-	email, _ := s.git("config", "user.email")
+func (g *repo) hasIdentity() bool {
+	email, _ := g.git("config", "user.email")
 	return strings.TrimSpace(string(email)) != ""
 }
 
 // ensureIdentity makes sure git knows who's committing: with no name and email
 // on the host, the signed-in GitHub account's (its private address), else the
 // GitLab one's (its commit address, or its private one).
-func (s *Server) ensureIdentity(ctx context.Context) error {
-	if s.hasIdentity() {
+func (g *repo) ensureIdentity(ctx context.Context) error {
+	if g.hasIdentity() {
 		return nil
 	}
 	if bin, err := findClaude(ghBin); err == nil {
-		out, err := runOut(s.gh(ctx, bin, "api", "user", "--jq", `.login + " " + (.id|tostring)`))
+		out, err := runOut(g.gh(ctx, bin, "api", "user", "--jq", `.login + " " + (.id|tostring)`))
 		if f := strings.Fields(string(out)); err == nil && len(f) == 2 {
-			s.git("config", "user.name", f[0])
-			s.git("config", "user.email", f[1]+"+"+f[0]+"@users.noreply.github.com")
+			g.git("config", "user.name", f[0])
+			g.git("config", "user.email", f[1]+"+"+f[0]+"@users.noreply.github.com")
 			return nil
 		}
 	}
 	if bin, err := findClaude(glabBin); err == nil {
 		host := gitlabHost()
-		if h, _ := remoteParts(string(must(s.git("remote", "get-url", "origin")))); h != "" && forgeOf(h) == "gitlab" {
+		if h, _ := remoteParts(string(must(g.git("remote", "get-url", "origin")))); h != "" && forgeOf(h) == "gitlab" {
 			host = h
 		}
-		if u, err := s.glabWho(ctx, bin, host); err == nil {
+		if u, err := g.glabWho(ctx, bin, host); err == nil {
 			email := u.CommitEmail
 			if email == "" {
 				email = fmt.Sprintf("%d-%s@users.noreply.%s", u.ID, u.Username, host)
@@ -193,8 +198,8 @@ func (s *Server) ensureIdentity(ctx context.Context) error {
 			if name == "" {
 				name = u.Username
 			}
-			s.git("config", "user.name", name)
-			s.git("config", "user.email", email)
+			g.git("config", "user.name", name)
+			g.git("config", "user.email", email)
 			return nil
 		}
 	}

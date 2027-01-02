@@ -172,18 +172,22 @@ func (s *Server) sniff(abs string, info *statInfo) {
 }
 
 func (s *Server) gitInfoFor(rel string, dir bool) *gitInfo {
-	if _, err := s.git("rev-parse", "--is-inside-work-tree"); err != nil {
+	at, target, err := s.beside(rel)
+	if dir {
+		at, err = s.resolve(rel)
+		target = "."
+	}
+	if err != nil {
+		return nil
+	}
+	if _, err := gitIn(at, "rev-parse", "--is-inside-work-tree"); err != nil {
 		return nil
 	}
 	g := &gitInfo{}
-	if b, err := s.git("rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+	if b, err := gitIn(at, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
 		g.Branch = strings.TrimSpace(string(b))
 	}
-	target := rel
-	if target == "" {
-		target = "."
-	}
-	if out, err := s.git("status", "--porcelain=v1", "--ignored", "--", target); err == nil {
+	if out, err := gitIn(at, "status", "--porcelain=v1", "--ignored", "--", target); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if len(line) >= 3 {
 				g.Status = line[:2]
@@ -191,10 +195,10 @@ func (s *Server) gitInfoFor(rel string, dir bool) *gitInfo {
 			}
 		}
 	}
-	if out, err := s.git("ls-files", "--", target); err == nil {
+	if out, err := gitIn(at, "ls-files", "--", target); err == nil {
 		g.Tracked = strings.TrimSpace(string(out)) != ""
 	}
-	if out, err := s.git("log", "-1", "--format=%h%x00%an%x00%at%x00%s", "--", target); err == nil {
+	if out, err := gitIn(at, "log", "-1", "--format=%h%x00%an%x00%at%x00%s", "--", target); err == nil {
 		if f := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 4); len(f) == 4 {
 			g.Commit, g.Author, g.Subject = f[0], f[1], f[3]
 			if t, err := strconv.ParseInt(f[2], 10, 64); err == nil {

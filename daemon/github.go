@@ -25,9 +25,9 @@ import (
 var ghBin = "gh" // -gh
 
 func registerGitHub(s *Server) {
-	s.handlers["git.github"] = s.gitGitHub
-	s.handlers["git.preview"] = s.gitPreview
-	s.handlers["git.publish"] = s.gitPublish
+	s.handlers["git.github"] = s.inRepo((*repo).gitGitHub)
+	s.handlers["git.preview"] = s.inRepo((*repo).gitPreview)
+	s.handlers["git.publish"] = s.inRepo((*repo).gitPublish)
 	registerForge(s)
 }
 
@@ -71,6 +71,13 @@ func (s *Server) gh(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	cmd.Dir = s.root
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0")
 	hideWindow(cmd)
+	return cmd
+}
+
+// gh is the server's, run in the repository.
+func (g *repo) gh(ctx context.Context, bin string, args ...string) *exec.Cmd {
+	cmd := g.Server.gh(ctx, bin, args...)
+	cmd.Dir = g.root
 	return cmd
 }
 
@@ -137,40 +144,43 @@ func (s *Server) ghStatus() ghCLI {
 	return st
 }
 
-func (s *Server) gitGitHub(c *Conn, _ json.RawMessage) (any, error) {
-	st := s.repoState()
+func (g *repo) gitGitHub(c *Conn, _ json.RawMessage) (any, error) {
+	if _, err := g.inside(); err != nil {
+		return nil, err
+	}
+	st := g.repoState()
 	// what each forge's CLI says, for the ones that matter here: both while
 	// there's nowhere to publish yet, else the remote's own
 	if st.Forge == "" || st.Forge == "github" {
-		st.Gh = s.ghStatus()
+		st.Gh = g.ghStatus()
 	}
 	if st.Forge == "" || st.Forge == "gitlab" {
 		if st.GitLabHost == "" {
 			st.GitLabHost = gitlabHost()
 		}
-		st.Glab = s.glabStatus(st.GitLabHost)
+		st.Glab = g.glabStatus(st.GitLabHost)
 	}
 	return st, nil
 }
 
 // repoState is where the folder stands as a repository, and where its remote is.
-func (s *Server) repoState() ghState {
-	st := ghState{Name: repoName(s.root)}
-	top, err := s.git("rev-parse", "--show-toplevel")
+func (g *repo) repoState() ghState {
+	st := ghState{Name: repoName(g.root)}
+	top, err := g.git("rev-parse", "--show-toplevel")
 	if err != nil {
 		return st // not a repository
 	}
 	st.Repo = true
-	if t := strings.TrimSpace(string(top)); !samePath(t, s.root) {
+	if t := strings.TrimSpace(string(top)); !samePath(t, g.root) {
 		st.Top = t
 	}
-	_, err = s.git("rev-parse", "--verify", "--quiet", "HEAD")
+	_, err = g.git("rev-parse", "--verify", "--quiet", "HEAD")
 	st.HasCommits = err == nil
-	r, err := s.git("remote", "get-url", "origin")
+	r, err := g.git("remote", "get-url", "origin")
 	if err != nil {
 		// no origin: the only remote, if there's just one
-		if names := strings.Fields(string(must(s.git("remote")))); len(names) == 1 {
-			r, err = s.git("remote", "get-url", names[0])
+		if names := strings.Fields(string(must(g.git("remote")))); len(names) == 1 {
+			r, err = g.git("remote", "get-url", names[0])
 		}
 	}
 	if err == nil {
@@ -245,28 +255,28 @@ func secretFile(rel string) string {
 // untracked lists the files a first `git add -A` would take: everything not
 // ignored by .gitignore files. Outside a repository it uses a throwaway git
 // directory, so nothing in the folder changes before you say Publish.
-func (s *Server) untracked() ([]string, error) {
+func (g *repo) untracked() ([]string, error) {
 	args := []string{"--others", "--cached", "--exclude-standard"}
-	if _, err := s.git("rev-parse", "--git-dir"); err == nil {
-		return s.lsFiles(args...)
+	if _, err := g.git("rev-parse", "--git-dir"); err == nil {
+		return g.lsFiles(args...)
 	}
 	tmp, err := os.MkdirTemp("", "raylith-preview-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	if _, err := s.git("init", "--quiet", "--bare", tmp); err != nil {
+	if _, err := g.git("init", "--quiet", "--bare", tmp); err != nil {
 		return nil, err
 	}
-	return s.listed(s.git(append([]string{"--git-dir=" + tmp, "--work-tree=" + s.root, "ls-files", "-z"}, args...)...))
+	return g.listed(g.git(append([]string{"--git-dir=" + tmp, "--work-tree=" + g.root, "ls-files", "-z"}, args...)...))
 }
 
 // lsFiles lists the repository's files, apart from Raylith's own.
-func (s *Server) lsFiles(args ...string) ([]string, error) {
-	return s.listed(s.git(append([]string{"ls-files", "-z"}, args...)...))
+func (g *repo) lsFiles(args ...string) ([]string, error) {
+	return g.listed(g.git(append([]string{"ls-files", "-z"}, args...)...))
 }
 
-func (s *Server) listed(out []byte, err error) ([]string, error) {
+func (g *repo) listed(out []byte, err error) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -280,11 +290,11 @@ func (s *Server) listed(out []byte, err error) ([]string, error) {
 }
 
 // leaveOut adds paths to the folder's .gitignore (made if needed).
-func (s *Server) leaveOut(paths []string) error {
+func (g *repo) leaveOut(paths []string) error {
 	if len(paths) == 0 {
 		return nil
 	}
-	gi := filepath.Join(s.root, ".gitignore")
+	gi := filepath.Join(g.root, ".gitignore")
 	old, _ := os.ReadFile(gi)
 	have := map[string]bool{}
 	for _, l := range strings.Split(string(old), "\n") {
@@ -300,7 +310,7 @@ func (s *Server) leaveOut(paths []string) error {
 	}
 	b.WriteString("# left out when publishing\n")
 	for _, p := range paths {
-		if _, err := s.resolve(strings.TrimSuffix(p, "/")); err != nil {
+		if _, err := g.resolve(strings.TrimSuffix(p, "/")); err != nil {
 			return err
 		}
 		if strings.Contains(p, "\n") {
@@ -332,7 +342,7 @@ var validBranch = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,100}$`)
 
 var validRepo = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
-func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
+func (g *repo) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 	req, err := decode[publishReq](raw)
 	if err != nil {
 		return nil, err
@@ -349,7 +359,10 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 	defer cancel()
 	run := runOut
 
-	st, _ := s.gitGitHub(c, nil)
+	st, err := g.gitGitHub(c, nil)
+	if err != nil {
+		return nil, err
+	}
 	state := st.(ghState)
 	switch {
 	case state.Top != "":
@@ -364,23 +377,23 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 
 	// 1. a repository with a first commit
 	if !state.Repo {
-		if err := s.initRepo(req.Branch); err != nil {
+		if err := g.initRepo(req.Branch); err != nil {
 			return nil, err
 		}
 	}
 	if !state.HasCommits {
-		if err := s.firstCommit(ctx, req); err != nil {
+		if err := g.firstCommit(ctx, req); err != nil {
 			return nil, err
 		}
 	}
 
 	// 2. the GitHub repository or GitLab project, pushed
 	if gitlab {
-		if err := s.publishGitLab(ctx, req, state.GitLabHost); err != nil {
+		if err := g.publishGitLab(ctx, req, state.GitLabHost); err != nil {
 			return nil, err
 		}
-		s.Broadcast("fs.changed", map[string]any{"paths": []string{".gitignore"}})
-		res, _ := s.gitGitHub(c, nil)
+		g.Broadcast("fs.changed", map[string]any{"paths": []string{g.wire(".gitignore")}})
+		res, _ := g.gitGitHub(c, nil)
 		return res, nil
 	}
 	vis := "--private"
@@ -391,10 +404,10 @@ func (s *Server) gitPublish(c *Conn, raw json.RawMessage) (any, error) {
 	if d := strings.TrimSpace(req.Description); d != "" {
 		args = append(args, "--description", d)
 	}
-	if _, err := run(s.gh(ctx, bin, args...)); err != nil {
+	if _, err := run(g.gh(ctx, bin, args...)); err != nil {
 		return nil, err
 	}
-	s.Broadcast("fs.changed", map[string]any{"paths": []string{".gitignore"}})
-	res, _ := s.gitGitHub(c, nil)
+	g.Broadcast("fs.changed", map[string]any{"paths": []string{g.wire(".gitignore")}})
+	res, _ := g.gitGitHub(c, nil)
 	return res, nil
 }

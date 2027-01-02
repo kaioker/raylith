@@ -307,3 +307,17 @@ fn shots_buttons() {
     let _ = w.update(&mut cx, |w, window, cx| w.pretend_again("ssh to CEDAR failed: connect to host 192.0.2.7 port 22: Operation timed out", window, cx));
     shots::save(&mut cx, w.into(), "lost-again");
 }
+
+/// Changes where the folder that's open only holds repositories: several, then one.
+#[test]
+#[ignore]
+fn shots_repositories_inside() {
+    let mut cx = shots::app();
+    for (name, dirs) in [("repos-several", &["blog", "clients/ann/site", "shop"][..]), ("repos-one", &["shop.example.com"][..])] {
+        let d = testkit::local_daemon_over(name, dirs);
+        let (w, ws) = open(&mut cx, &d);
+        cx.update(|cx| ws.update(cx, |w, cx| w.show_side(true, cx)));
+        shots::run(&mut cx, 1500);
+        shots::save(&mut cx, w.into(), name);
+    }
+}

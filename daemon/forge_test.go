@@ -49,31 +49,31 @@ func TestAddRemoteAndPushPlainGit(t *testing.T) {
 	s := &Server{root: root}
 
 	for _, bad := range []string{"", "not a url", "-o evil", "app.git"} {
-		if _, err := s.gitAddRemote(nil, []byte(`{"url":"`+bad+`"}`)); err == nil {
+		if _, err := s.whole().gitAddRemote(nil, []byte(`{"url":"`+bad+`"}`)); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}
 	}
-	st := call(t, s.gitAddRemote, map[string]any{"url": shared, "create": true, "branch": "trunk"})
+	st := call(t, s.whole().gitAddRemote, map[string]any{"url": shared, "create": true, "branch": "trunk"})
 	if st["forge"] != "other" || st["remote"] != shared || st["repo"] != true {
 		t.Fatalf("after adding: %v", st)
 	}
 	if _, err := os.Stat(filepath.Join(shared, "HEAD")); err != nil {
 		t.Fatal("no bare repository made")
 	}
-	if _, err := s.gitAddRemote(nil, []byte(`{"url":"`+shared+`"}`)); err == nil {
+	if _, err := s.whole().gitAddRemote(nil, []byte(`{"url":"`+shared+`"}`)); err == nil {
 		t.Fatal("a second remote was added")
 	}
-	if got := call(t, s.gitStatus, nil); got["identity"] != false || got["remote"] != true {
+	if got := call(t, s.whole().gitStatus, nil); got["identity"] != false || got["remote"] != true {
 		t.Fatalf("status: %v", got)
 	}
 	// nobody to commit as: asked for
-	if _, err := s.gitCommitChanges(nil, []byte(`{"message":"first","paths":["a.txt"]}`)); err == nil || !strings.Contains(err.Error(), "name and email") {
+	if _, err := s.whole().gitCommitChanges(nil, []byte(`{"message":"first","paths":["a.txt"]}`)); err == nil || !strings.Contains(err.Error(), "name and email") {
 		t.Fatalf("committed with no identity: %v", err)
 	}
-	if _, err := s.gitCommitChanges(nil, []byte(`{"message":"first","paths":["a.txt"],"name":"Ann","email":"nope"}`)); err == nil {
+	if _, err := s.whole().gitCommitChanges(nil, []byte(`{"message":"first","paths":["a.txt"],"name":"Ann","email":"nope"}`)); err == nil {
 		t.Fatal("took an email with no @")
 	}
-	got := call(t, s.gitCommitChanges, map[string]any{"message": "first", "paths": []string{"a.txt"}, "push": true, "name": "Ann", "email": "ann@example.com"})
+	got := call(t, s.whole().gitCommitChanges, map[string]any{"message": "first", "paths": []string{"a.txt"}, "push": true, "name": "Ann", "email": "ann@example.com"})
 	if got["pushed"] != "origin/trunk" {
 		t.Fatalf("push: %v", got)
 	}
@@ -108,12 +108,12 @@ esac
 	os.WriteFile(filepath.Join(root, "a.txt"), []byte("a\n"), 0o644)
 	s := &Server{root: root}
 
-	st := call(t, s.gitGitHub, nil)
+	st := call(t, s.whole().gitGitHub, nil)
 	glab := st["glab"].(map[string]any)
 	if st["gitlabHost"] != "gitlab.example.org" || glab["loggedIn"] != true || glab["user"] != "ann" || !strings.Contains(glab["loginCmd"].(string), "--setup-git-credential-helper") {
 		t.Fatalf("before: %v", st)
 	}
-	st = call(t, s.gitPublish, map[string]any{"name": "app", "private": true, "forge": "gitlab"})
+	st = call(t, s.whole().gitPublish, map[string]any{"name": "app", "private": true, "forge": "gitlab"})
 	if st["remote"] != made || st["hasCommits"] != true {
 		t.Fatalf("after: %v", st)
 	}
@@ -124,7 +124,7 @@ esac
 	}
 	// and a GitLab address reads as GitLab, with its page
 	exec.Command("git", "-C", root, "remote", "set-url", "origin", "git@gitlab.example.org:ann/app.git").Run()
-	st = call(t, s.gitGitHub, nil)
+	st = call(t, s.whole().gitGitHub, nil)
 	if st["forge"] != "gitlab" || st["slug"] != "ann/app" || st["url"] != "https://gitlab.example.org/ann/app" {
 		t.Fatalf("gitlab remote: %v", st)
 	}

@@ -423,7 +423,7 @@ impl Workspace {
     fn on_git(&mut self, _: &Entity<GitPanel>, ev: &GitEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             GitEvent::Diff(path) => self.open_diff(path.clone(), window, cx),
-            GitEvent::CommitDiff { path, parent, hash, old } => self.open_commit_diff(path.clone(), parent.clone(), hash.clone(), old.clone(), window, cx),
+            GitEvent::CommitDiff { repo, path, parent, hash, old } => self.open_commit_diff(repo.clone(), path.clone(), [parent.clone(), hash.clone()], old.clone(), window, cx),
             GitEvent::Count(n) => {
                 self.changes = *n;
                 cx.notify();
@@ -1073,8 +1073,8 @@ impl Workspace {
         self._tasks.push(task);
     }
 
-    /// What one commit did to a file (read-only): its parent's version against its own.
-    fn open_commit_diff(&mut self, path: String, parent: String, hash: String, old: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// What one commit of `repo` did to a file (read-only): its parent's version against its own.
+    fn open_commit_diff(&mut self, repo: Option<String>, path: String, [parent, hash]: [String; 2], old: String, window: &mut Window, cx: &mut Context<Self>) {
         let short = hash[..hash.len().min(7)].to_string();
         if let Some(i) = self.tabs.iter().position(|t| t.diff.as_ref().is_some_and(|d| d.read(cx).path == path && d.read(cx).label == short)) {
             self.bring(i, cx);
@@ -1087,7 +1087,7 @@ impl Workspace {
                 if rev.is_empty() {
                     return (String::new(), false);
                 }
-                let v = rpc.call("git.fileAt", json!({ "rev": rev, "path": p })).await.unwrap_or_default();
+                let v = rpc.call("git.fileAt", json!({ "repo": repo, "rev": rev, "path": p })).await.unwrap_or_default();
                 (v["content"].as_str().unwrap_or_default().to_string(), v["binary"].as_bool() == Some(true))
             };
             let (before, b1) = at(&parent, if old.is_empty() { &path } else { &old }).await;
@@ -1313,9 +1313,10 @@ impl Workspace {
 
     /// Branch and changed files; clicking shows the Changes sidebar.
     fn sb_git(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let b = self.git.read(cx).branch()?;
+        let git = self.git.read(cx);
+        let b = git.branch()?;
         let n = self.changes;
-        let t = format!("Branch {b}{}", if n > 0 { format!(" · {n} changed file{}", if n == 1 { "" } else { "s" }) } else { " · no changes".into() });
+        let t = format!("Branch {b}{}{}", git.place().map(|p| format!(" of {p}")).unwrap_or_default(), if n > 0 { format!(" · {n} changed file{}", if n == 1 { "" } else { "s" }) } else { " · no changes".into() });
         Some(
             sb_button("sb-git")
                 .tooltip(tip(t))

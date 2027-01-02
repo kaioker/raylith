@@ -22,9 +22,9 @@ const (
 )
 
 // flagged says why a file looks out of place, or reports false.
-func (s *Server) flagged(f string) (previewItem, bool) {
+func (g *repo) flagged(f string) (previewItem, bool) {
 	var size int64
-	if st, err := os.Lstat(filepath.Join(s.root, filepath.FromSlash(f))); err == nil {
+	if st, err := os.Lstat(filepath.Join(g.root, filepath.FromSlash(f))); err == nil {
 		size = st.Size()
 	}
 	item := previewItem{Path: f, Why: secretFile(f), Size: size}
@@ -43,7 +43,7 @@ func (s *Server) flagged(f string) (previewItem, bool) {
 
 // sortOut divides files into what goes up for sure and what looks out of place,
 // keys and passwords first.
-func (s *Server) sortOut(files []string) preview {
+func (g *repo) sortOut(files []string) preview {
 	p := preview{Warnings: []previewItem{}}
 	deps := map[string]int{} // node_modules folders and how many files in them
 	for _, f := range files {
@@ -51,7 +51,7 @@ func (s *Server) sortOut(files []string) preview {
 			deps[f[:i+len("node_modules")]]++
 			continue
 		}
-		if item, odd := s.flagged(f); odd {
+		if item, odd := g.flagged(f); odd {
 			p.Warnings = append(p.Warnings, item)
 		} else {
 			p.Files++
@@ -71,12 +71,12 @@ func (s *Server) sortOut(files []string) preview {
 	return p
 }
 
-func (s *Server) gitPreview(c *Conn, _ json.RawMessage) (any, error) {
-	files, err := s.untracked()
+func (g *repo) gitPreview(c *Conn, _ json.RawMessage) (any, error) {
+	files, err := g.untracked()
 	if err != nil {
 		return nil, err
 	}
-	p := s.sortOut(files)
+	p := g.sortOut(files)
 	if over := len(p.Warnings) - shownFlagged; over > 0 {
 		p.Warnings, p.More = p.Warnings[:shownFlagged], over
 	}
@@ -85,13 +85,13 @@ func (s *Server) gitPreview(c *Conn, _ json.RawMessage) (any, error) {
 
 // staysOut lists the files that look out of place and weren't asked for, and
 // what the window said to leave out.
-func (s *Server) staysOut(files []string, req publishReq) []string {
+func (g *repo) staysOut(files []string, req publishReq) []string {
 	wanted := map[string]bool{}
 	for _, p := range req.Include {
 		wanted[p] = true
 	}
 	out, have := []string{}, map[string]bool{}
-	for _, w := range s.sortOut(files).Warnings {
+	for _, w := range g.sortOut(files).Warnings {
 		if w.Block || !wanted[w.Path] {
 			out, have[w.Path] = append(out, w.Path), true
 		}
@@ -105,39 +105,39 @@ func (s *Server) staysOut(files []string, req publishReq) []string {
 }
 
 // firstCommit makes the first commit, without what should stay out.
-func (s *Server) firstCommit(ctx context.Context, req publishReq) error {
-	files, err := s.untracked()
+func (g *repo) firstCommit(ctx context.Context, req publishReq) error {
+	files, err := g.untracked()
 	if err != nil {
 		return err
 	}
-	if err := s.leaveOut(s.staysOut(files, req)); err != nil {
+	if err := g.leaveOut(g.staysOut(files, req)); err != nil {
 		return err
 	}
-	if err := s.ensureIdentity(ctx); err != nil {
+	if err := g.ensureIdentity(ctx); err != nil {
 		return err
 	}
-	if _, err := s.git("add", "-A"); err != nil {
+	if _, err := g.git("add", "-A"); err != nil {
 		return err
 	}
 	// .gitignore doesn't hold back a file that was staged before, one that a
 	// .gitignore deeper down asks for, or one that appeared just now
-	staged, err := s.lsFiles("--cached")
+	staged, err := g.lsFiles("--cached")
 	if err != nil {
 		return err
 	}
-	if err := s.unstage(s.staysOut(staged, req)); err != nil {
+	if err := g.unstage(g.staysOut(staged, req)); err != nil {
 		return err
 	}
-	_, err = s.git("commit", "--quiet", "--allow-empty", "-m", "Initial commit")
+	_, err = g.git("commit", "--quiet", "--allow-empty", "-m", "Initial commit")
 	return err
 }
 
 // unstage takes paths out of what will be committed. The files stay where they are.
-func (s *Server) unstage(paths []string) error {
+func (g *repo) unstage(paths []string) error {
 	for len(paths) > 0 {
 		n := min(rmBatch, len(paths))
 		args := []string{"--literal-pathspecs", "rm", "-r", "-f", "--cached", "--quiet", "--ignore-unmatch", "--"}
-		if _, err := s.git(append(args, paths[:n]...)...); err != nil {
+		if _, err := g.git(append(args, paths[:n]...)...); err != nil {
 			return fmt.Errorf("couldn't leave out %s, so nothing was published: %w", paths[0], err)
 		}
 		paths = paths[n:]

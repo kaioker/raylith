@@ -11,6 +11,7 @@ use crate::theme::{self, Corners as _, alpha, hex};
 use crate::wheel::ScrollBox;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use crate::signin::{SignIn, SignInEvent, Site};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::Radio;
@@ -18,7 +19,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,16 @@ struct Status {
     /// git knows who's committing (an older raylithd doesn't say: assume so)
     #[serde(default = "yes")]
     identity: bool,
+    /// the repository this is about: its folder in the project, "" for the project's own
+    /// (an older raylithd doesn't say: it knows only that one)
+    #[serde(default)]
+    at: Option<String>,
+    /// every repository there is to show
+    #[serde(default)]
+    repos: Vec<String>,
+    /// there's a repository, but git won't read it: why
+    #[serde(default)]
+    problem: String,
 }
 
 fn yes() -> bool {
@@ -235,8 +246,8 @@ impl Preview {
 pub enum GitEvent {
     /// HEAD against the working file
     Diff(String),
-    /// what one commit did to a file (paths from the repository's top)
-    CommitDiff { path: String, parent: String, hash: String, old: String },
+    /// what one commit did to a file (paths from the top of `repo`)
+    CommitDiff { repo: Option<String>, path: String, parent: String, hash: String, old: String },
     /// how many files differ from HEAD
     Count(usize),
     RunInTerminal(String),
@@ -311,6 +322,14 @@ pub fn layout(commits: &[Commit]) -> Vec<Row> {
         lanes = next;
     }
     rows
+}
+
+/// How many commits the history starts with, and how many more each time you ask.
+const FIRST_COMMITS: usize = 300;
+
+/// What a repository is called in the list.
+fn repo_label(dir: &str) -> String {
+    if dir.is_empty() { "the open folder".into() } else { dir.to_string() }
 }
 
 const LANE: f32 = 12.;
@@ -477,6 +496,11 @@ fn graph(r: &Row, lanes: usize, head: bool) -> impl IntoElement {
 
 pub struct GitPanel {
     rpc: Rpc,
+    /// the repository shown, by its folder in the project; None until the host says which
+    repo: Option<String>,
+    repos: Vec<String>,
+    /// goes up when another one is shown, so that answers about the last one don't count
+    shown: usize,
     status: Option<Result<Status, String>>,
     log: Option<Result<Log, String>>,
     rows: Vec<Row>,
@@ -493,6 +517,8 @@ pub struct GitPanel {
     preview: Option<Preview>,
     exclude: HashSet<String>,
     name: Entity<InputState>,
+    /// the name last put there for you: another project's gets its own
+    suggested: String,
     desc: Entity<InputState>,
     private: bool,
     gh_watch: Option<Task<()>>,
@@ -528,10 +554,13 @@ impl GitPanel {
         let typing = cx.subscribe(&remote_url, |_, _, _: &InputEvent, cx| cx.notify());
         let mut this = Self {
             rpc,
+            repo: None,
+            repos: Vec::new(),
+            shown: 0,
             status: None,
             log: None,
             rows: Vec::new(),
-            limit: 300,
+            limit: FIRST_COMMITS,
             selected: None,
             detail: None,
             copied: false,
@@ -543,6 +572,7 @@ impl GitPanel {
             preview: None,
             exclude: HashSet::new(),
             name,
+            suggested: String::new(),
             desc,
             private: !crate::settings::get(cx).github.public,
             gh_watch: None,
@@ -567,6 +597,118 @@ impl GitPanel {
         self._tasks.push(cx.spawn(f));
     }
 
+    // ---- which repository ------------------------------------------------------
+
+    /// A question to the host, about the repository shown.
+    fn about(&self, mut question: Value) -> Value {
+        if let (Some(repo), Some(q)) = (&self.repo, question.as_object_mut()) {
+            q.insert("repo".into(), json!(repo));
+        }
+        question
+    }
+
+    /// The folder in the project whose repository is shown, if it isn't the project's own.
+    pub fn place(&self) -> Option<&str> {
+        self.repo.as_deref().filter(|r| !r.is_empty())
+    }
+
+    /// Nothing of the last repository stays: not what was on its way either.
+    fn leave_for(&mut self, repo: String) {
+        self.repo = Some(repo);
+        self.shown += 1;
+        self.gh_asked += 1;
+        (self.status, self.log, self.gh) = (None, None, None);
+        self.rows.clear();
+        self.limit = FIRST_COMMITS;
+        (self.selected, self.detail) = (None, None);
+        (self.commit, self.commit_note) = (None, None);
+        (self.gh_open, self.gh_watch) = (false, None);
+        self.gh_error.clear();
+        self.preview = None;
+        self.exclude.clear();
+    }
+
+    /// Shows another of the project's repositories.
+    pub(crate) fn show_repo(&mut self, repo: String, cx: &mut Context<Self>) {
+        if self.repo.as_ref() == Some(&repo) || self.must_stay() {
+            return;
+        }
+        self.leave_for(repo);
+        self.refresh_all(cx);
+        cx.notify();
+    }
+
+    /// A commit being written, or something on its way to the remote: that's about this one.
+    fn must_stay(&self) -> bool {
+        self.commit.is_some() || self.gh_busy
+    }
+
+    /// Takes the host's answer on what changed. It says which repository that's about: the
+    /// one to start with, or what's left when the one shown was deleted.
+    fn take_status(&mut self, res: Result<Status, String>, cx: &mut Context<Self>) {
+        if let Ok(s) = &res {
+            self.repos = s.repos.clone();
+            match (&self.repo, &s.at) {
+                (None, at) => self.repo = at.clone(),
+                (Some(shown), Some(at)) if shown != at => {
+                    self.leave_for(at.clone());
+                    self.refresh_history(cx);
+                    self.refresh_github(cx);
+                }
+                _ => {}
+            }
+        }
+        self.status = Some(res);
+        cx.emit(GitEvent::Count(self.count()));
+        cx.notify();
+    }
+
+    /// A changed file's path as its repository has it: the folder that's in is above the list.
+    fn short<'a>(&self, path: &'a str) -> &'a str {
+        self.place().and_then(|r| path.strip_prefix(r)?.strip_prefix('/')).unwrap_or(path)
+    }
+
+    /// Which repository this is, where that isn't plain: a list to choose from with several,
+    /// its folder's name with one inside the project.
+    fn repo_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shown = self.repo.clone()?;
+        if self.repos.len() > 1 {
+            let (view, repos, stay) = (cx.entity().downgrade(), self.repos.clone(), self.must_stay());
+            let button = buttons::dropdown("git-repo", cx)
+                .debug_selector(|| "git-repo".into())
+                .w_full()
+                .label(format!("Repository: {}", repo_label(&shown)))
+                .disabled(stay)
+                .tooltip(if stay { "Finish or cancel what you're doing in this one first" } else { "Which of the repositories in this project to show" })
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                    for repo in &repos {
+                        let (view, r) = (view.clone(), repo.clone());
+                        menu = menu.item(PopupMenuItem::new(repo_label(repo)).checked(*repo == shown).on_click(move |_, _, cx| {
+                            // the window may have closed with the menu open
+                            let _ = view.update(cx, |this, cx| this.show_repo(r.clone(), cx));
+                        }));
+                    }
+                    menu.scrollable(true).max_h(px(420.))
+                });
+            return Some(div().mb_2().child(button).into_any_element());
+        }
+        let place = self.place()?.to_string();
+        let tip: SharedString = format!("The folder you opened isn't a repository itself: this is the one in {place}").into();
+        Some(
+            h_flex()
+                .id("git-place")
+                .debug_selector(|| "git-place".into())
+                .gap(px(6.))
+                .px_2()
+                .pb_2()
+                .text_sm()
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .child(extra_icon(gpui_kit::assets::IconName::GitBranch))
+                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(place))
+                .into_any_element(),
+        )
+    }
+
     /// The checked-out branch, when this is a repository.
     pub fn branch(&self) -> Option<String> {
         match &self.status {
@@ -585,7 +727,7 @@ impl GitPanel {
     /// What there is to do, for the menus.
     pub(crate) fn can(&self) -> Can {
         let Some(Ok(s)) = &self.status else { return Can::default() };
-        Can { commit: s.repo && !s.changes.is_empty(), push: s.repo && s.remote && s.ahead > 0, publish: !s.remote, open: s.repo && s.remote }
+        Can { commit: s.repo && !s.changes.is_empty(), push: s.repo && s.remote && s.ahead > 0, publish: !s.remote && s.problem.is_empty(), open: s.repo && s.remote }
     }
 
     pub(crate) fn changed(&self, path: &str) -> bool {
@@ -601,10 +743,10 @@ impl GitPanel {
 
     /// The repository's page in the browser, asking the host where that is.
     pub(crate) fn open_page(&mut self, cx: &mut Context<Self>) {
-        let rpc = self.rpc.clone();
+        let (rpc, question) = (self.rpc.clone(), self.about(json!({})));
         self.spawn(
             async move |this, cx| {
-                let res = rpc.get::<GhState>("git.github", json!({})).await;
+                let res = rpc.get::<GhState>("git.github", question).await;
                 let _ = this.update(cx, |this, cx| {
                     match res {
                         Ok(s) if s.url.starts_with("https://") => cx.open_url(&s.url),
@@ -626,14 +768,14 @@ impl GitPanel {
     }
 
     pub fn refresh_changes(&mut self, cx: &mut Context<Self>) {
-        let rpc = self.rpc.clone();
+        let (rpc, question, shown) = (self.rpc.clone(), self.about(json!({})), self.shown);
         self.spawn(
             async move |this, cx| {
-                let res = rpc.get::<Status>("git.status", json!({})).await;
+                let res = rpc.get::<Status>("git.status", question).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.status = Some(res);
-                    cx.emit(GitEvent::Count(this.count()));
-                    cx.notify();
+                    if this.shown == shown {
+                        this.take_status(res, cx);
+                    }
                 });
             },
             cx,
@@ -641,12 +783,14 @@ impl GitPanel {
     }
 
     pub fn refresh_history(&mut self, cx: &mut Context<Self>) {
-        let rpc = self.rpc.clone();
-        let limit = self.limit;
+        let (rpc, question, shown) = (self.rpc.clone(), self.about(json!({ "limit": self.limit })), self.shown);
         self.spawn(
             async move |this, cx| {
-                let res = rpc.get::<Log>("git.log", json!({ "limit": limit })).await;
+                let res = rpc.get::<Log>("git.log", question).await;
                 let _ = this.update(cx, |this, cx| {
+                    if this.shown != shown {
+                        return;
+                    }
                     if let Ok(log) = &res {
                         this.rows = layout(&log.commits);
                         if this.selected.as_ref().is_some_and(|s| !log.commits.iter().any(|c| c.hash == *s)) {
@@ -663,13 +807,13 @@ impl GitPanel {
     }
 
     pub fn refresh_github(&mut self, cx: &mut Context<Self>) {
-        let rpc = self.rpc.clone();
+        let (rpc, question) = (self.rpc.clone(), self.about(json!({})));
         self.gh_asked += 1;
         let asked = self.gh_asked;
         self.spawn(
             async move |this, cx| {
                 // an older raylithd has none: no card
-                let res = rpc.get::<GhState>("git.github", json!({})).await.ok();
+                let res = rpc.get::<GhState>("git.github", question).await.ok();
                 let _ = this.update(cx, |this, cx| {
                     if this.gh_asked == asked {
                         this.gh = res;
@@ -699,10 +843,10 @@ impl GitPanel {
         self.detail = None;
         self.copied = false;
         cx.notify();
-        let rpc = self.rpc.clone();
+        let (rpc, question) = (self.rpc.clone(), self.about(json!({ "hash": hash })));
         self.spawn(
             async move |this, cx| {
-                let res = rpc.get::<Detail>("git.commit", json!({ "hash": hash })).await;
+                let res = rpc.get::<Detail>("git.commit", question).await;
                 let _ = this.update(cx, |this, cx| {
                     if this.selected.as_ref() == Some(&hash) {
                         this.detail = Some(res);
@@ -741,12 +885,12 @@ impl GitPanel {
     fn in_terminal(&mut self, cmd: String, done: fn(&GhState) -> bool, cx: &mut Context<Self>) {
         self.gh_error.clear();
         cx.emit(GitEvent::RunInTerminal(cmd));
-        let rpc = self.rpc.clone();
+        let (rpc, question) = (self.rpc.clone(), self.about(json!({})));
         self.gh_watch = Some(cx.spawn(async move |this, cx| {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(600) {
                 smol::Timer::after(Duration::from_secs(3)).await;
-                let Ok(s) = rpc.get::<GhState>("git.github", json!({})).await else { continue };
+                let Ok(s) = rpc.get::<GhState>("git.github", question.clone()).await else { continue };
                 let finished = done(&s);
                 if this
                     .update(cx, |this, cx| {
@@ -774,17 +918,22 @@ impl GitPanel {
             cx.notify();
             return;
         }
-        if self.name.read(cx).value().is_empty() {
+        let typed = self.name.read(cx).value();
+        if typed.is_empty() || typed == self.suggested {
+            self.suggested = s.name.clone();
             self.name.update(cx, |i, cx| i.set_value(s.name.clone(), window, cx));
         }
         cx.notify();
         if !s.has_commits {
             self.preview = None;
-            let rpc = self.rpc.clone();
+            let (rpc, question, shown) = (self.rpc.clone(), self.about(json!({})), self.shown);
             self.spawn(
                 async move |this, cx| {
-                    let res = rpc.get::<Preview>("git.preview", json!({})).await;
+                    let res = rpc.get::<Preview>("git.preview", question).await;
                     let _ = this.update(cx, |this, cx| {
+                        if this.shown != shown {
+                            return;
+                        }
                         match res {
                             Ok(p) => {
                                 // all left out unless you tick them back in
@@ -808,7 +957,7 @@ impl GitPanel {
         self.gh_busy = true;
         self.gh_error.clear();
         cx.notify();
-        let params = json!({
+        let params = self.about(json!({
             "name": self.name.read(cx).value().trim(),
             "private": self.private,
             "description": self.desc.read(cx).value().to_string(),
@@ -816,7 +965,7 @@ impl GitPanel {
             "include": self.preview.as_ref().map(|p| p.wanted(&self.exclude)).unwrap_or_default(),
             "branch": crate::settings::get(cx).github.branch(),
             "forge": if self.target == Target::GitLab { "gitlab" } else { "github" },
-        });
+        }));
         let rpc = self.rpc.clone();
         self.spawn(
             async move |this, cx| {
@@ -850,7 +999,7 @@ impl GitPanel {
         self.gh_busy = true;
         self.gh_error.clear();
         cx.notify();
-        let params = json!({ "url": url, "create": self.remote_create && local_path(&url), "branch": crate::settings::get(cx).github.branch() });
+        let params = self.about(json!({ "url": url, "create": self.remote_create && local_path(&url), "branch": crate::settings::get(cx).github.branch() }));
         let rpc = self.rpc.clone();
         self.spawn(
             async move |this, cx| {
@@ -911,8 +1060,13 @@ impl GitPanel {
         let text = |t: String| div().min_w_0().truncate().text_sm().child(t).into_any_element();
         let mono = |t: String| div().min_w_0().truncate().text_xs().font_family(theme::mono(cx)).child(t).into_any_element();
         let dim = |t: String| div().text_xs().text_color(hex(theme::CHROME)).child(t);
+        if let Some(Ok(s)) = &self.status
+            && !s.problem.is_empty()
+        {
+            return div().text_xs().text_color(hex(theme::CHROME)).child(theme::copyable("git-page-problem", s.problem.clone())).into_any_element();
+        }
         let Some(s) = self.gh.as_ref() else { return dim("Looking at this project's repository…".into()).into_any_element() };
-        let page = v_flex().children(self.signing(true).map(|card| div().pb_2().child(card)));
+        let page = v_flex().children(self.signing(true).map(|card| div().pb_2().child(card))).children(self.place().map(|p| row("Folder", mono(p.to_string()))));
         if !s.top.is_empty() {
             return page.child(dim(format!("This folder is inside the repository at {}: its settings are that repository's.", s.top))).into_any_element();
         }
@@ -1248,6 +1402,7 @@ impl GitPanel {
     /// Commits the ticked files with the message, and pushes them with `push`.
     fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let paths = self.ticked();
+        let repo = self.repo.clone();
         let Some(f) = &mut self.commit else { return };
         if f.busy {
             return;
@@ -1263,7 +1418,7 @@ impl GitPanel {
         cx.notify();
         let rpc = self.rpc.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let res = rpc.get::<Committed>("git.commitChanges", json!({ "message": message, "paths": paths, "push": push, "name": name, "email": email })).await;
+            let res = rpc.get::<Committed>("git.commitChanges", json!({ "repo": repo, "message": message, "paths": paths, "push": push, "name": name, "email": email })).await;
             let _ = this.update(cx, |this, cx| {
                 match res {
                     Ok(done) => {
@@ -1293,11 +1448,14 @@ impl GitPanel {
     pub(crate) fn push(&mut self, cx: &mut Context<Self>) {
         self.commit_note = Some("Pushing…".into());
         cx.notify();
-        let rpc = self.rpc.clone();
+        let (rpc, question, shown) = (self.rpc.clone(), self.about(json!({})), self.shown);
         self.spawn(
             async move |this, cx| {
-                let res = rpc.get::<Committed>("git.push", json!({})).await;
+                let res = rpc.get::<Committed>("git.push", question).await;
                 let _ = this.update(cx, |this, cx| {
+                    if this.shown != shown {
+                        return;
+                    }
                     this.commit_note = Some(match res {
                         Ok(done) => format!("Pushed to {}.", done.pushed),
                         Err(e) => e,
@@ -1377,6 +1535,7 @@ impl GitPanel {
         match &self.status {
             None => empty("Loading…".into()),
             Some(Err(e)) => empty(e.clone()),
+            Some(Ok(s)) if !s.problem.is_empty() => div().px(px(6.)).py_1().text_xs().text_color(hex(INK)).child(theme::copyable("git-problem", s.problem.clone())).into_any_element(),
             Some(Ok(s)) if !s.repo => empty("Not a git repository yet, so there are no changes to show.".into()),
             Some(Ok(s)) if s.changes.is_empty() => empty("No changes since the last commit.".into()),
             Some(Ok(s)) => v_flex()
@@ -1392,7 +1551,7 @@ impl GitPanel {
                             this.tick(path.clone(), *on, cx);
                         }))
                     });
-                    file_row(("change", k), tick.map(IntoElement::into_any_element), &c.status, &c.path, format!("{} ({})", c.path, status_label(&c.status)))
+                    file_row(("change", k), tick.map(IntoElement::into_any_element), &c.status, self.short(&c.path), format!("{} ({})", c.path, status_label(&c.status)))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(GitEvent::Diff(p.clone()))))
                         .child(
                             div()
@@ -1458,7 +1617,7 @@ impl GitPanel {
         }
         if log.commits.len() >= self.limit {
             list = list.child(div().mx_2().my(px(6.)).child(buttons::other("hist-more", cx).label("Show older commits").on_click(cx.listener(|this, _, _, cx| {
-                this.limit += 300;
+                this.limit += FIRST_COMMITS;
                 this.refresh_history(cx);
             }))));
         }
@@ -1478,10 +1637,10 @@ impl GitPanel {
         let full = hash.clone();
         let files = v_flex().children(d.files.iter().enumerate().map(|(k, f)| {
             let tip = format!("{}{} ({})", if f.old.is_empty() { String::new() } else { format!("{} → ", f.old) }, f.path, status_label(&f.status));
-            let ev = (f.path.clone(), d.parent.clone(), hash.clone(), f.old.clone());
+            let ev = (self.repo.clone(), f.path.clone(), d.parent.clone(), hash.clone(), f.old.clone());
             file_row(("cfile", k), None, &f.status, &f.path, tip).on_click(cx.listener(move |_, _, _, cx| {
-                let (path, parent, hash, old) = ev.clone();
-                cx.emit(GitEvent::CommitDiff { path, parent, hash, old });
+                let (repo, path, parent, hash, old) = ev.clone();
+                cx.emit(GitEvent::CommitDiff { repo, path, parent, hash, old });
             }))
         }));
         let pane = pane
@@ -1532,6 +1691,7 @@ impl GitPanel {
 impl Render for GitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.count();
+        let which = self.repo_row(cx);
         let card = self.repo_card(cx);
         let commit = self.commit_bar(cx);
         let changes = self.changes_list(cx);
@@ -1549,6 +1709,7 @@ impl Render for GitPanel {
                     .child(
                         div().id("git-scroll").size_full().overflow_y_scroll().track_scroll(&self.scroll).px_2().pt_2().pb_2().child(
                             v_flex()
+                                .children(which)
                                 .children(card)
                                 .children(commit)
                                 .child(Self::head(if n > 0 { format!("Changes · {n}") } else { "Changes".into() }))

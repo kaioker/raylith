@@ -68,6 +68,7 @@ type Server struct {
 	logins *Logins // sign-ins under way (login.go)
 
 	index fileIndex // for fs.find
+	repos repoList  // the repositories below root (repos.go)
 
 	layout layoutStore // what the window had open (layout.go)
 

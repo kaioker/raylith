@@ -37,7 +37,7 @@ func TestCommitTicksAndPush(t *testing.T) {
 
 	// no remote yet: committing works, pushing says why not
 	os.WriteFile(filepath.Join(root, "a.txt"), []byte("a2\n"), 0o644)
-	got := call(t, s.gitCommitChanges, map[string]any{"message": "a again", "paths": []string{"a.txt"}, "push": true})
+	got := call(t, s.whole().gitCommitChanges, map[string]any{"message": "a again", "paths": []string{"a.txt"}, "push": true})
 	if got["hash"] == "" || !strings.Contains(got["pushError"].(string), "no remote") {
 		t.Fatalf("got %v", got)
 	}
@@ -47,11 +47,11 @@ func TestCommitTicksAndPush(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "b.txt"), []byte("b\n"), 0o644) // new
 	os.WriteFile(filepath.Join(root, "c.txt"), []byte("c2\n"), 0o644)
 	sh(root, "add", "c.txt") // staged in a terminal, not ticked
-	st := call(t, s.gitStatus, nil)
+	st := call(t, s.whole().gitStatus, nil)
 	if st["ahead"].(float64) != -1 || st["remote"] != true {
 		t.Fatalf("before the first push: %v", st)
 	}
-	got = call(t, s.gitCommitChanges, map[string]any{"message": "a and b\n\nwith a body", "paths": []string{"a.txt", "b.txt"}, "push": true})
+	got = call(t, s.whole().gitCommitChanges, map[string]any{"message": "a and b\n\nwith a body", "paths": []string{"a.txt", "b.txt"}, "push": true})
 	if got["pushed"] != "origin/main" {
 		t.Fatalf("got %v", got)
 	}
@@ -67,38 +67,38 @@ func TestCommitTicksAndPush(t *testing.T) {
 	if staged := sh(root, "diff", "--cached", "--name-only"); staged != "c.txt" {
 		t.Fatalf("c.txt should still be staged, not committed: %q", staged)
 	}
-	st = call(t, s.gitStatus, nil)
+	st = call(t, s.whole().gitStatus, nil)
 	if st["ahead"].(float64) != 0 {
 		t.Fatalf("after pushing: %v", st)
 	}
 
 	// a commit made elsewhere: one ahead, then pushed
 	sh(root, "commit", "--quiet", "-m", "c")
-	if call(t, s.gitStatus, nil)["ahead"].(float64) != 1 {
+	if call(t, s.whole().gitStatus, nil)["ahead"].(float64) != 1 {
 		t.Fatal("not one ahead")
 	}
-	call(t, s.gitPush, nil)
-	if call(t, s.gitStatus, nil)["ahead"].(float64) != 0 {
+	call(t, s.whole().gitPush, nil)
+	if call(t, s.whole().gitStatus, nil)["ahead"].(float64) != 0 {
 		t.Fatal("still ahead after pushing")
 	}
 
 	// a rename lists where it was, so both sides go in one commit
 	sh(root, "mv", "b.txt", "d.txt")
 	var renamed map[string]any
-	for _, c := range call(t, s.gitStatus, nil)["changes"].([]any) {
+	for _, c := range call(t, s.whole().gitStatus, nil)["changes"].([]any) {
 		renamed = c.(map[string]any)
 	}
 	if renamed["status"] != "R" || renamed["path"] != "d.txt" || renamed["old"] != "b.txt" {
 		t.Fatalf("rename: %v", renamed)
 	}
-	call(t, s.gitCommitChanges, map[string]any{"message": "rename", "paths": []string{"d.txt", "b.txt"}})
+	call(t, s.whole().gitCommitChanges, map[string]any{"message": "rename", "paths": []string{"d.txt", "b.txt"}})
 	if left := sh(root, "status", "--porcelain"); left != "" {
 		t.Fatalf("left behind: %q", left)
 	}
 
 	for _, bad := range []map[string]any{{"message": " ", "paths": []string{"a.txt"}}, {"message": "x", "paths": []string{}}} {
 		raw, _ := json.Marshal(bad)
-		if _, err := s.gitCommitChanges(nil, raw); err == nil {
+		if _, err := s.whole().gitCommitChanges(nil, raw); err == nil {
 			t.Fatalf("%v taken", bad)
 		}
 	}

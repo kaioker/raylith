@@ -24,7 +24,7 @@ import (
 var glabBin = "glab"
 
 func registerForge(s *Server) {
-	s.handlers["git.addRemote"] = s.gitAddRemote
+	s.handlers["git.addRemote"] = s.inRepo((*repo).gitAddRemote)
 }
 
 // remoteParts splits a remote address into its host and path: scp-like
@@ -189,7 +189,7 @@ func (s *Server) glabStatus(host string) ghCLI {
 // publishGitLab makes a project on GitLab for this repository (which has its
 // first commit by now), adds it as origin and pushes. The project stays if the
 // push fails: the error says so, and Push tries again.
-func (s *Server) publishGitLab(ctx context.Context, req publishReq, host string) error {
+func (g *repo) publishGitLab(ctx context.Context, req publishReq, host string) error {
 	bin, err := findClaude(glabBin)
 	if err != nil {
 		return errors.New("GitLab's CLI (glab) isn't installed on this host")
@@ -202,7 +202,7 @@ func (s *Server) publishGitLab(ctx context.Context, req publishReq, host string)
 	if d := strings.TrimSpace(req.Description); d != "" {
 		args = append(args, "-f", "description="+d)
 	}
-	out, err := runOut(s.gh(ctx, bin, args...))
+	out, err := runOut(g.gh(ctx, bin, args...))
 	if err != nil {
 		return fmt.Errorf("GitLab didn't make the project: %v", err)
 	}
@@ -213,10 +213,10 @@ func (s *Server) publishGitLab(ctx context.Context, req publishReq, host string)
 	if err := json.Unmarshal(out, &p); err != nil || p.HTTP == "" {
 		return fmt.Errorf("GitLab's answer had no address for the new project: %s", strings.TrimSpace(string(out)))
 	}
-	if _, err := s.git("remote", "add", "origin", p.HTTP); err != nil {
+	if _, err := g.git("remote", "add", "origin", p.HTTP); err != nil {
 		return err
 	}
-	if _, err := s.push(ctx); err != nil {
+	if _, err := g.push(ctx); err != nil {
 		return fmt.Errorf("made %s, but %v", p.Web, err)
 	}
 	return nil
@@ -227,7 +227,7 @@ var scpRemote = regexp.MustCompile(`^[\w.-]+@[\w.-]+:\S+$`)
 // gitAddRemote gives the project a remote, origin, making it a repository
 // first if it isn't one. With create and a folder on this host for the
 // address, an empty repository is made there to push to.
-func (s *Server) gitAddRemote(c *Conn, raw json.RawMessage) (any, error) {
+func (g *repo) gitAddRemote(c *Conn, raw json.RawMessage) (any, error) {
 	p, err := decode[struct {
 		URL    string `json:"url"`
 		Create bool   `json:"create"`
@@ -244,12 +244,12 @@ func (s *Server) gitAddRemote(c *Conn, raw json.RawMessage) (any, error) {
 	case !local && !scpRemote.MatchString(u) && !regexp.MustCompile(`^(https?|ssh|git)://`).MatchString(u):
 		return nil, fmt.Errorf("%q doesn't look like a repository address", u)
 	}
-	if r, err := s.git("remote"); err == nil && strings.TrimSpace(string(r)) != "" {
+	if r, err := g.git("remote"); err == nil && strings.TrimSpace(string(r)) != "" {
 		return nil, errors.New("this repository already has a remote")
 	}
 	if local && p.Create {
 		dir := strings.TrimPrefix(u, "file://")
-		if within(s.root, dir) {
+		if within(g.root, dir) {
 			return nil, errors.New("put the shared repository outside the project folder")
 		}
 		if _, err := os.Stat(dir); err == nil {
@@ -264,20 +264,20 @@ func (s *Server) gitAddRemote(c *Conn, raw json.RawMessage) (any, error) {
 			}
 		}
 	}
-	if _, err := s.git("rev-parse", "--git-dir"); err != nil {
-		if err := s.initRepo(p.Branch); err != nil {
+	if _, err := g.git("rev-parse", "--git-dir"); err != nil {
+		if err := g.initRepo(p.Branch); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := s.git("remote", "add", "origin", u); err != nil {
+	if _, err := g.git("remote", "add", "origin", u); err != nil {
 		return nil, err
 	}
-	st, _ := s.gitGitHub(c, nil)
+	st, _ := g.gitGitHub(c, nil)
 	return st, nil
 }
 
 // initRepo makes the project a git repository on `branch` (main if empty).
-func (s *Server) initRepo(branch string) error {
+func (g *repo) initRepo(branch string) error {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		branch = "main"
@@ -285,12 +285,12 @@ func (s *Server) initRepo(branch string) error {
 	if !validBranch.MatchString(branch) || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
 		return fmt.Errorf("%q can't be a branch name", branch)
 	}
-	if _, err := s.git("init", "--quiet", "-b", branch); err != nil {
+	if _, err := g.git("init", "--quiet", "-b", branch); err != nil {
 		// git before 2.28 has no -b
-		if _, err := s.git("init", "--quiet"); err != nil {
+		if _, err := g.git("init", "--quiet"); err != nil {
 			return err
 		}
-		s.git("symbolic-ref", "HEAD", "refs/heads/"+branch)
+		g.git("symbolic-ref", "HEAD", "refs/heads/"+branch)
 	}
 	return nil
 }

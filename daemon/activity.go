@@ -157,6 +157,7 @@ func (a *activityLog) did(method string, params json.RawMessage, result any) {
 		Path, From, To string
 		Paths          []string
 		Done           bool
+		Repo           string
 	}
 	res, _ := result.(map[string]any)
 	list := func(what, key string) {
@@ -199,20 +200,28 @@ func (a *activityLog) did(method string, params json.RawMessage, result any) {
 		a.note("undid changes in", p.Path)
 	case "git.commitChanges":
 		hash, _ := res["hash"].(string)
-		a.note(fmt.Sprintf("committed %s as %s", count(len(p.Paths), "file"), hash))
+		a.note(fmt.Sprintf("committed %s as %s%s", count(len(p.Paths), "file"), hash, inFolder(p.Repo)))
 		if to, ok := res["pushed"].(string); ok {
-			a.note("pushed to", to)
+			a.note("pushed"+inFolder(p.Repo)+" to", to)
 		}
 	case "git.push":
 		to, _ := res["pushed"].(string)
-		a.note("pushed to", to)
+		a.note("pushed"+inFolder(p.Repo)+" to", to)
 	case "git.publish":
-		a.note("published the project's git repository")
+		a.note("published the project's git repository" + inFolder(p.Repo))
 	case "git.addRemote":
-		a.note("added a git remote") // its address can hold a password
+		a.note("added a git remote" + inFolder(p.Repo)) // its address can hold a password
 	case "agent.send":
 		a.note("sent the agent a message")
 	}
+}
+
+// inFolder is which of the project's repositories something was done to, if not its own.
+func inFolder(repo string) string {
+	if repo == "" {
+		return ""
+	}
+	return " in " + plainName(repo)
 }
 
 func count(n int, what string) string {

@@ -9,8 +9,11 @@ use std::sync::{Arc, Mutex};
 
 /// The panel in a window of its own, recording what it asks the workspace for.
 fn open(name: &str) -> (crate::testkit::Daemon, Entity<GitPanel>, Arc<Mutex<Vec<String>>>, &'static mut VisualTestContext) {
+    open_on(crate::testkit::local_daemon(name))
+}
+
+fn open_on(d: crate::testkit::Daemon) -> (crate::testkit::Daemon, Entity<GitPanel>, Arc<Mutex<Vec<String>>>, &'static mut VisualTestContext) {
     let mut cx = crate::testkit::ui_app();
-    let d = crate::testkit::local_daemon(name);
     let rpc = d.rpc.clone();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let log = asked.clone();
@@ -19,7 +22,7 @@ fn open(name: &str) -> (crate::testkit::Daemon, Entity<GitPanel>, Arc<Mutex<Vec<
         cx.subscribe(&panel, move |_, _, ev: &GitEvent, _| {
             let what = match ev {
                 GitEvent::Diff(p) => format!("diff {p}"),
-                GitEvent::CommitDiff { path, hash, .. } => format!("commit {path} {}", &hash[..7]),
+                GitEvent::CommitDiff { repo, path, hash, .. } => format!("commit {path} {} of {}", &hash[..7], repo.as_deref().unwrap_or("?")),
                 GitEvent::Count(n) => format!("count {n}"),
                 GitEvent::RunInTerminal(c) => format!("run {c}"),
                 GitEvent::Published => "published".into(),
@@ -77,6 +80,74 @@ fn changes_history_and_revert() {
     assert!(settle(cx, |_| std::fs::read_to_string(repo.join("README.md")).ok().as_deref() == Some("# hi\n")), "not reverted");
     assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.count() == 1)), "list didn't follow");
     assert!(asked.lock().map(|l| l.iter().any(|a| a == "count 1")).unwrap_or(false), "workspace not told the new count");
+}
+
+/// The folder that's open isn't a repository, but one in it is: that one is shown.
+#[test]
+#[ignore]
+fn a_repository_inside_the_folder_is_shown() {
+    let (_d, panel, _asked, cx) = open_on(crate::testkit::local_daemon_over("ui-nested", &["shop"]));
+    panel.update(cx, |p, cx| p.refresh_all(cx));
+    assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.count() == 2 && p.rows.len() == 2 && p.gh.is_some())), "the repository inside never showed");
+    cx.run_until_parked();
+    assert_eq!(panel.read_with(cx, |p, _| (p.place().map(str::to_string), p.branch())), (Some("shop".into()), Some("main".into())));
+    assert!(cx.debug_bounds("git-place").is_some(), "nothing says which folder it's in");
+    assert!(cx.debug_bounds("git-repo").is_none(), "a list with one repository in it");
+    // opened by their path in the project, listed by the one in their repository
+    panel.read_with(cx, |p, _| {
+        assert!(p.changed("shop/README.md"));
+        assert_eq!(p.short("shop/README.md"), "README.md");
+    });
+}
+
+/// Several: one is shown, any other can be, and nothing of the first stays behind.
+#[test]
+#[ignore]
+fn several_repositories_can_be_switched_between() {
+    let (d, panel, _asked, cx) = open_on(crate::testkit::local_daemon_over("ui-several", &["blog", "shop"]));
+    let top = d.repo().expect("local").to_path_buf();
+    std::fs::write(top.join("blog/post.md"), "one\n").expect("write");
+    panel.update(cx, |p, cx| p.refresh_all(cx));
+    assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.repos == ["blog", "shop"] && p.rows.len() == 2)), "both weren't found");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("git-repo").is_some(), "no list to choose from");
+    for (repo, n) in [("blog", 3), ("shop", 2), ("blog", 3)] {
+        panel.update(cx, |p, cx| {
+            p.refresh_all(cx); // asked about the last one: its answers come too late to count
+            p.show_repo(repo.into(), cx);
+        });
+        assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.status.is_some() && p.log.is_some() && p.gh.is_some())), "{repo} never loaded");
+        cx.run_until_parked();
+        panel.read_with(cx, |p, _| {
+            assert_eq!((p.place(), p.count()), (Some(repo), n));
+            assert!(p.changes().iter().all(|c| c.path.starts_with(&format!("{repo}/"))), "another repository's changes in {repo}");
+        });
+    }
+    // while a commit is being written it stays, and the commit goes to the one shown
+    for args in [["config", "user.name", "t"], ["config", "user.email", "t@example.com"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(top.join("blog")).status().is_ok_and(|s| s.success()));
+    }
+    panel.update(cx, |p, cx| p.refresh_changes(cx));
+    panel.update_in(cx, |p, window, cx| {
+        p.start_commit(window, cx);
+        p.set_commit_message("A post", window, cx);
+        p.show_repo("shop".into(), cx);
+        assert_eq!(p.place(), Some("blog"), "the commit being written was dropped");
+        for other in ["blog/README.md", "blog/new.txt"] {
+            p.tick(other.into(), false, cx);
+        }
+        p.commit(false, window, cx);
+    });
+    assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.commit.is_none() && p.count() == 2)), "never committed: {:?}", panel.read_with(cx, |p, _| p.commit.as_ref().map(|f| f.error.clone())));
+    let last = |dir: &str| {
+        let out = std::process::Command::new("git").args(["show", "--name-only", "--format=%s", "HEAD"]).current_dir(top.join(dir)).output().expect("git");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    assert_eq!((last("blog").as_str(), last("shop").as_str()), ("A post\n\npost.md", "Second\n\na.txt"));
+    // the one shown is deleted: the other is shown, with its own history
+    std::fs::remove_dir_all(top.join("blog")).expect("removed");
+    panel.update(cx, |p, cx| p.refresh_changes(cx));
+    assert!(settle(cx, |cx| panel.read_with(cx, |p, _| p.place() == Some("shop") && p.count() == 2 && p.rows.len() == 2)), "nothing took its place");
 }
 
 #[test]

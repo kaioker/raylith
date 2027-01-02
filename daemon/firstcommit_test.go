@@ -59,14 +59,14 @@ func put(t *testing.T, file, text string) {
 // from the files in include.
 func publish(t *testing.T, s *Server, include ...string) map[string]any {
 	t.Helper()
-	p := call(t, s.gitPreview, nil)
+	p := call(t, s.whole().gitPreview, nil)
 	exclude := []string{}
 	for _, w := range p["warnings"].([]any) {
 		if f := w.(map[string]any)["path"].(string); !slices.Contains(include, f) {
 			exclude = append(exclude, f)
 		}
 	}
-	call(t, s.gitPublish, map[string]any{"name": "app", "private": true, "forge": "gitlab", "exclude": exclude, "include": include})
+	call(t, s.whole().gitPublish, map[string]any{"name": "app", "private": true, "forge": "gitlab", "exclude": exclude, "include": include})
 	return p
 }
 
@@ -95,10 +95,10 @@ func TestPublishLeavesOutWhatGitignoreCant(t *testing.T) {
 	s, sent := publishing(t)
 	put(t, filepath.Join(s.root, ".env"), "PASSWORD=x")
 	put(t, filepath.Join(s.root, "node_modules", "a", "index.js"), "1")
-	if _, err := s.git("init", "--quiet", "-b", "main"); err != nil {
+	if _, err := s.whole().git("init", "--quiet", "-b", "main"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.git("add", "-A"); err != nil {
+	if _, err := s.whole().git("add", "-A"); err != nil {
 		t.Fatal(err)
 	}
 	put(t, filepath.Join(s.root, ".env"), "PASSWORD=changed since")
